@@ -49,16 +49,23 @@ cd ..
 
 4. **Compile and run your first program:**
 ```bash
-./compiler/target/release/astrixa examples/hello.ax -o examples/hello.wasm
-node runtime/run.js examples/hello.wasm
+./compiler/target/release/astrixa examples/ai_transaction_approval.ax
+node runtime/run.js examples/ai_transaction_approval.wasm
 ```
 
 **Expected Output:**
 ```
-🚀 ASTRIXA Runtime - Executing WASM
-Hello, ASTRIXA!
-Welcome to Web3 Smart Contracts with AI
-✅ Program completed (exit code: 0)
+Transaction reason code: 1
+Approval score: 90
+Decision: APPROVE
+```
+
+### ⚡ Quick Start Snippet
+
+If you just want the shortest path to the focused example after building the compiler:
+
+```bash
+./compiler/target/release/astrixa examples/ai_transaction_approval.ax && node runtime/run.js examples/ai_transaction_approval.wasm
 ```
 
 ---

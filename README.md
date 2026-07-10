@@ -1,6 +1,6 @@
 # ASTRIXA
 
-An experimental programming language designed for Web, Web3, and AI-native development.
+An experimental language for building secure, auditable AI-assisted workflows in web, web3, and automation systems.
 
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-1.70%2B-orange.svg)](https://www.rust-lang.org)
@@ -8,34 +8,28 @@ An experimental programming language designed for Web, Web3, and AI-native devel
 
 ---
 
-## Why ASTRIXA Exists
+## Mission
 
-Modern developers building AI + Web + Blockchain apps face serious pain points:
+Astrixa exists to make high-stakes workflows easier to express and trust. The first target is AI-assisted approval flows where intent, policy, and runtime constraints need to stay clear in one place.
 
-- **Too much boilerplate** — JavaScript/Python for web, Solidity for smart contracts, Python/TensorFlow for AI
-- **AI not first-class** — External APIs, complex integrations, inconsistent patterns
-- **Web3 too complex** — Gas costs hidden, security vulnerabilities, steep learning curve
-- **Unsafe runtimes** — No memory safety guarantees, runtime errors in production
-- **Multiple deployment pipelines** — Different type systems, incompatible toolchains
+Modern teams often need to combine user intent, AI-style reasoning, and security checks in a single workflow. Astrixa aims to make that pattern easier to read, review, and verify.
 
-ASTRIXA solves this: **One language, one type system, one deployment target → WebAssembly**
+The guiding principle is simple: **Problem First → Solution Second → Technology Third**.
 
----
+## Primary Example
 
-## Example
+The initial example focuses on a transaction approval workflow that combines a simple scoring model with an explicit approve/reject decision. You can find it in [examples/ai_transaction_approval.ax](examples/ai_transaction_approval.ax) and compile it with:
 
-```astrixa
-fn main {
-  // AI is first-class
-  let text = ai.generate("Explain ASTRIXA")
-  print(text)
-  
-  // Web3 is native
-  let sentiment = ai.classify("Great product!")
-  if sentiment == "positive" {
-    print("Transfer approved!")
-  }
-}
+For the thinking behind this focus, see [docs/STRATEGY.md](docs/STRATEGY.md) and [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md).
+
+```bash
+./compiler/target/release/astrixa examples/ai_transaction_approval.ax
+```
+
+For a guided first run, use:
+
+```bash
+./scripts/run_primary_example.sh
 ```
 
 ---
@@ -47,7 +41,8 @@ fn main {
 ✅ **WASM-based** — Compiles to WebAssembly, runs anywhere (browsers, servers, edge)  
 ✅ **Capability-secured** — Fine-grained permissions for filesystem, network, AI operations  
 ✅ **Memory-safe** — Type safety at compile time, no runtime errors  
-✅ **Fast compilation** — Rust-powered compiler with optimized output
+✅ **Fast compilation** — Rust-powered compiler with optimized output  
+✅ **Validated workflow** — Primary AI approval example covered by regression tests
 
 ---
 
@@ -66,6 +61,12 @@ fn main {
 ---
 
 ## How to Run
+
+### First Milestones
+
+1. Build the compiler and confirm the CLI is available.
+2. Run the transaction-approval example to see the core workflow in action.
+3. Read the introduction and examples guide for the broader context.
 
 ### Prerequisites
 - **Rust 1.70+** — [Install Rust](https://rustup.rs/)
@@ -87,16 +88,16 @@ cd ..
 # 3. Verify installation
 ./compiler/target/release/astrixa --version
 
-# 4. Run an example
-node runtime/run.js examples/hello.wasm
+# 4. Run the primary example
+./compiler/target/release/astrixa examples/ai_transaction_approval.ax
+./scripts/run_primary_example.sh
 ```
 
 **Expected output:**
 ```
-🚀 ASTRIXA Runtime - Executing WASM
-Hello, ASTRIXA!
-Welcome to Web3 Smart Contracts with AI
-✅ Program completed (exit code: 0)
+Transaction reason code: 1
+Approval score: 90
+Decision: APPROVE
 ```
 
 ### Quick Start (Browser Playground)

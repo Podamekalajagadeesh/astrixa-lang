@@ -237,6 +237,24 @@ Closes #123
 ```bash
 # Run tests
 cargo test
+```
+
+### 4. Rebuild the Focused Example
+
+After meaningful changes to the compiler, CLI, or example flow, rebuild and run the transaction approval example to keep the primary scenario validated:
+
+```bash
+cd /workspaces/astrixa-lang
+./compiler/target/release/astrixa examples/ai_transaction_approval.ax
+```
+
+When you change the core example or onboarding flow, also rebuild and run the focused transaction-approval example to confirm the documented workflow still works:
+
+```bash
+cd /workspaces/astrixa-lang
+./compiler/target/release/astrixa examples/ai_transaction_approval.ax
+node runtime/run.js examples/ai_transaction_approval.wasm
+```
 
 # Check formatting
 cargo fmt --check

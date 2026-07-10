@@ -2,6 +2,7 @@
 name = "astrixa"
 version = "0.1.0"
 edition = "2021"
+description = "Compiler for secure AI-assisted Web3 workflows and auditable approval logic"
 
 [[bin]]
 name = "astrixa"

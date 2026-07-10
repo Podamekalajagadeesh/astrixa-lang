@@ -15,7 +15,7 @@ fn main() {
     let matches = Command::new("astrixa")
         .version("0.1.0")
         .author("ASTRIXA Team")
-        .about("ASTRIXA Language Toolchain - Build, run, and manage ASTRIXA projects")
+        .about("ASTRIXA toolchain for secure AI-assisted Web3 workflows and auditable approval logic")
         .subcommand_required(true)
         .arg_required_else_help(true)
         .subcommand(

@@ -1,43 +1,59 @@
 # Introduction to ASTRIXA
 
-**ASTRIXA is a modern programming language designed for Web, Web3, and AI — with simplicity, safety, and performance.**
+**ASTRIXA is a practical language for building secure, auditable AI-assisted workflows in Web3 applications.**
 
-In 10 minutes, you'll understand what makes ASTRIXA different.  
-In 30 minutes, you'll write useful code.  
-By the end, you'll trust it enough to try in a real project.
+The goal is not to add more language features for their own sake. The goal is to make a difficult class of software development simpler, safer, and more dependable.
+
+In 10 minutes, you'll understand the main idea behind ASTRIXA.  
+In 30 minutes, you'll be able to try a focused example.  
+By the end, you'll have a clearer sense of whether it fits the kind of problem you want to solve.
 
 ## What is ASTRIXA?
 
-ASTRIXA is a general-purpose programming language that gives you **one unified syntax** for:
+ASTRIXA is a general-purpose language for teams that need to combine:
 
-- **Web applications** — Build servers, APIs, and full-stack apps
-- **Web3 smart contracts** — Deploy deterministic, gas-efficient blockchain code
-- **AI operations** — Sentiment analysis, text classification, embeddings
+- **Web experiences** — Interfaces, APIs, and logic
+- **Web3 decision-making** — Transaction checks and on-chain constraints
+- **AI-assisted reasoning** — Deterministic approval or review flows
 
-No framework sprawl. No polyglot chaos. One language, full stack.
+Instead of stitching together multiple tools for each layer, ASTRIXA aims to give you a coherent path for that workflow.
 
 ## Your First ASTRIXA Program
 
-Here's a complete web server in ASTRIXA:
+The primary problem Astrixa is focused on is this: developers need a clearer way to express secure, auditable AI-assisted decisions in Web3 workflows. A compact transaction-approval example is the best first step toward that goal.
+
+Here is a compact example focused on transaction approval logic:
 
 ```astrixa
-use std::web
-
-server {
-    route GET "/" {
-        return json({ hello: "ASTRIXA" })
-    }
+fn analyze_reason(reason_code) {
+  if reason_code == 1 {
+    return 90
+  }
+  return 40
 }
 
-server.run(8080)
+fn should_approve(score) {
+  if score > 75 {
+    return true
+  }
+  return false
+}
+
+fn main {
+  let score = analyze_reason(1)
+  let approved = should_approve(score)
+
+  if approved {
+    print("Decision: APPROVE")
+  } else {
+    print("Decision: REJECT")
+  }
+}
 ```
 
-That's it. No boilerplate. No configuration. Just code.
+That is the kind of workflow ASTRIXA is trying to make easier to express clearly and safely.
 
-Visit `http://localhost:8080` and you'll see:
-```json
-{ "hello": "ASTRIXA" }
-```
+For a full walkthrough of this example, see [../examples/README.md](../examples/README.md). For the broader rationale behind this focus, see [STRATEGY.md](STRATEGY.md) and [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md).
 
 ## Why ASTRIXA?
 

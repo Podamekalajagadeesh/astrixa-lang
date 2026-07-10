@@ -2,10 +2,11 @@
 
 ## 🚀 Getting Started
 
-1. **[../README.md](../README.md)** - Main repository introduction
-2. **[intro.md](intro.md)** - Introduction to ASTRIXA (10-minute primer)
+1. **[../README.md](../README.md)** - Main repository introduction and mission statement
+2. **[intro.md](intro.md)** - Introduction to ASTRIXA and the approval-workflow focus
 3. **[installation.md](installation.md)** - Installation and setup instructions
-4. **[../EXAMPLES.md](../EXAMPLES.md)** - Code examples with outputs
+4. **[../examples/README.md](../examples/README.md)** - Primary example path centered on transaction approval
+5. **[STRATEGY.md](STRATEGY.md)** - Mission-first strategy and decision framework
 
 ---
 
@@ -99,6 +100,7 @@
 ### Vision & Principles
 - **[docs/vision.md](docs/vision.md)** - Project vision
 - **[docs/principles.md](docs/principles.md)** - Design principles
+- **[docs/STRATEGY.md](docs/STRATEGY.md)** - Mission-first strategy and decision framework
 - **[docs/WASM_RUNTIME.md](docs/WASM_RUNTIME.md)** - WebAssembly runtime
 
 ### Technical Specifications
@@ -116,6 +118,7 @@
 
 ### Strategy
 - **[ECOSYSTEM_STRATEGY.md](ECOSYSTEM_STRATEGY.md)** - Ecosystem strategy
+- **[IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md)** - Practical implementation roadmap aligned with the mission
 
 ---
 

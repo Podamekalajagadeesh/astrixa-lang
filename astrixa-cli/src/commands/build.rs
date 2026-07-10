@@ -46,6 +46,7 @@ pub fn build_project(release: bool, output: Option<&String>) -> Result<(), Strin
         output_path.display(),
         compiler_result.function_count
     );
+    println!("   {} Use 'astrixa run' to execute the workflow or run it with Node.js", "Next".cyan());
     
     if release {
         println!("   {} Applied optimizations", "Optimized".yellow());

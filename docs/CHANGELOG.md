@@ -131,6 +131,13 @@ None (initial release)
 
 ## [Unreleased]
 
+### Focused Direction
+- Refined Astrixa’s positioning around a clearer mission: secure, auditable AI-assisted workflows for Web3 applications.
+- Added a focused transaction-approval example to make the intended use case easier to understand.
+- Updated the introductory docs and README to emphasize the problem-solving direction over broad feature claims.
+- Added an initial validation path for the example to support future iteration.
+- Documented a repeatable check to rebuild and run the example after meaningful changes.
+
 ### Planned for v0.2.0
 - Async/await implementation
 - Error handling with try/catch

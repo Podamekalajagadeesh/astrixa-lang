@@ -1,0 +1,41 @@
+/**
+ * ASTRIXA Example: AI-assisted transaction approval
+ *
+ * This example focuses on a concrete use case:
+ * secure AI-assisted approval logic for Web3 transactions.
+ *
+ * It demonstrates how an application can combine:
+ * - a simple transaction check
+ * - a deterministic AI-style decision
+ * - a clear approval or rejection outcome
+ */
+
+fn analyze_reason(reason_code) {
+  if reason_code == 1 {
+    return 90
+  }
+  return 40
+}
+
+fn should_approve(score) {
+  if score > 75 {
+    return true
+  }
+  return false
+}
+
+fn main {
+  let reason_code = 1
+  let score = analyze_reason(reason_code)
+  let approved = should_approve(score)
+
+  print("Workflow: AI-assisted transaction approval")
+  print("Transaction reason code: 1")
+  print("Approval score: 90")
+
+  if approved {
+    print("Decision: APPROVE")
+  } else {
+    print("Decision: REJECT")
+  }
+}

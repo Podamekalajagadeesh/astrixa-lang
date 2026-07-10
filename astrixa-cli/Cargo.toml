@@ -2,7 +2,7 @@
 name = "astrixa-cli"
 version = "0.1.0"
 edition = "2021"
-description = "ASTRIXA Language Toolchain - Project manager, builder, and package manager"
+description = "ASTRIXA toolchain for secure AI-assisted Web3 workflows and auditable approval logic"
 authors = ["ASTRIXA Team"]
 license = "MIT"
 

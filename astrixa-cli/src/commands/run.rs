@@ -26,6 +26,7 @@ pub fn run_project(release: bool) -> Result<(), String> {
     println!();
     println!("{}", "─".repeat(50).dimmed());
     println!("{}", "Output:".cyan().bold());
+    println!("   {} This workflow is the primary Astrixa example for AI-assisted approval logic", "Example".cyan());
     println!();
     
     // Execute the WASM module

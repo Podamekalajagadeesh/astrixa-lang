@@ -7,8 +7,11 @@ of the ASTRIXA ecosystem.
 Modern developers are forced to use multiple languages
 and complex tools to build Web, Web3, and AI systems.
 
-ASTRIXA exists to unify these domains under one
-simple, safe, and high-performance language.
+Astrixa exists to solve that fragmentation more effectively
+than the current patchwork of tools, runtimes, and frameworks.
+It is not being built because another language is interesting;
+it is being built because there is a real problem worth solving,
+and Astrixa should become the clearest and most effective answer.
 
 ## Who ASTRIXA Is For
 - Web developers
@@ -18,11 +21,15 @@ simple, safe, and high-performance language.
 - Solo builders
 
 ## Core Goals
-- Simple and readable syntax
-- Strong safety guarantees
-- High performance by default
-- Native support for Web, Web3, and AI
-- Predictable tooling
+- Solve a clearly defined developer problem better than existing alternatives
+- Keep the solution simple, readable, and approachable
+- Provide strong safety guarantees
+- Deliver high performance by default
+- Support Web, Web3, and AI workflows with a coherent model
+- Maintain predictable and dependable tooling
+
+## Initial Focus Area
+Astrixa’s first concrete focus is to make secure, auditable AI-assisted approval workflows for Web3 applications easier to express and trust.
 
 ## What ASTRIXA Refuses To Be
 - Not framework-dependent

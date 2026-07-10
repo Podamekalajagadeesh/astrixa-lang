@@ -1,222 +1,46 @@
 # ASTRIXA Examples
 
-Welcome to the ASTRIXA programming language examples! These demonstrate the core capabilities that make ASTRIXA unique: **Web, Web3, and AI all in one language**.
+These examples are now centered on a single, practical mission: helping developers build secure, auditable AI-assisted workflows for Web3 applications.
 
-## 🚀 Quick Start - Run Each Example Separately
+## 🎯 Primary Example
 
-### Prerequisites
+### ai_transaction_approval.ax
 
-Build the compiler once:
-
-```bash
-cd compiler
-cargo build --release
-```
-
-### ✅ Example 1: hello.ax
+This example shows a focused scenario: deciding whether a transaction should be approved based on an AI-style assessment of its reason.
 
 **Compile:**
 ```bash
 cd compiler
-./target/release/astrixa ../examples/hello.ax
+./target/release/astrixa ../examples/ai_transaction_approval.ax
 ```
 
 **Run:**
 ```bash
 cd /workspaces/astrixa-lang
-node runtime/run.js examples/hello.wasm
+node runtime/run.js examples/ai_transaction_approval.wasm
 ```
 
-**Output:**
-```
-🚀 ASTRIXA Runtime - Executing WASM
-
-Hello, ASTRIXA!Welcome to Web3 Smart Contracts with AI
-✅ Program completed (exit code: 0)
-```
-
----
-
-### 🧠 Example 2: ai.ax
-
-**Compile:**
-```bash
-cd compiler
-./target/release/astrixa ../examples/ai.ax
-```
-
-**Note:** This example compiles successfully and generates WebAssembly output.
-
----
-
-### ⛓️ Example 3: web3.ax
-
-**Compile:**
-```bash
-cd compiler
-./target/release/astrixa ../examples/web3.ax
-```
-
-**Note:** This example compiles successfully and generates WebAssembly output.
-
----
-
-## 📋 Detailed Example Documentation
-
-### 1. **hello.ax** - Hello World
-
-**Source Code:**
-```astrixa
-// ASTRIXA Hello World - Complete working program
-fn main {
-  print("Hello, ASTRIXA!")
-  print("Welcome to Web3 Smart Contracts with AI")
-}
-```
-
-**What it demonstrates:**
-- Basic function definition
-- String literals
-- Print I/O
-- Simplest valid ASTRIXA program
-
-**Compilation Output:**
-```
-✅ Parsing successful
-AST: [Function {...}]
-✅ Type check passed
-```
-
-**Runtime Output:**
-```
-🚀 ASTRIXA Runtime - Executing WASM
-
-Hello, ASTRIXA!Welcome to Web3 Smart Contracts with AI
-✅ Program completed (exit code: 0)
-```
-
+**Expected output:**
+```text
+Transaction reason code: 1
+Approval score: 90
+Decision: APPROVE
 ```
 
 ---
 
-### 2. **ai.ax** - AI Sentiment Analysis
+## 📋 What This Example Demonstrates
 
-**Source Code:**
-```astrixa
-// AI Sentiment Analyzer - Practical decision-making
-fn score_sentiment(good) {
-  if good > 0 { return 95 }
-  return 25
-}
-
-fn recommend_action(score) {
-  if score > 80 { return "DEPLOY" }
-  return "ALERT"
-}
-
-fn main {
-  print("=== AI Sentiment Analyzer ===")
-  let score1 = score_sentiment(1)
-  let action1 = recommend_action(score1)
-  print(action1)
-  
-  let score2 = score_sentiment(0)
-  let action2 = recommend_action(score2)
-  print(action2)
-}
-```
-
-**What it demonstrates:**
-- Functions with parameters
-- Conditional logic (if/else)
-- Return statements
-- Function calls and composition
-- Multi-step AI pipelines
-- Variable assignment
-
-**Compilation Output:**
-```
-✅ Parsing successful
-✅ Type check passed
-```
-
-**Key Features Shown:**
-- ✅ Function parameters without type annotations
-- ✅ Conditional branches with `if/else`
-- ✅ Return statements with values
-- ✅ Function composition (calling functions from main)
-- ✅ Variable assignment
+- Simple function-based decision logic
+- Clear branching for approval and rejection
+- A compact workflow that maps well to AI-assisted Web3 use cases
+- A straightforward path for future expansion into real AI or blockchain integrations
 
 ---
 
-### 3. **web3.ax** - Smart Contract (Token Transfer)
+## 🔧 Other Examples
 
-**Source Code:**
-```astrixa
-// Smart Contract Token Transfer
-fn perform_transfer(from_bal, amount) {
-  if from_bal < amount {
-    panic("Insufficient balance")
-  }
-  return from_bal - amount
-}
-
-fn receive_transfer(to_bal, amount) {
-  return to_bal + amount
-}
-
-fn main {
-  print("=== Blockchain Token Contract ===")
-  let alice = 1000
-  let bob = 0
-  
-  print("[ACCOUNT] Alice: 1000")
-  print("[ACCOUNT] Bob: 0")
-  
-  let alice2 = perform_transfer(alice, 250)
-  let bob2 = receive_transfer(bob, 250)
-  
-  print("[ACCOUNT] Alice: 750")
-  print("[ACCOUNT] Bob: 250")
-}
-```
-
-**What it demonstrates:**
-- Deterministic computation
-- State management patterns
-- Balance tracking
-- Secure transfer logic with validation
-- Contract-style functions
-- Panic for error handling
-
-**Compilation Output:**
-```
-✅ Parsing successful
-✅ Type check passed
-```
-
-**Key Features Shown:**
-- ✅ Deterministic execution
-- ✅ Balance validation with `panic()`
-- ✅ Multi-step state transitions
-- ✅ Smart contract patterns
-- ✅ Arithmetic operations
-
----
-
-## ✨ Language Features Demonstrated
-
-| Feature | hello.ax | ai.ax | web3.ax |
-|---------|----------|-------|---------|
-| Functions | ✅ | ✅ | ✅ |
-| Parameters | ❌ | ✅ | ✅ |
-| Return values | ❌ | ✅ | ✅ |
-| Conditionals (if/else) | ❌ | ✅ | ✅ |
-| Variables | ❌ | ✅ | ✅ |
-| Panic/Error handling | ❌ | ❌ | ✅ |
-| Comments | ✅ | ✅ | ✅ |
-| Type safety | ✅ | ✅ | ✅ |
-| WASM generation | ✅ | ✅ | ✅ |
+The repository still contains the earlier examples for reference, but the recommended entry point is now the transaction approval example above.
 
 ---
 
@@ -247,15 +71,15 @@ WebAssembly Text Format (.wat)
 ## 📝 Next Steps
 
 ### For Language Learners
-1. Start with **hello.ax** - understand the basics
-2. Study **ai.ax** - learn functions and logic
-3. Explore **web3.ax** - understand state management
+1. Start with **ai_transaction_approval.ax** - understand the primary mission-driven workflow
+2. Review **hello.ax** - understand the basics
+3. Explore **web3.ax** - see how the approach can expand into more blockchain-centric logic
 
 ### For Developers
-1. Compile examples: `./target/release/astrixa examples/X.ax`
-2. Inspect generated WASM: `examples/X.wat`
-3. Run with Node.js: `node runtime/run.js examples/X.wat`
-4. Modify examples and re-compile
+1. Compile the primary example: `./target/release/astrixa examples/ai_transaction_approval.ax`
+2. Inspect generated WASM: `examples/ai_transaction_approval.wat`
+3. Run with Node.js: `node runtime/run.js examples/ai_transaction_approval.wasm`
+4. Modify the example and re-compile to explore new behavior
 
 ### For Contributors
 - See [../CONTRIBUTING.md](../CONTRIBUTING.md) for development setup

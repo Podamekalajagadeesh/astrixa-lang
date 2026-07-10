@@ -1,7 +1,7 @@
 {
   "name": "astrixa",
   "displayName": "ASTRIXA",
-  "description": "First-class AI language - autocomplete, instant errors, go-to-definition",
+  "description": "Secure AI-assisted Web3 workflow language with auditable approval logic and editor support",
   "version": "0.1.0",
   "engines": {
     "vscode": "^1.75.0"

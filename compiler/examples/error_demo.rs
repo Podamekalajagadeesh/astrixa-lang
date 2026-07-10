@@ -3,17 +3,9 @@
 
 use std::io::Write;
 
-mod lexer;
-mod parser;
-mod token;
-mod ast;
-mod types;
-mod error;
-mod diagnostics;
-
-use lexer::Lexer;
-use parser::Parser;
-use diagnostics::display_error;
+use astrixa::lexer::Lexer;
+use astrixa::parser::Parser;
+use astrixa::diagnostics::display_error;
 
 fn main() {
     println!("🎯 STEP 36: Error Diagnostics Demo");

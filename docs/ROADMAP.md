@@ -112,6 +112,14 @@
 
 **Status:** IN PROGRESS
 
+### Near-Term Focus: AI-Assisted Web3 Approval Workflows
+- 🎯 Make secure AI-assisted transaction approval the clearest end-to-end example for the platform.
+- 🎯 Improve the onboarding experience around that workflow so new users can understand the value quickly.
+- 🎯 Add lightweight validation and documentation around the example to make the scenario easier to iterate on.
+- 🎯 Rebuild and run the example after meaningful changes to keep the workflow reliable and documented.
+- 🎯 Keep feature work aligned with this use case instead of expanding into unrelated areas too early.
+- 🎯 Treat the transaction approval example as the primary proof point for the project’s direction.
+
 ### Governance
 - ✅ GOVERNANCE.md - governance structure
 - ✅ RFC process established
