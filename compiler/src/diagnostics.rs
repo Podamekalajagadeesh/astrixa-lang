@@ -2,12 +2,7 @@
 use crate::error::CompileError;
 
 pub fn display_error(err: CompileError) {
-    eprintln!("Error: {}", err.message);
-    eprintln!(" → line {}, column {}", err.line, err.column);
-
-    if let Some(help) = err.help {
-        eprintln!(" Help: {}", help);
-    }
+    eprintln!("{}", err);
 }
 
 pub fn display_errors(errors: &[CompileError]) {

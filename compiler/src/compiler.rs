@@ -170,6 +170,17 @@ impl Compiler {
                 // Panic statements are handled at runtime
                 Ok(())
             }
+            Stmt::TryCatch { try_body, catch_body, .. } => {
+                // For VM mode, compile try body and catch body sequentially
+                for stmt in try_body {
+                    self.compile_stmt(stmt)?;
+                }
+                // In the basic VM, we just compile the catch body after
+                for stmt in catch_body {
+                    self.compile_stmt(stmt)?;
+                }
+                Ok(())
+            }
         }
     }
 

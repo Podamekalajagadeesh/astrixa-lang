@@ -23,6 +23,7 @@ use lowering::lower;
 use opt::optimize_module;
 use codegen::wasm;
 
+<<<<<<< HEAD
 fn compile_source(source: &str, input_file: Option<String>, output_file: Option<String>) -> Result<String, String> {
     let lexer = Lexer::new(source);
     let mut parser = Parser::new(lexer);
@@ -30,6 +31,37 @@ fn compile_source(source: &str, input_file: Option<String>, output_file: Option<
     match parser.parse() {
         Ok(ast) => {
             let mut checker = TypeChecker::new();
+=======
+fn main() {
+    let args: Vec<String> = env::args().collect();
+    
+    let (source, input_file) = if args.len() > 1 {
+        // Read from file if provided
+        match fs::read_to_string(&args[1]) {
+            Ok(content) => (content, Some(args[1].clone())),
+            Err(e) => {
+                eprintln!("Error reading file '{}': {}", args[1], e);
+                std::process::exit(1);
+            }
+        }
+    } else {
+        // Default hardcoded example
+        (r#"
+        fn greet {
+        }
+    "#.to_string(), None)
+    };
+
+    let lexer = Lexer::new(&source);
+    let mut parser = Parser::new(lexer, input_file.clone());
+
+    match parser.parse() {
+        Ok(ast) => {
+            println!("✅ Parsing successful");
+            println!("AST: {:#?}", ast);
+
+            let mut checker = TypeChecker::new(input_file.clone());
+>>>>>>> b74b969 (lis)
             match checker.check(&ast) {
                 Ok(()) => {
                     let ir = lower(&ast);
@@ -48,6 +80,7 @@ fn compile_source(source: &str, input_file: Option<String>, output_file: Option<
 
                     Ok(wasm_module)
                 }
+<<<<<<< HEAD
                 Err(errors) => Err(errors.join("\n")),
             }
         }
@@ -186,6 +219,12 @@ fn main() {
                     Err(e) => {
                         eprintln!("Error reading file '{}': {}", path, e);
                         std::process::exit(1);
+=======
+                Err(errors) => {
+                    println!("❌ Type check failed:");
+                    for error in errors {
+                        println!("{}", error);
+>>>>>>> b74b969 (lis)
                     }
                 }
             } else {

@@ -10,7 +10,7 @@
 /// 4. Produces optimizable IR
 /// 5. Maps stdlib calls to CallStd instructions
 
-use crate::ast::{Expr, Stmt};
+use crate::ast::{Expr, Stmt, Pattern};
 use crate::ir::{IRFunction, IRInstr, IRModule};
 use std::collections::HashMap;
 
@@ -215,6 +215,32 @@ fn lower_statement(stmt: &Stmt, function: &mut IRFunction, ctx: &mut LowerCtx) {
             // Emit panic instruction (message is on stack)
             function.add_instruction(IRInstr::Panic);
         }
+        Stmt::TryCatch { try_body, catch_var, catch_body } => {
+            // Lower try body
+            for stmt in try_body {
+                lower_statement(stmt, function, ctx);
+            }
+
+            // Jump over catch body (catch only executes on panic)
+            let jump_over_catch = function.instructions.len();
+            function.add_instruction(IRInstr::Jump(0));
+
+            // Lower catch body
+            // Allocate variable slot for catch variable if present
+            if let Some(var_name) = catch_var {
+                ctx.alloc(var_name.clone());
+            }
+            // Patch: the panic handler would transfer control here
+            for stmt in catch_body {
+                lower_statement(stmt, function, ctx);
+            }
+
+            // Patch Jump to end of catch body
+            let end = function.instructions.len();
+            if let IRInstr::Jump(ref mut target) = &mut function.instructions[jump_over_catch] {
+                *target = end;
+            }
+        }
     }
 }
 
@@ -347,6 +373,61 @@ fn lower_expression(expr: &Expr, function: &mut IRFunction, ctx: &LowerCtx) {
             lower_expression(left, function, ctx);
             lower_expression(right, function, ctx);
             function.add_instruction(IRInstr::Ge);
+        }
+        Expr::Match(scrutinee, arms) => {
+            // Allocate jump target patching indices
+            let mut jump_over_indices: Vec<usize> = Vec::new();
+            let arm_count = arms.len();
+
+            for (i, arm) in arms.iter().enumerate() {
+                let is_last = i == arm_count - 1;
+
+                match &arm.pattern {
+                    Pattern::Literal(pattern_expr) => {
+                        // Lower scrutinee and compare with pattern
+                        lower_expression(scrutinee, function, ctx);
+                        lower_expression(pattern_expr, function, ctx);
+                        function.add_instruction(IRInstr::Eq);
+
+                        // Jump to next arm if no match
+                        let jif_index = function.instructions.len();
+                        function.add_instruction(IRInstr::JumpIfFalse(0));
+
+                        // Lower arm body (result left on stack)
+                        lower_expression(&arm.body, function, ctx);
+
+                        // Jump over remaining arms
+                        if !is_last {
+                            jump_over_indices.push(function.instructions.len());
+                            function.add_instruction(IRInstr::Jump(0));
+                        }
+
+                        // Patch JumpIfFalse to point here (next arm or end)
+                        let next_arm = function.instructions.len();
+                        if let IRInstr::JumpIfFalse(ref mut target) = &mut function.instructions[jif_index] {
+                            *target = next_arm;
+                        }
+                    }
+                    Pattern::Wildcard | Pattern::Variable(_) => {
+                        // Wildcard/Variable patterns always match
+                        // For Variable, the binding is handled by the typechecker
+                        lower_expression(&arm.body, function, ctx);
+
+                        if !is_last {
+                            jump_over_indices.push(function.instructions.len());
+                            function.add_instruction(IRInstr::Jump(0));
+                        }
+                    }
+                }
+            }
+
+            // Patch all Jump instructions to point to the end
+            let end = function.instructions.len();
+            for jmp_idx in &jump_over_indices {
+                if let IRInstr::Jump(ref mut target) = &mut function.instructions[*jmp_idx] {
+                    *target = end;
+                }
+            }
         }
     }
 }

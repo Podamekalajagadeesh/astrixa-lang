@@ -1,5 +1,14 @@
 # ASTRIXA v0.1.0 Release Notes
 
+## Release Status
+
+**v0.1.0 is now LOCKED**
+
+❌ Feature-frozen  
+✅ Bug-fix only  
+
+All new work goes to: **v0.2.0-dev**
+
 ## 🎉 First Public Release
 
 We're thrilled to announce the first public release of **ASTRIXA** - a modern programming language designed for Web, Web3, and AI development.
@@ -15,26 +24,29 @@ All in one language, with familiar syntax and modern features.
 
 ## ✨ Highlights
 
-### One Language, Full Stack
+### Core Language Working
 
 ```astrixa
-use std::web
-use std::ai
-
-server {
-    route POST "/analyze" {
-        let text = request.body.text
-        let sentiment = ai.sentiment(text)
-        return json({ sentiment: sentiment })
-    }
+fn main {
+  print("Hello, ASTRIXA!")
+  let sentiment = ai.sentiment("This is great!")  // Returns mock: "positive"
 }
-
-server.run(8080)
 ```
 
-### Smart Contract Support
+### WebAssembly Compilation
+
+```bash
+# Compile .ax to .wasm
+./compiler/target/release/astrixa examples/hello.ax
+
+# Run anywhere with WASM support
+node runtime/run.js examples/hello.wasm
+```
+
+### Smart Contract Support (Planned)
 
 ```astrixa
+// Future syntax - not implemented in v0.1.0
 contract Token {
     state balances: map<Address, U256>
     
@@ -58,38 +70,38 @@ let category = ai.classify(text, ["tech", "business", "sports"])
 ## 📦 What's Included
 
 ### Core Features
-✅ Complete lexer, parser, and interpreter  
-✅ Bytecode compiler with stack VM  
-✅ Gas-metered execution for smart contracts  
-✅ Module system with dependency management  
-✅ Package manager (`astrixa init`, `install`, `list`)  
-✅ WebAssembly compilation for browser execution  
+✅ Complete lexer, parser, and type checker  
+✅ Intermediate representation (IR) generation  
+✅ WebAssembly compilation for browser/server execution  
+✅ Basic module system  
+🚧 Gas metering framework (implemented but not active in v0.1.0)  
 
 ### Standard Library
-✅ `std::web` - HTTP server framework  
-✅ `std::web3` - Blockchain operations  
-✅ `std::ai` - AI operations (sentiment, classification)  
+✅ `std::io` - Basic input/output operations  
+🚧 `std::ai` - AI operation stubs (mock implementations)  
+🚧 `std::web3` - Web3 primitives (basic wallet support, mock operations)  
+✅ `std::crypto` - Cryptographic utilities  
 ✅ `std::json` - JSON parsing  
-✅ `std::crypto` - Cryptographic functions  
-✅ `std::fs` - File system operations  
+🚧 `std::fs` - File system operations (capability-secured, limited implementation)  
 
 ### Developer Tools
-✅ VS Code extension with syntax highlighting  
-✅ Language Server Protocol (LSP) for IDE support  
-✅ Online playground for browser-based experimentation  
-✅ Comprehensive documentation  
-✅ Example programs and tutorials  
+🚧 VS Code extension (syntax highlighting, requires manual installation from source)  
+🚧 Basic Language Server Protocol (LSP) support (requires manual VS Code configuration)  
+✅ Browser playground (open `examples/playground.html` in browser)  
+✅ Getting started documentation  
+✅ Example programs  
+
+### Experimental/Partial
+🚧 Bytecode interpreter (VM) - exists but not integrated into compilation  
+🚧 CLI package manager - basic project creation (no dependency resolution)  
+🚧 Smart contract execution - framework in place, not fully implemented  
+🚧 Full LSP features - basic completion and diagnostics only  
 
 ## 🚀 Getting Started
 
 ### Install ASTRIXA
 
-**One-command install:**
-```bash
-curl -fsSL https://astrixa.org/install | sh
-```
-
-**Or build from source:**
+**Build from source (required for v0.1.0):**
 ```bash
 git clone https://github.com/Podamekalajagadeesh/astrixa-lang.git
 cd astrixa-lang/compiler
@@ -99,8 +111,21 @@ cargo build --release
 ### Your First Program
 
 ```bash
-echo 'print("Hello, ASTRIXA!")' > hello.ax
-astrixa hello.ax
+# Create a simple program
+echo 'fn main { print("Hello, ASTRIXA!") }' > hello.ax
+
+# Compile to WebAssembly
+./compiler/target/release/astrixa hello.ax
+
+# Run with the runtime
+node runtime/run.js hello.wasm
+```
+
+**Expected output:**
+```
+🚀 ASTRIXA Runtime - Executing WASM
+Hello, ASTRIXA!
+✅ Program completed (exit code: 0)
 ```
 
 ### Create a Project

@@ -105,6 +105,9 @@ impl Lexer {
             "else" => Token::Else,
             "while" => Token::While,
             "panic" => Token::Panic,  // STEP 48: Panic keyword
+            "try" => Token::Try,
+            "catch" => Token::Catch,
+            "match" => Token::Match,
             "import" => Token::Import, // STEP 49: Import keyword
             "export" => Token::Export, // STEP 49: Export keyword
             "true" => Token::True,
@@ -114,10 +117,19 @@ impl Lexer {
     }
 
     fn peek_two_char_op(&mut self) -> Token {
-        if self.position + 1 < self.input.len() && self.input[self.position + 1] == '=' {
-            self.advance();
-            self.advance();
-            Token::EqualEqual
+        if self.position + 1 < self.input.len() {
+            let next = self.input[self.position + 1];
+            if next == '=' {
+                self.advance();
+                self.advance();
+                Token::EqualEqual
+            } else if next == '>' {
+                self.advance();
+                self.advance();
+                Token::FatArrow
+            } else {
+                self.simple(Token::Assign)
+            }
         } else {
             self.simple(Token::Assign)
         }

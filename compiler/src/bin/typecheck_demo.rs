@@ -14,12 +14,12 @@ fn main() {
     "#;
 
     let lexer = Lexer::new(source);
-    let mut parser = Parser::new(lexer);
+    let mut parser = Parser::new(lexer, Some("demo".to_string()));
 
     match parser.parse() {
         Ok(ast) => {
             println!("✅ Parsing successful");
-            let mut checker = TypeChecker::new();
+            let mut checker = TypeChecker::new(Some("demo".to_string()));
             match checker.check(&ast) {
                 Ok(()) => {
                     println!("✅ Type check passed (unexpected)");

@@ -32,6 +32,22 @@ pub enum Expr {
     Le(Box<Expr>, Box<Expr>),
     Gt(Box<Expr>, Box<Expr>),
     Ge(Box<Expr>, Box<Expr>),
+    Match(Box<Expr>, Vec<MatchArm>),  // match scrutinee { arms }
+}
+
+/// Match arm: pattern => body
+#[derive(Debug, Clone)]
+pub struct MatchArm {
+    pub pattern: Pattern,
+    pub body: Expr,
+}
+
+/// Pattern for match expressions
+#[derive(Debug, Clone)]
+pub enum Pattern {
+    Wildcard,
+    Literal(Expr),
+    Variable(String),
 }
 
 #[derive(Debug, Clone)]
@@ -64,4 +80,9 @@ pub enum Stmt {
     },
     Return(Expr),      // STEP 46: Return statement
     Panic(Expr),       // STEP 48: Panic statement - explicit failure
+    TryCatch {         // try/catch error handling
+        try_body: Vec<Stmt>,
+        catch_var: Option<String>,  // Optional variable binding for caught error
+        catch_body: Vec<Stmt>,
+    },
 }

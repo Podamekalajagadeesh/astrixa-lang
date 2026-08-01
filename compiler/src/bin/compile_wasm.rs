@@ -42,7 +42,7 @@ fn main() {
     // Parsing (which includes lexing)
     println!("📝 Lexing and parsing...");
     let lexer = Lexer::new(&source);
-    let mut parser = Parser::new(lexer);
+    let mut parser = Parser::new(lexer, Some("input".to_string()));
     let ast = match parser.parse() {
         Ok(a) => {
             println!("✅ Parsing successful");
@@ -56,7 +56,7 @@ fn main() {
 
     // Type checking
     println!("🔎 Type checking...");
-    let mut checker = TypeChecker::new();
+    let mut checker = TypeChecker::new(Some("input".to_string()));
     match checker.check(&ast) {
         Ok(()) => {
             println!("✅ Type check passed");

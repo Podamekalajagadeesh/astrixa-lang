@@ -1,7 +1,19 @@
+/// Represents different kinds of compilation errors
+#[derive(Debug, Clone)]
+pub enum ErrorKind {
+    SyntaxError,
+    TypeError,
+    NameError,
+    ImportError,
+    Other,
+}
+
 /// Represents a compilation error with location and helpful information
 #[derive(Debug, Clone)]
 pub struct CompileError {
+    pub kind: ErrorKind,
     pub message: String,
+    pub file: Option<String>,
     pub line: usize,
     pub column: usize,
     pub help: Option<String>,
@@ -9,13 +21,30 @@ pub struct CompileError {
 
 impl CompileError {
     /// Create a new compile error
-    pub fn new(msg: &str, line: usize, column: usize) -> Self {
+    pub fn new(kind: ErrorKind, msg: &str, file: Option<String>, line: usize, column: usize) -> Self {
         Self {
+            kind,
             message: msg.to_string(),
+            file,
             line,
             column,
             help: None,
         }
+    }
+
+    /// Create a syntax error
+    pub fn syntax_error(msg: &str, file: Option<String>, line: usize, column: usize) -> Self {
+        Self::new(ErrorKind::SyntaxError, msg, file, line, column)
+    }
+
+    /// Create a type error
+    pub fn type_error(msg: &str, file: Option<String>, line: usize, column: usize) -> Self {
+        Self::new(ErrorKind::TypeError, msg, file, line, column)
+    }
+
+    /// Create a name error
+    pub fn name_error(msg: &str, file: Option<String>, line: usize, column: usize) -> Self {
+        Self::new(ErrorKind::NameError, msg, file, line, column)
     }
 
     /// Add helpful context to the error
@@ -27,10 +56,26 @@ impl CompileError {
 
 impl std::fmt::Display for CompileError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "Error: {}\n → line {}, column {}",
-            self.message, self.line, self.column
-        )
+        let kind_str = match self.kind {
+            ErrorKind::SyntaxError => "SyntaxError",
+            ErrorKind::TypeError => "TypeError",
+            ErrorKind::NameError => "NameError",
+            ErrorKind::ImportError => "ImportError",
+            ErrorKind::Other => "Error",
+        };
+
+        if let Some(file) = &self.file {
+            write!(
+                f,
+                "{} in {}:{}\n{}",
+                kind_str, file, self.line, self.message
+            )
+        } else {
+            write!(
+                f,
+                "{}: {}\n → line {}, column {}",
+                kind_str, self.message, self.line, self.column
+            )
+        }
     }
 }

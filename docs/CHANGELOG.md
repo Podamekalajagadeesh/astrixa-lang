@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### 🎉 Initial Release
 
+**Note: v0.1.0 is now feature-frozen. Only bug fixes accepted. New features go to v0.2.0-dev.**
+
 The first public release of ASTRIXA - a modern programming language for Web, Web3, and AI.
 
 ### Added

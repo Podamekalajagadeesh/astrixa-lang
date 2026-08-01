@@ -4,6 +4,13 @@
 
 ---
 
+## Current Development Status
+
+**v0.1.0 is LOCKED** - Feature-frozen, bug-fix only  
+**Active development:** v0.2.0-dev
+
+---
+
 ## Release Philosophy
 
 - **Stability over features** - Working code today works tomorrow

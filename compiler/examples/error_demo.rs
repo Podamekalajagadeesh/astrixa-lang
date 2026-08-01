@@ -1,8 +1,11 @@
 // STEP 36 ERROR DIAGNOSTICS DEMO
 // This file demonstrates the human-friendly error system
 
+<<<<<<< HEAD
 use std::io::Write;
 
+=======
+>>>>>>> b74b969 (lis)
 use astrixa::lexer::Lexer;
 use astrixa::parser::Parser;
 use astrixa::diagnostics::display_error;
@@ -58,7 +61,7 @@ fn test_code(source: &str) {
     println!();
 
     let lexer = Lexer::new(source);
-    let mut parser = Parser::new(lexer);
+    let mut parser = Parser::new(lexer, None);
 
     match parser.parse() {
         Ok(ast) => {

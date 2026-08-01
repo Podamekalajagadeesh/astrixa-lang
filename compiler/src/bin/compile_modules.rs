@@ -66,7 +66,7 @@ fn compile_with_modules(input_file: &str, output_file: &str) -> Result<(), Strin
     
     println!("📖 Parsing main module...");
     let lexer = Lexer::new(&source);
-    let mut parser = Parser::new(lexer);
+    let mut parser = Parser::new(lexer, Some(input_file.to_string()));
     
     let main_ast = parser.parse()
         .map_err(|e| {

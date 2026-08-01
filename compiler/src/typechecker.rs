@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use crate::types::Type;
-use crate::ast::{Stmt, Expr};
+use crate::ast::{Stmt, Expr, Pattern};
+use crate::error::CompileError;
 
 // STEP 46: Function signature for type checking
 #[derive(Debug, Clone)]
@@ -12,19 +13,21 @@ pub struct FunctionSignature {
 pub struct TypeChecker {
     symbols: HashMap<String, Type>,
     functions: HashMap<String, FunctionSignature>,  // STEP 46: Function signatures
-    errors: Vec<String>,
+    errors: Vec<CompileError>,
+    file: Option<String>,
 }
 
 impl TypeChecker {
-    pub fn new() -> Self {
+    pub fn new(file: Option<String>) -> Self {
         Self {
             symbols: HashMap::new(),
             functions: HashMap::new(),  // STEP 46: Initialize function table
             errors: Vec::new(),
+            file,
         }
     }
 
-    pub fn check(&mut self, stmts: &[Stmt]) -> Result<(), Vec<String>> {
+    pub fn check(&mut self, stmts: &[Stmt]) -> Result<(), Vec<CompileError>> {
         for stmt in stmts {
             self.check_stmt(stmt);
         }
@@ -76,9 +79,9 @@ impl TypeChecker {
                         }
                     }
                     if consistent { first } else {
-                        self.errors.push(format!(
-                            "Type error: inconsistent return types in function '{}' (found {:?})",
-                            name, returns
+                        self.errors.push(CompileError::type_error(
+                            &format!("inconsistent return types in function '{}' (found {:?})", name, returns),
+                            self.file.clone(), 0, 0,
                         ));
                         Type::Unknown
                     }
@@ -108,9 +111,9 @@ impl TypeChecker {
                 // Check condition expression must be Bool or Int
                 let cond_type = self.check_expr(condition);
                 if cond_type != Type::Int && cond_type != Type::Bool && cond_type != Type::Unknown {
-                    self.errors.push(format!(
-                        "Type error: if condition must be Bool, got {}",
-                        Self::type_to_readable_name(&cond_type)
+                    self.errors.push(CompileError::type_error(
+                        &format!("if condition must be Bool, got {}", Self::type_to_readable_name(&cond_type)),
+                        self.file.clone(), 0, 0,
                     ));
                 }
                 
@@ -129,9 +132,9 @@ impl TypeChecker {
             Stmt::Assign { name, value } => {
                 // Check that variable is already defined
                 if !self.symbols.contains_key(name) {
-                    self.errors.push(format!(
-                        "Type error: variable '{}' not defined",
-                        name
+                    self.errors.push(CompileError::type_error(
+                        &format!("variable '{}' not defined", name),
+                        self.file.clone(), 0, 0,
                     ));
                 }
                 
@@ -140,10 +143,11 @@ impl TypeChecker {
                 let var_type = self.symbols.get(name).cloned().unwrap_or(Type::Unknown);
                 
                 if var_type != Type::Unknown && value_type != Type::Unknown && var_type != value_type {
-                    self.errors.push(format!(
-                        "Type mismatch: cannot assign {} to variable of type {}",
-                        Self::type_to_readable_name(&value_type),
-                        Self::type_to_readable_name(&var_type)
+                    self.errors.push(CompileError::type_error(
+                        &format!("cannot assign {} to variable of type {}",
+                            Self::type_to_readable_name(&value_type),
+                            Self::type_to_readable_name(&var_type)),
+                        self.file.clone(), 0, 0,
                     ));
                 }
             }
@@ -151,9 +155,9 @@ impl TypeChecker {
                 // Check condition expression must be Bool or Int
                 let cond_type = self.check_expr(condition);
                 if cond_type != Type::Int && cond_type != Type::Bool && cond_type != Type::Unknown {
-                    self.errors.push(format!(
-                        "Type error: while condition must be Bool, got {}",
-                        Self::type_to_readable_name(&cond_type)
+                    self.errors.push(CompileError::type_error(
+                        &format!("while condition must be Bool, got {}", Self::type_to_readable_name(&cond_type)),
+                        self.file.clone(), 0, 0,
                     ));
                 }
                 
@@ -171,10 +175,31 @@ impl TypeChecker {
                 // STEP 48: Check panic expression must be a string
                 let expr_type = self.check_expr(expr);
                 if expr_type != Type::String && expr_type != Type::Unknown {
-                    self.errors.push(format!(
-                        "Type error: panic() requires a string message, got {}",
-                        Self::type_to_readable_name(&expr_type)
+                    self.errors.push(CompileError::type_error(
+                        &format!("panic() requires a string message, got {}", Self::type_to_readable_name(&expr_type)),
+                        self.file.clone(), 0, 0,
                     ));
+                }
+            }
+            Stmt::TryCatch { try_body, catch_var, catch_body } => {
+                // Check try body
+                for stmt in try_body {
+                    self.check_stmt(stmt);
+                }
+
+                // If there's a catch variable, register it as a String type (panic messages are strings)
+                if let Some(var_name) = catch_var {
+                    self.symbols.insert(var_name.clone(), Type::String);
+                }
+
+                // Check catch body
+                for stmt in catch_body {
+                    self.check_stmt(stmt);
+                }
+
+                // Unregister catch variable after checking catch body
+                if let Some(var_name) = catch_var {
+                    self.symbols.remove(var_name);
                 }
             }
         }
@@ -196,6 +221,10 @@ impl TypeChecker {
                 }
                 Stmt::While { body: loop_body, .. } => {
                     returns.extend(self.collect_return_types_in_body(loop_body));
+                }
+                Stmt::TryCatch { try_body, catch_body, .. } => {
+                    returns.extend(self.collect_return_types_in_body(try_body));
+                    returns.extend(self.collect_return_types_in_body(catch_body));
                 }
                 Stmt::Function { body: inner, .. } => {
                     // Nested function: do not consider its returns for outer function
@@ -224,9 +253,9 @@ impl TypeChecker {
                 if let Some(sig) = sig {
                     // Check argument count
                     if args.len() != sig.params.len() {
-                        self.errors.push(format!(
-                            "Type error: function '{}' expects {} arguments, got {}",
-                            name, sig.params.len(), args.len()
+                        self.errors.push(CompileError::type_error(
+                            &format!("function '{}' expects {} arguments, got {}", name, sig.params.len(), args.len()),
+                            self.file.clone(), 0, 0,
                         ));
                     }
                     
@@ -236,11 +265,12 @@ impl TypeChecker {
                         if i < sig.params.len() {
                             let expected_type = &sig.params[i];
                             if arg_type != *expected_type && arg_type != Type::Unknown {
-                                self.errors.push(format!(
-                                    "Type error: argument {} of function '{}' expects {}, got {}",
-                                    i, name, 
-                                    Self::type_to_readable_name(expected_type),
-                                    Self::type_to_readable_name(&arg_type)
+                                self.errors.push(CompileError::type_error(
+                                    &format!("argument {} of function '{}' expects {}, got {}",
+                                        i, name,
+                                        Self::type_to_readable_name(expected_type),
+                                        Self::type_to_readable_name(&arg_type)),
+                                    self.file.clone(), 0, 0,
                                 ));
                             }
                         }
@@ -265,10 +295,11 @@ impl TypeChecker {
                 } else if left_type == Type::Unknown || right_type == Type::Unknown {
                     Type::Unknown
                 } else {
-                    self.errors.push(format!(
-                        "Type error: cannot add {} and {} (both operands must be Int or both must be String)",
-                        Self::type_to_readable_name(&left_type),
-                        Self::type_to_readable_name(&right_type)
+                    self.errors.push(CompileError::type_error(
+                        &format!("cannot add {} and {} (both operands must be Int or both must be String)",
+                            Self::type_to_readable_name(&left_type),
+                            Self::type_to_readable_name(&right_type)),
+                        self.file.clone(), 0, 0,
                     ));
                     Type::Unknown
                 }
@@ -285,10 +316,11 @@ impl TypeChecker {
                 } else if left_type == Type::Unknown || right_type == Type::Unknown {
                     Type::Unknown
                 } else {
-                    self.errors.push(format!(
-                        "Type error: arithmetic operator requires Int operands, got {} and {}",
-                        Self::type_to_readable_name(&left_type),
-                        Self::type_to_readable_name(&right_type)
+                    self.errors.push(CompileError::type_error(
+                        &format!("arithmetic operator requires Int operands, got {} and {}",
+                            Self::type_to_readable_name(&left_type),
+                            Self::type_to_readable_name(&right_type)),
+                        self.file.clone(), 0, 0,
                     ));
                     Type::Unknown
                 }
@@ -306,10 +338,11 @@ impl TypeChecker {
                 } else if left_type == Type::Unknown || right_type == Type::Unknown {
                     Type::Bool
                 } else {
-                    self.errors.push(format!(
-                        "Type error: comparison operator requires Int operands, got {} and {}",
-                        Self::type_to_readable_name(&left_type),
-                        Self::type_to_readable_name(&right_type)
+                    self.errors.push(CompileError::type_error(
+                        &format!("comparison operator requires Int operands, got {} and {}",
+                            Self::type_to_readable_name(&left_type),
+                            Self::type_to_readable_name(&right_type)),
+                        self.file.clone(), 0, 0,
                     ));
                     Type::Bool
                 }
@@ -318,6 +351,39 @@ impl TypeChecker {
             Expr::ModuleCall(..) => {
                 // Module calls are handled at runtime, assume Int for now
                 Type::Int
+            }
+            Expr::Match(scrutinee, arms) => {
+                let scrutinee_type = self.check_expr(scrutinee);
+                let mut arm_types = Vec::new();
+
+                for arm in arms {
+                    // For Variable patterns, register the variable with scrutinee type
+                    if let Pattern::Variable(name) = &arm.pattern {
+                        self.symbols.insert(name.clone(), scrutinee_type.clone());
+                    }
+
+                    let arm_type = self.check_expr(&arm.body);
+                    arm_types.push(arm_type);
+
+                    // Clean up variable pattern binding
+                    if let Pattern::Variable(name) = &arm.pattern {
+                        self.symbols.remove(name);
+                    }
+                }
+
+                // Check that all arms return the same type
+                let first = arm_types.first().cloned().unwrap_or(Type::Unknown);
+                let consistent = arm_types.iter().all(|t| *t == first || *t == Type::Unknown);
+
+                if consistent {
+                    first
+                } else {
+                    self.errors.push(CompileError::type_error(
+                        &format!("inconsistent types in match arms"),
+                        self.file.clone(), 0, 0,
+                    ));
+                    Type::Unknown
+                }
             }
         }
     }
@@ -333,7 +399,7 @@ impl TypeChecker {
         }
     }
 
-    pub fn get_errors(&self) -> Vec<String> {
+    pub fn get_errors(&self) -> Vec<CompileError> {
         self.errors.clone()
     }
 }

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 use crate::ast::{Module, Stmt};
-use crate::error::CompileError;
+use crate::error::{CompileError, ErrorKind};
 use crate::lexer::Lexer;
 use crate::parser::Parser;
 
@@ -36,8 +36,9 @@ impl ModuleLoader {
         
         let source = fs::read_to_string(&module_file)
             .map_err(|e| CompileError::new(
+                ErrorKind::ImportError,
                 &format!("Failed to read module '{}': {}", name, e),
-                0, 0
+                None, 0, 0
             ))?;
         
         let module = self.parse_module(name, &source)?;
@@ -59,22 +60,23 @@ impl ModuleLoader {
         }
         
         Err(CompileError::new(
+            ErrorKind::ImportError,
             &format!("Module '{}' not found in search paths", name),
-            0, 0
+            None, 0, 0
         ).help(&format!("Searched for '{}' in: {:?}", filename, self.search_paths)))
     }
     
     /// Parse module source into Module AST
     fn parse_module(&mut self, name: &str, source: &str) -> Result<Module, CompileError> {
         let lexer = Lexer::new(source);
-        let mut parser = Parser::new(lexer);
+        let mut parser = Parser::new(lexer, Some(name.to_string()));
         
         let statements = parser.parse()?;
         
         let mut imports = Vec::new();
         for stmt in &statements {
-            if let Stmt::Import(module_name) = stmt {
-                imports.push(module_name.clone());
+            if let Stmt::Import(module) = stmt {
+                imports.push(module.clone());
             }
         }
         

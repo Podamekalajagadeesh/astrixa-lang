@@ -46,17 +46,18 @@ For a guided first run, use:
 
 ---
 
-## Status
-
-⚠️ **ASTRIXA is in early alpha (v0.1.0). APIs may change. Not recommended for production use yet.**
+## Project Status
 
 | Component | Status |
-|-----------|--------|
-| Core Language | ✅ Working |
-| WebAssembly Compiler | ✅ Working |
-| Standard Library | ✅ Working |
-| Smart Contracts | ✅ Proof-of-Concept (not audited) |
-| Real LLM APIs | 🚧 Planned |
+|--------|--------|
+| Language core | ✅ Alpha |
+| WASM backend | ✅ Alpha |
+| Standard library | 🧪 Experimental |
+| CLI | 🧪 Experimental |
+| VS Code extension | 🚧 Planned |
+| LSP | 🚧 Planned |
+| Package manager | 🚧 Planned |
+| Playground | 🚧 Planned |
 
 ---
 

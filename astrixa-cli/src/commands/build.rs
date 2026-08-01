@@ -114,14 +114,20 @@ fn compile_file(input: &PathBuf, output: &PathBuf, optimize: bool) -> Result<Com
     
     // Parse
     let lexer = astrixa::lexer::Lexer::new(&source);
-    let mut parser = astrixa::parser::Parser::new(lexer);
+    let mut parser = astrixa::parser::Parser::new(lexer, Some(input.display().to_string()));
     let ast = parser.parse()
-        .map_err(|e| format!("Parse error: {:?}", e))?;
+        .map_err(|e| format!("Parse error: {}", e))?;
     
     // Type check
-    let mut checker = astrixa::typechecker::TypeChecker::new();
+    let mut checker = astrixa::typechecker::TypeChecker::new(Some(input.display().to_string()));
     checker.check(&ast)
-        .map_err(|e| format!("Type error: {:?}", e))?;
+        .map_err(|errors| {
+            let mut msg = "Type errors:\n".to_string();
+            for error in errors {
+                msg.push_str(&format!("  {}\n", error));
+            }
+            msg
+        })?;
     
     // Lower to IR
     let mut ir = astrixa::lowering::lower(&ast);
@@ -155,14 +161,20 @@ fn check_file(input: &PathBuf) -> Result<(), String> {
     
     // Parse
     let lexer = astrixa::lexer::Lexer::new(&source);
-    let mut parser = astrixa::parser::Parser::new(lexer);
+    let mut parser = astrixa::parser::Parser::new(lexer, Some(input.display().to_string()));
     let ast = parser.parse()
-        .map_err(|e| format!("Parse error: {:?}", e))?;
+        .map_err(|e| format!("Parse error: {}", e))?;
     
     // Type check
-    let mut checker = astrixa::typechecker::TypeChecker::new();
+    let mut checker = astrixa::typechecker::TypeChecker::new(Some(input.display().to_string()));
     checker.check(&ast)
-        .map_err(|e| format!("Type error: {:?}", e))?;
+        .map_err(|errors| {
+            let mut msg = "Type errors:\n".to_string();
+            for error in errors {
+                msg.push_str(&format!("  {}\n", error));
+            }
+            msg
+        })?;
     
     println!("   {} Syntax and types", "Checked".green());
     
