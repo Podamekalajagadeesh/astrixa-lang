@@ -13,6 +13,9 @@ pub struct FunctionSignature {
 pub struct TypeChecker {
     symbols: HashMap<String, Type>,
     functions: HashMap<String, FunctionSignature>, // STEP 46: Function signatures
+    /// Parameter types inferred from call sites, keyed by function name. Filled
+    /// in before any body is checked; see `infer_param_types_from_calls`.
+    inferred_params: HashMap<String, Vec<Type>>,
     errors: Vec<CompileError>,
     file: Option<String>,
     /// Private function names mapped to the module that owns them.
@@ -42,6 +45,7 @@ impl TypeChecker {
         Self {
             symbols: HashMap::new(),
             functions: HashMap::new(), // STEP 46: Initialize function table
+            inferred_params: HashMap::new(),
             errors: Vec::new(),
             file,
             private_imports: HashMap::new(),
@@ -64,6 +68,12 @@ impl TypeChecker {
     }
 
     pub fn check(&mut self, stmts: &[Stmt]) -> Result<(), Vec<CompileError>> {
+        // Parameter types have no annotation to read, so they are inferred from
+        // the calls. That has to happen before any body is checked: a body that
+        // indexes a parameter needs to know the parameter is an array, and a
+        // function is usually defined before it is first called.
+        self.infer_param_types_from_calls(stmts);
+
         for stmt in stmts {
             self.check_stmt(stmt);
         }
@@ -73,6 +83,79 @@ impl TypeChecker {
         } else {
             Err(self.errors.clone())
         }
+    }
+
+    /// Widen parameter types from the arguments each function is called with.
+    ///
+    /// Parameters have no annotation to read, so they start as `Int` and become
+    /// `Array` when a call passes one. That is what lets an array cross a
+    /// function boundary: a WebAssembly local is untyped, so the address arrives
+    /// intact and only the checker has to agree.
+    ///
+    /// This has to run before any body is checked, because a body that indexes a
+    /// parameter needs to know that parameter is an array, and a function is
+    /// usually defined before it is first called. It iterates to a fixpoint
+    /// because a function's type can depend on a call that only appears in a
+    /// body checked later - `main` calling `f` which calls `g` - and the only
+    /// widening is `Int` to `Array`, so it terminates.
+    fn infer_param_types_from_calls(&mut self, stmts: &[Stmt]) {
+        let mut arities: HashMap<String, usize> = HashMap::new();
+        for stmt in stmts {
+            if let Stmt::Function { name, params, .. } = stmt {
+                arities.insert(name.clone(), params.len());
+            }
+        }
+
+        let mut inferred: HashMap<String, Vec<Type>> = arities
+            .iter()
+            .map(|(name, arity)| (name.clone(), vec![Type::Int; *arity]))
+            .collect();
+
+        let bodies: Vec<&Vec<Stmt>> = stmts
+            .iter()
+            .filter_map(|s| match s {
+                Stmt::Function { body, .. } => Some(body),
+                _ => None,
+            })
+            .collect();
+
+        loop {
+            let mut changed = false;
+            for body in &bodies {
+                // Locals are resolved from the body's own `let` bindings, in
+                // source order, because the symbol table the checker will build
+                // later does not exist yet.
+                let mut locals: HashMap<String, bool> = HashMap::new();
+                for (name, arg_is_array) in collect_let_bindings(body) {
+                    let is_array = match arg_is_array {
+                        LetBinding::Literal(v) => v,
+                        LetBinding::Name(n) => locals.get(&n).copied().unwrap_or(false),
+                    };
+                    locals.insert(name, is_array);
+                }
+
+                let calls = collect_calls(body);
+                for (name, args) in calls {
+                    let Some(callee) = inferred.get_mut(&name) else {
+                        continue;
+                    };
+                    for (i, arg) in args.iter().enumerate() {
+                        if i < callee.len()
+                            && callee[i] == Type::Int
+                            && is_array_expression(arg, &locals)
+                        {
+                            callee[i] = Type::Array;
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+
+        self.inferred_params = inferred;
     }
 
     fn check_stmt(&mut self, stmt: &Stmt) {
@@ -109,8 +192,15 @@ impl TypeChecker {
                 body,
                 ..
             } => {
-                // Register function signature with provisional return type (may be inferred)
-                let param_types = vec![Type::Int; params.len()]; // For V1, all params are Int
+                // Register function signature with provisional return type (may be
+                // inferred). Parameter types come from the call sites, which were
+                // scanned before any body was checked, and fall back to `Int` for
+                // a parameter no call has pinned down.
+                let param_types = self
+                    .inferred_params
+                    .get(name)
+                    .cloned()
+                    .unwrap_or_else(|| vec![Type::Int; params.len()]);
                 let provisional_sig = FunctionSignature {
                     params: param_types.clone(),
                     return_type: return_type.clone(),
@@ -118,9 +208,12 @@ impl TypeChecker {
                 self.functions.insert(name.clone(), provisional_sig);
                 self.symbols.insert(name.clone(), return_type.clone());
 
-                // Register parameters as local variables
-                for param in params {
-                    self.symbols.insert(param.clone(), Type::Int);
+                // Register parameters as local variables, using the type
+                // inferred from the calls rather than assuming `Int`, so that a
+                // body can index an array parameter.
+                for (i, param) in params.iter().enumerate() {
+                    let param_type = param_types.get(i).cloned().unwrap_or(Type::Int);
+                    self.symbols.insert(param.clone(), param_type);
                 }
 
                 // Check function body. A function whose name is qualified
@@ -230,6 +323,42 @@ impl TypeChecker {
                     }
                 }
             }
+            Stmt::IndexAssign { base, index, value } => {
+                // `a[i] = v` needs `a` to be an array, `i` an integer, and `v` an
+                // integer. Assigning through an index is the one write path into
+                // array storage, so it gets the same checks as a read.
+                let base_type = self.check_expr(base);
+                if base_type != Type::Array && base_type != Type::Unknown {
+                    self.errors.push(CompileError::type_error(
+                        &format!(
+                            "cannot assign into a value of type {}",
+                            Self::type_to_readable_name(&base_type)
+                        ),
+                        self.file.clone(),
+                        0,
+                        0,
+                    ));
+                }
+                let index_type = self.check_expr(index);
+                if index_type != Type::Int && index_type != Type::Unknown {
+                    self.errors.push(CompileError::type_error(
+                        "an index must be an integer",
+                        self.file.clone(),
+                        0,
+                        0,
+                    ));
+                }
+                let value_type = self.check_expr(value);
+                if value_type != Type::Int && value_type != Type::Unknown {
+                    self.errors.push(CompileError::type_error(
+                        "array elements must be integers",
+                        self.file.clone(),
+                        0,
+                        0,
+                    ));
+                }
+            }
+
             Stmt::Assign { name, value } => {
                 // Check that variable is already defined
                 if !self.symbols.contains_key(name) {
@@ -375,6 +504,48 @@ impl TypeChecker {
     fn check_expr(&mut self, expr: &Expr) -> Type {
         match expr {
             Expr::Number(_) => Type::Int,
+            Expr::Array(items) => {
+                // Integers only. The element type is checked rather than assumed
+                // so that `[1, "two"]` is reported where it is written.
+                for item in items {
+                    let ty = self.check_expr(item);
+                    if ty != Type::Int && ty != Type::Unknown {
+                        self.errors.push(CompileError::type_error(
+                            "array elements must be integers",
+                            self.file.clone(),
+                            0,
+                            0,
+                        ));
+                    }
+                }
+                Type::Array
+            }
+            Expr::Index(base, index) => {
+                let base_type = self.check_expr(base);
+                let index_type = self.check_expr(index);
+
+                if base_type != Type::Array && base_type != Type::Unknown {
+                    self.errors.push(CompileError::type_error(
+                        &format!(
+                            "cannot index a value of type {}",
+                            Self::type_to_readable_name(&base_type)
+                        ),
+                        self.file.clone(),
+                        0,
+                        0,
+                    ));
+                }
+                if index_type != Type::Int && index_type != Type::Unknown {
+                    self.errors.push(CompileError::type_error(
+                        "an index must be an integer",
+                        self.file.clone(),
+                        0,
+                        0,
+                    ));
+                }
+
+                Type::Int
+            }
             Expr::Float(_) => Type::Float,
             Expr::Bool(_) => Type::Bool,
             Expr::String(_) => Type::String,
@@ -422,6 +593,23 @@ impl TypeChecker {
                     for (i, arg) in args.iter().enumerate() {
                         let arg_type = self.check_expr(arg);
                         if i < sig.params.len() {
+                            // Parameters have no annotation to read, so their
+                            // type is provisional: they start as `Int` and widen
+                            // to `Array` when a call passes one. That is how an
+                            // array can cross a function boundary at all, since
+                            // a WebAssembly local is untyped and the pointer
+                            // arrives intact either way. The cost is that a
+                            // parameter's real type depends on the calls that
+                            // reach it, which is the gap type annotations are
+                            // for.
+                            if sig.params[i] == Type::Int && arg_type == Type::Array {
+                                if let Some(entry) = self.functions.get_mut(name) {
+                                    if i < entry.params.len() {
+                                        entry.params[i] = Type::Array;
+                                    }
+                                }
+                            }
+
                             let expected_type = &sig.params[i];
                             if arg_type != *expected_type && arg_type != Type::Unknown {
                                 self.errors.push(CompileError::type_error(
@@ -767,6 +955,7 @@ impl TypeChecker {
     fn type_to_readable_name(t: &Type) -> &'static str {
         match t {
             Type::Int => "Int",
+            Type::Array => "Array",
             Type::Float => "Float",
             Type::Bool => "Bool",
             Type::String => "String",
@@ -878,6 +1067,10 @@ pub struct TypeEnv {
 /// it cannot determine is `Unknown`, which callers treat as "not an integer".
 pub fn infer_type(env: &TypeEnv, expr: &Expr) -> Type {
     match expr {
+        // An index reads an integer out of an array and yields an integer;
+        // the array itself is only ever a value, never printed directly.
+        Expr::Index(_, _) => Type::Int,
+        Expr::Array(_) => Type::Array,
         // All three always produce a 0/1 whatever the operands are, which is
         // what makes them safe to use as a condition.
         Expr::And(_, _) | Expr::Or(_, _) | Expr::Not(_) => Type::Bool,
@@ -919,5 +1112,129 @@ pub fn infer_type(env: &TypeEnv, expr: &Expr) -> Type {
             }
         }
         _ => Type::Unknown,
+    }
+}
+
+/// Every call in a function body, with its arguments, in the order written.
+///
+/// Walking nested bodies needs no type context, so this is a plain traversal
+/// rather than part of the checker.
+fn collect_calls(stmts: &[Stmt]) -> Vec<(String, &Vec<Expr>)> {
+    let mut out = Vec::new();
+    collect_calls_into(stmts, &mut out);
+    out
+}
+
+fn collect_calls_into<'a>(stmts: &'a [Stmt], out: &mut Vec<(String, &'a Vec<Expr>)>) {
+    for stmt in stmts {
+        match stmt {
+            Stmt::Function { body, .. } => collect_calls_into(body, out),
+            Stmt::Block(inner) => collect_calls_into(inner, out),
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                collect_calls_into(then_body, out);
+                if let Some(else_body) = else_body {
+                    collect_calls_into(else_body, out);
+                }
+            }
+            Stmt::While { body, .. } => collect_calls_into(body, out),
+            Stmt::Expression(e) | Stmt::Return(e) => collect_calls_in_expr(e, out),
+            Stmt::Let { value, .. } | Stmt::Assign { value, .. } => {
+                collect_calls_in_expr(value, out)
+            }
+            Stmt::IndexAssign { base, index, value } => {
+                collect_calls_in_expr(base, out);
+                collect_calls_in_expr(index, out);
+                collect_calls_in_expr(value, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn collect_calls_in_expr<'a>(expr: &'a Expr, out: &mut Vec<(String, &'a Vec<Expr>)>) {
+    match expr {
+        Expr::Call(name, args) => {
+            out.push((name.clone(), args));
+            for arg in args {
+                collect_calls_in_expr(arg, out);
+            }
+        }
+        Expr::And(a, b)
+        | Expr::Or(a, b)
+        | Expr::Add(a, b)
+        | Expr::Sub(a, b)
+        | Expr::Mul(a, b)
+        | Expr::Div(a, b)
+        | Expr::Mod(a, b)
+        | Expr::Index(a, b) => {
+            collect_calls_in_expr(a, out);
+            collect_calls_in_expr(b, out);
+        }
+        Expr::Not(inner) => collect_calls_in_expr(inner, out),
+        Expr::Array(items) => {
+            for item in items {
+                collect_calls_in_expr(item, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// What a `let` is bound to, as far as array-ness is concerned.
+enum LetBinding {
+    /// An array literal.
+    Literal(bool),
+    /// Another name, whose array-ness has to be looked up.
+    Name(String),
+}
+
+/// The `let` bindings of a body, in source order.
+///
+/// Only array-ness is tracked. That is the single question this pass asks, and
+/// answering it any other way would mean re-implementing inference here.
+fn collect_let_bindings(stmts: &[Stmt]) -> Vec<(String, LetBinding)> {
+    let mut out = Vec::new();
+    collect_let_bindings_into(stmts, &mut out);
+    out
+}
+
+fn collect_let_bindings_into(stmts: &[Stmt], out: &mut Vec<(String, LetBinding)>) {
+    for stmt in stmts {
+        match stmt {
+            Stmt::Function { body, .. } => collect_let_bindings_into(body, out),
+            Stmt::Block(inner) => collect_let_bindings_into(inner, out),
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                collect_let_bindings_into(then_body, out);
+                if let Some(else_body) = else_body {
+                    collect_let_bindings_into(else_body, out);
+                }
+            }
+            Stmt::While { body, .. } => collect_let_bindings_into(body, out),
+            Stmt::Let { name, value, .. } => match value {
+                Expr::Array(_) => out.push((name.clone(), LetBinding::Literal(true))),
+                Expr::Identifier(other) => {
+                    out.push((name.clone(), LetBinding::Name(other.clone())))
+                }
+                _ => out.push((name.clone(), LetBinding::Literal(false))),
+            },
+            _ => {}
+        }
+    }
+}
+
+/// Whether an expression is an array, given the body's array-typed locals.
+fn is_array_expression(expr: &Expr, locals: &HashMap<String, bool>) -> bool {
+    match expr {
+        Expr::Array(_) => true,
+        Expr::Identifier(name) => locals.get(name).copied().unwrap_or(false),
+        _ => false,
     }
 }

@@ -89,6 +89,19 @@ pub enum IRInstr {
 
     // Special
     Nop, // No operation
+
+    // Arrays
+    //
+    // An array is a pointer to a header in linear memory: a length word
+    // followed by the elements. `NewArray` pops a count and pushes the address
+    // of a fresh header; the element accesses take that address.
+    NewArray,
+    /// value, index, base -> ()
+    StoreElem,
+    /// index, base -> value
+    LoadElem,
+    /// base -> length
+    ArrayLen,
 }
 
 #[derive(Debug, Clone)]

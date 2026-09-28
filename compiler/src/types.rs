@@ -16,6 +16,12 @@ pub enum Type {
     /// fails WebAssembly validation. Keeping them apart lets lowering choose an
     /// import that matches the representation.
     HostString,
+    /// An array of integers, referenced by the address of its header.
+    ///
+    /// Integers only, and that is a limit of the language rather than a choice:
+    /// a string is compiled to a `(ptr, len)` pair, and a local or an element
+    /// holds one slot, so there is no representation for text in an array yet.
+    Array,
     Void,
     Unknown,
 }

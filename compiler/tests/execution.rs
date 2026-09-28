@@ -1403,3 +1403,210 @@ fn a_break_in_a_function_does_not_borrow_the_callers_loop() {
 
     assert!(err.to_string().contains("inside a loop"), "got: {err}");
 }
+
+// -------------------------------------------------------------------- arrays
+
+#[test]
+fn an_array_literal_can_be_read() {
+    let output = run(r#"
+        fn main {
+            let a = [10, 20, 30]
+            println(a[0])
+            println(a[2])
+        }
+        "#);
+
+    assert_eq!(output, "10\n30\n");
+}
+
+#[test]
+fn an_element_can_be_assigned() {
+    let output = run(r#"
+        fn main {
+            let a = [1, 2, 3]
+            a[1] = 99
+            println(a[0])
+            println(a[1])
+            println(a[2])
+        }
+        "#);
+
+    // Only the assigned element moves; the neighbours are what would be clobbered
+    // if the element address were computed wrong.
+    assert_eq!(output, "1\n99\n3\n");
+}
+
+#[test]
+fn an_index_can_be_any_integer_expression() {
+    let output = run(r#"
+        fn main {
+            let a = [5, 6, 7, 8]
+            let i = 3
+            println(a[i - 1])
+            println(a[1 + 1])
+            println(a[i * 2 - 4])
+        }
+        "#);
+
+    // a[2], a[2] again, and a[2] a third time - written three different ways.
+    assert_eq!(output, "7\n7\n7\n");
+}
+
+#[test]
+fn an_array_can_be_filled_and_read_back_in_loops() {
+    // The reason arrays exist: build a table, then walk it. `xs[i] = i * i`
+    // stores through the allocator's memory, so a wrong element stride or a wrong
+    // base would show up here rather than in a literal read.
+    let output = run(r#"
+        fn main {
+            let xs = [0, 0, 0, 0, 0]
+            for i in 0..5 {
+                xs[i] = i * i
+            }
+            for i in 0..5 {
+                println(xs[i])
+            }
+        }
+        "#);
+
+    assert_eq!(output, "0\n1\n4\n9\n16\n");
+}
+
+#[test]
+fn an_empty_array_allocates_without_disturbing_its_neighbours() {
+    // Deliberately not reading `a[0]`. There are no bounds checks, so that read
+    // would be out of bounds and its value would be whatever happens to be in
+    // memory - a test that depended on it would be asserting on a coincidence.
+    let output = run(r#"
+        fn main {
+            let before = [1, 2, 3]
+            let a = []
+            let after = [7, 8, 9]
+            println(before[0])
+            println(after[0])
+        }
+        "#);
+
+    assert_eq!(output, "1\n7\n");
+}
+
+#[test]
+fn separate_arrays_do_not_share_storage() {
+    // Two allocations in a row: if the heap pointer failed to advance, the second
+    // literal would overwrite the first.
+    let output = run(r#"
+        fn main {
+            let a = [1, 2, 3]
+            let b = [7, 8, 9]
+            println(a[0])
+            println(b[0])
+            a[0] = 111
+            println(b[0])
+        }
+        "#);
+
+    assert_eq!(output, "1\n7\n7\n");
+}
+
+#[test]
+fn an_array_can_be_passed_to_a_function() {
+    // The address has to survive a call. Parameters have no annotation, so their
+    // type is inferred from the call - and that inference has to happen before
+    // the body is checked, or `xs[i]` inside the body sees an `Int` parameter.
+    let output = run(r#"
+        fn total(xs, n) {
+            let t = 0
+            for i in 0..n {
+                t = t + xs[i]
+            }
+            return t
+        }
+        fn main {
+            let a = [1, 2, 3, 4]
+            println(total(a, 4))
+            let b = [10, 20]
+            println(total(b, 2))
+        }
+        "#);
+
+    assert_eq!(output, "10\n30\n");
+}
+
+#[test]
+fn many_allocations_grow_memory_without_clobbering_anything() {
+    // 12000 arrays of 3 elements is 192KB, past the initial 64KB page, so the
+    // allocator has to call `memory.grow`. `keep[0]` was written first and read
+    // last, so a heap that restarted or overran would corrupt it.
+    let output = run(r#"
+        fn main {
+            let keep = [0]
+            for i in 0..12000 {
+                let v = [i, i + 1, i + 2]
+                keep[0] = v[0]
+            }
+            println(keep[0])
+        }
+        "#);
+
+    assert_eq!(output, "11999\n");
+}
+
+#[test]
+fn the_heap_starts_after_the_string_literals() {
+    // The heap begins where the data section ends. If it began at 0 it would
+    // write over every string in the program.
+    let output = run(r#"
+        fn main {
+            println("first")
+            let a = [1, 2, 3]
+            println(a[1])
+            println("last")
+        }
+        "#);
+
+    assert_eq!(output, "first\n2\nlast\n");
+}
+
+#[test]
+fn indexing_a_non_array_is_rejected() {
+    let err = astrixa::pipeline::compile_to_wat("fn main { let x = 1\nx[0] }", None)
+        .expect_err("an integer has nothing to index");
+
+    assert!(err.to_string().contains("cannot index"), "got: {err}");
+}
+
+#[test]
+fn indexing_with_a_non_integer_is_rejected() {
+    let err = astrixa::pipeline::compile_to_wat("fn main { let a = [1]\na[\"x\"] }", None)
+        .expect_err("a string is not an index");
+
+    assert!(
+        err.to_string().contains("index must be an integer"),
+        "got: {err}"
+    );
+}
+
+#[test]
+fn an_array_of_non_integers_is_rejected() {
+    // A string is a (ptr, len) pair and a slot holds one value, so there is no
+    // representation for text in an array yet. Saying so is better than silently
+    // storing half a string.
+    let err = astrixa::pipeline::compile_to_wat("fn main { let a = [1, \"two\"] }", None)
+        .expect_err("array elements are integers");
+
+    assert!(
+        err.to_string().contains("array elements must be integers"),
+        "got: {err}"
+    );
+}
+
+#[test]
+fn a_nested_array_literal_is_rejected() {
+    let err = astrixa::pipeline::compile_to_wat("fn main { let a = [[1]] }", None)
+        .expect_err("arrays of arrays are not implemented");
+
+    assert!(
+        err.to_string().contains("array elements must be integers"),
+        "got: {err}"
+    );
+}

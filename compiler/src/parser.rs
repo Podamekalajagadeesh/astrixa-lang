@@ -432,6 +432,22 @@ impl Parser {
                     }
                 }
 
+                // An index is a postfix, so `a[i] = v` arrives here with the
+                // `a[i]` already parsed. Catching it here rather than as an
+                // assignment expression keeps assignment a statement, which is
+                // what it already is for plain names.
+                if let Expr::Index(base, index) = &expr {
+                    if let Token::Assign = self.current {
+                        self.advance();
+                        let value = self.parse_expression()?;
+                        return Ok(Stmt::IndexAssign {
+                            base: base.clone(),
+                            index: index.clone(),
+                            value: Box::new(value),
+                        });
+                    }
+                }
+
                 Ok(Stmt::Expression(expr))
             }
             _ => {
@@ -708,7 +724,7 @@ impl Parser {
     }
 
     fn parse_call(&mut self) -> Result<Expr, CompileError> {
-        let expr = self.parse_primary()?;
+        let mut expr = self.parse_primary()?;
 
         // Check for module-qualified call: module.function(args)
         if let Expr::Identifier(ref name) = expr {
@@ -774,8 +790,26 @@ impl Parser {
                     self.advance(); // consume )
                 }
 
-                return Ok(Expr::Call(name_clone, args));
+                expr = Expr::Call(name_clone, args);
             }
+        }
+
+        // Postfix indexing, applied to whatever the primary produced so that
+        // `a[0]`, `[1, 2][1]` and `f()[0]` all work. Looped rather than
+        // single-shot so `a[0][1]` parses the way it reads.
+        while let Token::LBracket = self.current {
+            self.advance();
+            let index = self.parse_expression()?;
+            if self.current != Token::RBracket {
+                return Err(CompileError::syntax_error(
+                    "Expected ']' to close index",
+                    self.file.clone(),
+                    self.lexer.line,
+                    self.lexer.column,
+                ));
+            }
+            self.advance();
+            expr = Expr::Index(Box::new(expr), Box::new(index));
         }
 
         Ok(expr)
@@ -897,6 +931,30 @@ impl Parser {
                 let s = s.clone();
                 self.advance();
                 Expr::String(s)
+            }
+            Token::LBracket => {
+                self.advance();
+                let mut items = Vec::new();
+                if self.current != Token::RBracket {
+                    loop {
+                        items.push(self.parse_expression()?);
+                        if self.current == Token::Comma {
+                            self.advance();
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                if self.current != Token::RBracket {
+                    return Err(CompileError::syntax_error(
+                        "Expected ']' to close array literal",
+                        self.file.clone(),
+                        self.lexer.line,
+                        self.lexer.column,
+                    ));
+                }
+                self.advance();
+                Expr::Array(items)
             }
             Token::Identifier(id) => {
                 let id = id.clone();

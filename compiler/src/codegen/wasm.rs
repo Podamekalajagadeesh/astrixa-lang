@@ -70,6 +70,79 @@ impl MemoryAllocator {
     }
 }
 
+/// Whether the module uses any array instruction, and so needs the heap.
+fn uses_arrays(module: &IRModule) -> bool {
+    module.functions.iter().any(|f| {
+        f.instructions.iter().any(|i| {
+            matches!(
+                i,
+                IRInstr::NewArray | IRInstr::StoreElem | IRInstr::LoadElem | IRInstr::ArrayLen
+            )
+        })
+    })
+}
+
+/// The bump allocator, emitted only when a module actually allocates.
+///
+/// It is written in WebAssembly rather than added as a host import on purpose:
+/// every runtime - the two Node ones, the playground, the CLI's generated
+/// runner, and each test harness - would otherwise have to grow a matching
+/// `host_alloc`, and one that a runtime forgets turns into a module that fails to
+/// instantiate. `memory.grow` reaches the module's own memory, so nothing outside
+/// the module has to know.
+///
+/// There is no free. Memory is handed out and never returned, so a program that
+/// allocates in a loop runs out. That is a real limit rather than a detail: a
+/// full allocator needs regions and reuse, which is worth doing once arrays are
+/// used for something.
+fn emit_allocator(heap_start: usize) -> String {
+    format!(
+        r#"  ;; Bump allocator. No free: see emit_allocator.
+  (global $heap (mut i32) (i32.const {heap_start}))
+  (func $__alloc (param $n i32) (result i32)
+    (local $ptr i32)
+    ;; Round the request up to a 4-byte boundary, so every element stays aligned.
+    ;; The mask is -4, not 4: this is a bitwise AND against a mask of the low bits
+    ;; to clear, not a rounding constant. With 4, every multiple-of-8 size - which
+    ;; is every array header - came out as zero and the heap never moved.
+    local.get $n
+    i32.const 3
+    i32.add
+    i32.const -4
+    i32.and
+    local.set $n
+    global.get $heap
+    local.tee $ptr
+    local.get $n
+    i32.add
+    global.set $heap
+    ;; Grow memory when the new high-water mark is past the end. `memory.size` and
+    ;; `memory.grow` operate on this module's own memory, which is why no import
+    ;; is involved.
+    global.get $heap
+    memory.size
+    i32.const 65536
+    i32.mul
+    i32.gt_s
+    if
+      global.get $heap
+      memory.size
+      i32.const 65536
+      i32.mul
+      i32.sub
+      i32.const 65536
+      i32.add
+      i32.const 65535
+      i32.div_u
+      memory.grow
+      drop
+    end
+    local.get $ptr)
+
+"#
+    )
+}
+
 /// Generate WASM module from IR
 pub fn generate_wasm_module(module: &IRModule) -> String {
     let mut wasm = String::new();
@@ -107,6 +180,12 @@ pub fn generate_wasm_module(module: &IRModule) -> String {
     if !data_section.is_empty() {
         wasm.push_str(&data_section);
         wasm.push('\n');
+    }
+
+    // The heap starts where the static data ended, so an allocation can never
+    // land on top of a string literal.
+    if uses_arrays(module) {
+        wasm.push_str(&emit_allocator(allocator.offset));
     }
 
     // Generate each function. Every function shares the module-level
@@ -306,6 +385,10 @@ pub fn generate_function(
     param_count: usize, // STEP 46: Number of parameters
     local_count: usize,
 ) -> String {
+    // The array scratch locals at the end of the function, which lowering
+    // reserved by raising `local_count`: base, index, value, a copy of the stack
+    // top, and the element count.
+    let scratch = local_count.saturating_sub(5);
     let mut func_def = String::new();
 
     // STEP 49: Sanitize function names for WASM (replace dots with underscores)
@@ -337,7 +420,7 @@ pub fn generate_function(
     }
 
     // Generate function body
-    let body = generate_body(instrs, allocator);
+    let body = generate_body(instrs, allocator, scratch);
     func_def.push_str(&body);
 
     // Function close
@@ -353,7 +436,9 @@ pub fn generate_function(
 }
 
 /// Generate function body from IR instructions
-fn generate_body(instrs: &[IRInstr], allocator: &MemoryAllocator) -> String {
+fn generate_body(instrs: &[IRInstr], allocator: &MemoryAllocator, scratch: usize) -> String {
+    let (base, index, value, dup, len) =
+        (scratch, scratch + 1, scratch + 2, scratch + 3, scratch + 4);
     let mut body = String::new();
 
     for instr in instrs {
@@ -564,11 +649,72 @@ fn generate_body(instrs: &[IRInstr], allocator: &MemoryAllocator) -> String {
                 body.push_str("    drop\n");
             }
             IRInstr::Dup => {
-                body.push_str("    local.tee $__dup_temp\n");
-                body.push_str("    local.get $__dup_temp\n");
+                // WebAssembly has no `dup`, and no way to address the stack, so
+                // the copy has to go through a local. `tee` leaves the original
+                // in place and the `get` pushes the copy on top of it.
+                body.push_str(&format!("    local.tee {dup}\n"));
+                body.push_str(&format!("    local.get {dup}\n"));
             }
 
             // Special
+            IRInstr::NewArray => {
+                // count -> header address
+                //
+                // The header is a length word followed by `count` slots, so it is
+                // four bytes per element plus the length.
+                //
+                // The count is stashed in a local first, because the size
+                // arithmetic consumes it and the header still has to be told how
+                // long the array is.
+                body.push_str(&format!("    local.set {len}\n"));
+                body.push_str(&format!("    local.get {len}\n"));
+                body.push_str("    i32.const 4\n");
+                body.push_str("    i32.mul\n");
+                body.push_str("    i32.const 4\n");
+                body.push_str("    i32.add\n");
+                body.push_str("    call $__alloc\n");
+                body.push_str(&format!("    local.set {dup}\n"));
+                body.push_str(&format!("    local.get {dup}\n"));
+                body.push_str(&format!("    local.get {len}\n"));
+                body.push_str("    i32.store offset=0\n");
+                body.push_str(&format!("    local.get {dup}\n"));
+            }
+            IRInstr::StoreElem => {
+                // base, index, value -> ()
+                //
+                // The element address is base + 4 + index * 4, but the value is
+                // on top of the index and base, and `i32.store` needs the address
+                // on top of the value. WebAssembly has no way to swap or to drop
+                // to a stack slot, so the three values go through the scratch
+                // locals that lowering reserved at the end of this function -
+                // see the note on StoreElem in lowering.
+                body.push_str(&format!("    local.set {value}\n"));
+                body.push_str(&format!("    local.set {index}\n"));
+                body.push_str(&format!("    local.set {base}\n"));
+                body.push_str(&format!("    local.get {base}\n"));
+                body.push_str(&format!("    local.get {index}\n"));
+                body.push_str("    i32.const 4\n");
+                body.push_str("    i32.mul\n");
+                body.push_str("    i32.add\n");
+                body.push_str("    i32.const 4\n");
+                body.push_str("    i32.add\n");
+                body.push_str(&format!("    local.get {value}\n"));
+                body.push_str("    i32.store offset=0\n");
+            }
+            IRInstr::LoadElem => {
+                // index, base -> value
+                body.push_str("    i32.const 4\n");
+                body.push_str("    i32.mul\n");
+                body.push_str("    i32.add\n");
+                body.push_str("    i32.const 4\n");
+                body.push_str("    i32.add\n");
+                body.push_str("    i32.load offset=0\n");
+            }
+            IRInstr::ArrayLen => {
+                // base -> length, which is the first word of the header.
+                body.push_str("    i32.load offset=0\n");
+            }
+
             IRInstr::Nop => {
                 body.push_str("    nop\n");
             }

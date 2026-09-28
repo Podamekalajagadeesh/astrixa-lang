@@ -31,6 +31,10 @@ Use this document to understand the current state of each ASTRIXA feature. Last 
   half-open, so `0..4` runs four times
 - **`break` and `continue`** — in any loop, including nested ones. `break` leaves
   the innermost loop only; `continue` in a `for` still advances its variable
+- **Arrays** — literals `[1, 2, 3]`, reads `a[i]`, writes `a[i] = v`, and passing
+  one to a function. Integers only. An array is an address in linear memory and is
+  allocated by a bump allocator written in WebAssembly, so no host function is
+  involved and every runtime works unchanged
 - **Operators** — arithmetic (`+ - * / %`), comparison (`== != < <= > >=`), and
   logical (`&& || !`). `&&` and `||` short-circuit, so `n != 0 && 100 / n > 1`
   does not divide by zero
@@ -47,6 +51,15 @@ Use this document to understand the current state of each ASTRIXA feature. Last 
   0 or 1
 - ❌ No `else if` chain sugar, and no labelled `break`/`continue` — there is no
   way to leave two loops at once
+- ❌ Arrays hold integers only, and do not nest: `[1, "two"]` and `[[1]]` are both
+  rejected. A string is a `(ptr, len)` pair and a slot holds one value, so there is
+  no representation for text in an array yet
+- ❌ Array indices are not checked. `a[99]` on a three-element array reads
+  whatever is in memory past the end rather than failing, and there is no
+  `len(a)` to compare against
+- ❌ The array allocator never frees. Memory is handed out and not returned, so
+  allocating in a loop grows the heap until it runs out. It does call
+  `memory.grow`, so it will not silently corrupt anything first
 - ❌ Array literals — `[1, 2, 3]` is a syntax error
 - ❌ Functions as values. `twice(inc, 5)` is now **rejected at compile time** with
   a message saying so. It used to pass the type check and then produce a module

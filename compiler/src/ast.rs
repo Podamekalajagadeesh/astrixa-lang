@@ -25,6 +25,11 @@ pub enum Expr {
     Div(Box<Expr>, Box<Expr>),
     Mod(Box<Expr>, Box<Expr>),
 
+    /// `[1, 2, 3]`
+    Array(Vec<Expr>),
+    /// `base[index]`
+    Index(Box<Expr>, Box<Expr>),
+
     // Logical operators.
     //
     // `And` and `Or` short-circuit: the right operand is not evaluated when the
@@ -75,6 +80,13 @@ pub enum Stmt {
     /// error rather than a branch to a label that is not there.
     Break,
     Continue,
+
+    /// `base[index] = value`
+    IndexAssign {
+        base: Box<Expr>,
+        index: Box<Expr>,
+        value: Box<Expr>,
+    },
     Function {
         name: String,
         params: Vec<String>, // STEP 46: Function parameters

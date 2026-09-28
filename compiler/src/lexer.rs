@@ -28,6 +28,8 @@ impl Lexer {
 
         match ch {
             '(' => self.simple(Token::LParen),
+            '[' => self.simple(Token::LBracket),
+            ']' => self.simple(Token::RBracket),
             ')' => self.simple(Token::RParen),
             '{' => self.simple(Token::LBrace),
             '}' => self.simple(Token::RBrace),

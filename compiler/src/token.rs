@@ -25,6 +25,8 @@ pub enum Token {
     String(String),
 
     LParen,
+    LBracket,
+    RBracket,
     RParen,
     LBrace,
     RBrace,

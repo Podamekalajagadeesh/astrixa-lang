@@ -192,6 +192,21 @@ fn lower_function(
         function.add_instruction(IRInstr::Return);
     }
 
+    // `StoreElem` needs three scratch locals to get the value, index and base in
+    // the order `i32.store` wants; `Dup` needs a fourth to copy the top of the
+    // stack, and `NewArray` a fifth to keep the element count. They are allocated
+    // here rather than where they are lowered so that they are genuinely the last
+    // five slots, which is what codegen assumes when it computes their indices.
+    if function
+        .instructions
+        .iter()
+        .any(|i| matches!(i, IRInstr::StoreElem | IRInstr::Dup | IRInstr::NewArray))
+    {
+        for _ in 0..5 {
+            ctx.alloc_temp("array");
+        }
+    }
+
     // Store the number of locals in the function
     function.local_count = ctx.num_locals() as usize;
 
@@ -270,6 +285,15 @@ fn lower_statement(stmt: &Stmt, function: &mut IRFunction, ctx: &mut LowerCtx) {
             function.add_instruction(IRInstr::IfEnd);
             ctx.close(1);
         }
+        Stmt::IndexAssign { base, index, value } => {
+            // Order matters: codegen's store reads base, then index, then
+            // value, which is the order the three are pushed here.
+            lower_expression(base, function, ctx);
+            lower_expression(index, function, ctx);
+            lower_expression(value, function, ctx);
+            function.add_instruction(IRInstr::StoreElem);
+        }
+
         Stmt::Assign { name, value } => {
             // Get the slot for the variable (must be already allocated)
             if let Some(slot) = ctx.get(name) {
@@ -605,6 +629,27 @@ fn lower_expression(expr: &Expr, function: &mut IRFunction, ctx: &mut LowerCtx) 
             } else {
                 function.add_instruction(IRInstr::Call(qualified_name, args.len()));
             }
+        }
+
+        Expr::Array(items) => {
+            // The header first, then each element stored into it. The base
+            // address is duplicated per element so one allocation serves the
+            // whole literal.
+            let len = items.len() as i64;
+            function.add_instruction(IRInstr::LoadConstInt(len));
+            function.add_instruction(IRInstr::NewArray);
+
+            for (i, item) in items.iter().enumerate() {
+                function.add_instruction(IRInstr::Dup);
+                function.add_instruction(IRInstr::LoadConstInt(i as i64));
+                lower_expression(item, function, ctx);
+                function.add_instruction(IRInstr::StoreElem);
+            }
+        }
+        Expr::Index(base, index) => {
+            lower_expression(base, function, ctx);
+            lower_expression(index, function, ctx);
+            function.add_instruction(IRInstr::LoadElem);
         }
 
         Expr::And(left, right) => lower_and(left, right, function, ctx),
