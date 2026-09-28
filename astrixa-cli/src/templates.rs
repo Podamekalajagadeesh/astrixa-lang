@@ -54,8 +54,9 @@ export fn power(base, exp) {
     return result
 }
 "#,
-        additional_files: vec![
-            ("README.md", r#"# ASTRIXA Library
+        additional_files: vec![(
+            "README.md",
+            r#"# ASTRIXA Library
 
 A reusable ASTRIXA library.
 
@@ -69,8 +70,8 @@ fn main {
     print(sum)
 }
 ```
-"#),
-        ],
+"#,
+        )],
     }
 }
 
@@ -103,8 +104,9 @@ export fn verify_signature(signature, message) {
     return signature == expected
 }
 "#,
-        additional_files: vec![
-            ("README.md", r#"# ASTRIXA Web3 Project
+        additional_files: vec![(
+            "README.md",
+            r#"# ASTRIXA Web3 Project
 
 Blockchain-ready ASTRIXA application.
 
@@ -113,8 +115,8 @@ Blockchain-ready ASTRIXA application.
 - Cryptographic hashing
 - Transaction signing
 - Signature verification
-"#),
-        ],
+"#,
+        )],
     }
 }
 
@@ -153,8 +155,9 @@ export fn train_model(training_data) {
     return "model_v1"
 }
 "#,
-        additional_files: vec![
-            ("README.md", r#"# ASTRIXA AI Project
+        additional_files: vec![(
+            "README.md",
+            r#"# ASTRIXA AI Project
 
 AI/ML application built with ASTRIXA.
 
@@ -163,8 +166,8 @@ AI/ML application built with ASTRIXA.
 - Data processing
 - Model training
 - Predictions
-"#),
-        ],
+"#,
+        )],
     }
 }
 

@@ -15,7 +15,8 @@ toml = "0.8"
 serde = { version = "1.0", features = ["derive"] }
 colored = "2.0"
 clap = { version = "4.4", features = ["derive"] }
-
-[dependencies.astrixa-compiler]
-path = "../compiler"
-package = "astrixa"
+# Declared under its own package name so it binds as `astrixa`, which is how
+# the commands refer to it. Renaming the key to `astrixa-compiler` - as this
+# once was - binds `astrixa_compiler` instead, and every `astrixa::` path in the
+# commands fails to resolve.
+astrixa = { path = "../compiler" }
