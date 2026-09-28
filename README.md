@@ -63,7 +63,7 @@ the interpreter that was also removed.
 | Browser playground | ✅ Working — runs the compiler in the page, driven in CI by headless Chrome |
 | Module imports | ✅ Working — `import`/`export`, with two real stdlib modules |
 | Contract language | 🚧 Not implemented |
-| VS Code extension | 🚧 Planned |
+| VS Code extension | 🚧 Source only — ~420 lines in [`astrixa-vscode/`](astrixa-vscode/), including a TextMate grammar. No CI job builds or tests it, so it is not known to work |
 | Package manager | 🚧 Planned |
 | Freeing array memory | 🚧 Not implemented — the allocator only grows |
 
