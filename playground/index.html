@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ASTRIXA Playground</title>
+<style>
+  :root {
+    --bg: #12141a;
+    --panel: #1a1d26;
+    --border: #2a2f3d;
+    --text: #dfe3ec;
+    --muted: #8b93a7;
+    --accent: #6ee7b7;
+    --error: #f87171;
+    --warn: #fbbf24;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  header {
+    padding: 14px 20px; border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+  }
+  h1 { font-size: 15px; margin: 0; font-weight: 600; letter-spacing: .3px; }
+  h1 span { color: var(--accent); }
+  .sub { color: var(--muted); font-size: 12px; }
+  main { display: grid; grid-template-columns: 1fr 1fr; gap: 1px; background: var(--border); height: calc(100vh - 58px); }
+  section { background: var(--panel); display: flex; flex-direction: column; min-width: 0; }
+  .bar {
+    padding: 8px 14px; border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  }
+  .bar strong { font-size: 11px; text-transform: uppercase; letter-spacing: .8px; color: var(--muted); }
+  textarea, pre {
+    flex: 1; margin: 0; padding: 14px; border: 0; background: transparent;
+    color: var(--text); font: 13px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
+    overflow: auto; resize: none; tab-size: 2;
+  }
+  textarea:focus { outline: none; }
+  button, select {
+    background: #232838; color: var(--text); border: 1px solid var(--border);
+    border-radius: 6px; padding: 6px 12px; font-size: 13px; cursor: pointer;
+    font-family: inherit;
+  }
+  button:hover, select:hover { border-color: #3d455c; }
+  button.primary { background: var(--accent); color: #06281c; border-color: var(--accent); font-weight: 600; }
+  button.primary:hover { filter: brightness(1.08); }
+  button:disabled { opacity: .5; cursor: progress; }
+  label { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 6px; cursor: pointer; }
+  #output { white-space: pre-wrap; }
+  #output .err { color: var(--error); }
+  #output .meta { color: var(--muted); }
+  #output .ok { color: var(--accent); }
+  .tabs { display: flex; gap: 2px; }
+  .tabs button { border-radius: 6px 6px 0 0; border-bottom-color: transparent; font-size: 11px; padding: 5px 12px; }
+  .tabs button.on { background: #232838; color: var(--accent); border-color: var(--border); border-bottom-color: #232838; }
+  .pane { display: none; flex: 1; min-height: 0; }
+  .pane.on { display: flex; }
+  .note { padding: 6px 14px; color: var(--muted); font-size: 11px; border-top: 1px solid var(--border); }
+  @media (max-width: 860px) { main { grid-template-columns: 1fr; height: auto; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>ASTRIXA <span>Playground</span></h1>
+  <span class="sub" id="status">loading compiler…</span>
+  <span class="sub" id="version"></span>
+</header>
+
+<main>
+  <section>
+    <div class="bar">
+      <select id="examples">
+        <option value="">Examples…</option>
+      </select>
+      <button class="primary" id="run">Run</button>
+      <label><input type="checkbox" id="showWat"> show WAT</label>
+    </div>
+    <textarea id="source" spellcheck="false" aria-label="ASTRIXA source"></textarea>
+  </section>
+
+  <section>
+    <div class="bar">
+      <div class="tabs">
+        <button id="tabOut" class="on">Output</button>
+        <button id="tabWat">WebAssembly</button>
+      </div>
+      <label>classifier says
+        <select id="verdict">
+          <option value="positive">positive</option>
+          <option value="suspicious">suspicious</option>
+          <option value="negative">negative</option>
+        </select>
+      </label>
+    </div>
+    <pre id="output" class="pane on">Press <b>Run</b>.</pre>
+    <pre id="wat" class="pane"></pre>
+    <div class="note">Everything runs in this page. Nothing is uploaded.</div>
+  </section>
+</main>
+
+<script type="module">
+import init, { compile, compile_to_wat, version } from './static/astrixa_compiler.js';
+
+const $ = (id) => document.getElementById(id);
+const out = $('output'), watPane = $('wat'), source = $('source');
+
+const EXAMPLES = {
+  'Hello world': `fn main {
+    print("Hello, ASTRIXA!")
+    println("This runs as WebAssembly, in your browser.")
+}`,
+  'Numbers and decisions': `fn analyze_reason(reason_code) {
+  if reason_code == 1 {
+    return 90
+  }
+  return 40
+}
+
+fn should_approve(score) {
+  if score > 75 {
+    return true
+  }
+  return false
+}
+
+fn main {
+  let reason_code = 1
+  let score = analyze_reason(reason_code)
+  println(score)
+  if should_approve(score) {
+    println("APPROVE")
+  } else {
+    println("REJECT")
+  }
+}`,
+  'Loops': `fn main {
+  let i = 0
+  while i < 5 {
+    println(i)
+    i = i + 1
+  }
+}`,
+  'AI verdict drives the decision': `// The verdict comes from the host, and the score follows it.
+// Change the "classifier says" dropdown and re-run: a verdict other than
+// "positive" costs 30 points, which is enough to turn an approval into a
+// rejection. The program is not printing a stored answer.
+fn apply_classifier_verdict(score, flagged) {
+  if flagged == 0 {
+    return score
+  }
+  return score - 30
+}
+
+fn main {
+  let base_score = 90
+  let assessment = ai.classify("routine payroll transfer to a known payee")
+
+  let flagged = 0
+  if assessment != "positive" {
+    flagged = 1
+  }
+
+  let score = apply_classifier_verdict(base_score, flagged)
+  println(assessment)
+  println(score)
+  if score > 75 {
+    println("APPROVE")
+  } else {
+    println("REJECT")
+  }
+}`,
+  'This does not compile': `fn main {
+    // ` + "`for`" + ` loops are not implemented yet.
+    for i in 0..3 {
+      println(i)
+    }
+}`,
+};
+
+// ---------------------------------------------------------------- host runtime
+
+// The module exports its own memory, so the host functions have to read from
+// that one. An earlier version of the CLI passed its own memory in as an import;
+// the module does not import memory, so every read returned zeroes.
+let memory = null;
+let hostCursor = 0;
+
+function bytes() {
+  if (!memory) throw new Error('the module did not export a memory');
+  return new Uint8Array(memory.buffer);
+}
+
+function readText(ptr, len) {
+  return new TextDecoder().decode(bytes().subarray(ptr, ptr + len));
+}
+
+function readCString(ptr) {
+  const view = bytes();
+  let end = ptr;
+  while (end < view.length && view[end] !== 0) end += 1;
+  return new TextDecoder().decode(view.subarray(ptr, end));
+}
+
+// A string the host produced is one pointer to a NUL-terminated buffer. Bump
+// past the program's own data so a second call cannot overwrite the first.
+function allocHostString(text) {
+  const payload = new TextEncoder().encode(text);
+  const needed = payload.length + 1;
+  if (hostCursor === 0) hostCursor = bytes().length;
+  if (hostCursor + needed > memory.buffer.byteLength) {
+    memory.grow(Math.ceil((hostCursor + needed - memory.buffer.byteLength) / 65536));
+  }
+  const ptr = hostCursor;
+  new Uint8Array(memory.buffer, ptr, needed).set(payload);
+  new Uint8Array(memory.buffer, ptr + payload.length, 1)[0] = 0;
+  hostCursor += needed;
+  return ptr;
+}
+
+let log = [];
+const line = (text) => log.push(text);
+
+function buildImports(classification) {
+  return {
+    env: {
+      print_str: (ptr, len) => line(readText(ptr, len)),
+      println_str: (ptr, len) => line(readText(ptr, len)),
+      print_int: (value) => line(String(value)),
+      println_int: (value) => line(String(value)),
+      print_cstr: (ptr) => line(readCString(ptr)),
+      println_cstr: (ptr) => line(readCString(ptr)),
+      len: (ptr) => readCString(ptr).length,
+      string_eq: (aPtr, aLen, bPtr, bLen) =>
+        readText(aPtr, aLen) === readText(bPtr, bLen) ? 1 : 0,
+      panic: (ptr, len) => { throw new Error('Panic: ' + readText(ptr, len)); },
+
+      // Local, deterministic answers. There is no provider in the browser, so
+      // these are constants from this page - the same arrangement the Node
+      // runtimes use when no key is set.
+      ai_generate: (ptr, len) =>
+        allocHostString('[AI Generated] Response to: ' + readText(ptr, len)),
+      ai_classify: (ptr, len) => {
+        line('[ai.classify] ' + readText(ptr, len) + ' -> ' + classification);
+        return allocHostString(classification);
+      },
+      ai_embed: (ptr) => {
+        line('[ai.embed] ' + readCString(ptr));
+        return allocHostString('[0.1, 0.2, 0.3, ...]');
+      },
+    },
+  };
+}
+
+// ------------------------------------------------------------------- plumbing
+
+function show(text, cls) {
+  out.className = 'pane on' + (cls ? ' ' + cls : '');
+  out.innerHTML = '';
+  out.textContent = text;
+}
+
+async function run() {
+  const button = $('run');
+  button.disabled = true;
+  $('status').textContent = 'compiling…';
+  log = [];
+  memory = null;
+  hostCursor = 0;
+
+  const started = performance.now();
+
+  try {
+    const binary = compile(source.value);
+    if ($('showWat').checked) {
+      watPane.textContent = compile_to_wat(source.value);
+    }
+
+    const module = await WebAssembly.instantiate(binary, buildImports($('verdict').value));
+    memory = module.instance.exports.memory;
+    if (!memory) throw new Error('the module did not export a memory');
+
+    const main = module.instance.exports.main;
+    if (typeof main !== 'function') {
+      throw new Error('no `main` function in the compiled module');
+    }
+    main();
+
+    const ms = (performance.now() - started).toFixed(0);
+    $('status').textContent = `compiled and ran in ${ms} ms · ${binary.length} bytes`;
+    show(log.length ? log.join('\n') : '(the program printed nothing)', 'ok');
+  } catch (error) {
+    const text = String(error && error.message ? error.message : error);
+
+    // A missing import names itself, which is more useful than a stack trace.
+    const missing = /Import #\d+ "env" "([a-z_]+)"/.exec(text);
+    $('status').textContent = 'failed';
+    show(
+      missing
+        ? `This program needs the host function \`env.${missing[1]}\`, which this playground does not provide.`
+        : text,
+      'err'
+    );
+  } finally {
+    button.disabled = false;
+  }
+}
+
+// ----------------------------------------------------------------------- init
+
+const select = $('examples');
+for (const name of Object.keys(EXAMPLES)) {
+  const option = document.createElement('option');
+  option.value = name;
+  option.textContent = name;
+  select.appendChild(option);
+}
+select.addEventListener('change', () => {
+  if (select.value) source.value = EXAMPLES[select.value];
+  select.value = '';
+});
+
+$('run').addEventListener('click', run);
+for (const [tab, pane] of [['tabOut', 'output'], ['tabWat', 'wat']]) {
+  $(tab).addEventListener('click', () => {
+    $('tabOut').classList.toggle('on', tab === 'tabOut');
+    $('tabWat').classList.toggle('on', tab === 'tabWat');
+    out.classList.toggle('on', pane === 'output');
+    watPane.classList.toggle('on', pane === 'wat');
+  });
+}
+$('showWat').addEventListener('change', (e) => { if (e.target.checked) $('tabWat').click(); });
+
+document.addEventListener('keydown', (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') run();
+});
+
+try {
+  await init();
+  $('version').textContent = 'v' + version();
+  $('status').textContent = 'ready';
+  source.value = EXAMPLES['Hello world'];
+} catch (error) {
+  $('status').textContent = 'the compiler failed to load';
+  show('Could not load the compiler module: ' + error, 'err');
+}
+</script>
+</body>
+</html>

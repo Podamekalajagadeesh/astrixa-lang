@@ -1,0 +1,173 @@
+// Verify the browser playground against a real browser.
+//
+// The old `examples/playground.html` looked like a working playground and was
+// not: its Run button counted lines and `fn`/`let` with regular expressions and
+// echoed the text inside `print("...")`, so it reported "Compilation successful"
+// on a program with a syntax error. Nothing in the repository could catch that,
+// because nothing executed the page.
+//
+// This drives the real page in headless Chrome and asserts on what it shows.
+//
+//   node scripts/verify_playground.mjs
+//
+// Needs the playground built (`scripts/build_playground.sh`) and a Chrome that
+// puppeteer can find. Set CHROME_PATH to point at a specific binary.
+
+import { createServer } from 'http';
+import { readFile } from 'fs/promises';
+import { existsSync } from 'fs';
+import { extname, join, normalize } from 'path';
+
+const ROOT = new URL('..', import.meta.url).pathname;
+const PORT = 8731;
+const PAGE = `http://127.0.0.1:${PORT}/`;
+
+const TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.wasm': 'application/wasm',
+  '.json': 'application/json',
+};
+
+function serve() {
+  const server = createServer(async (req, res) => {
+    const path = decodeURIComponent(req.url.split('?')[0]);
+    const file = join(ROOT, 'playground', normalize(path === '/' ? '/index.html' : path));
+    try {
+      const body = await readFile(file);
+      res.writeHead(200, { 'Content-Type': TYPES[extname(file)] || 'application/octet-stream' });
+      res.end(body);
+    } catch {
+      res.writeHead(404).end('not found');
+    }
+  });
+  return new Promise((resolve) => server.listen(PORT, '127.0.0.1', () => resolve(server)));
+}
+
+let failures = 0;
+function check(label, actual, expected) {
+  const ok = actual === expected;
+  if (!ok) failures += 1;
+  console.log(`${ok ? '  ok  ' : '  FAIL'} ${label}`);
+  if (!ok) {
+    console.log(`        expected: ${JSON.stringify(expected)}`);
+    console.log(`        actual:   ${JSON.stringify(actual)}`);
+  }
+}
+
+const server = await serve();
+
+// `puppeteer-core` rather than `puppeteer`: the full package downloads its own
+// Chrome, which is a large extra dependency for a job that already has a browser
+// on the runner. CHROME_PATH points at it.
+const moduleName = process.env.CHROME_PATH ? 'puppeteer-core' : 'puppeteer';
+const puppeteer = (await import(moduleName)).default;
+const browser = await puppeteer.launch({
+  headless: true,
+  ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}),
+});
+
+try {
+  const page = await browser.newPage();
+  const pageErrors = [];
+  page.on('pageerror', (e) => pageErrors.push(String(e)));
+
+  await page.goto(PAGE, { waitUntil: 'networkidle0' });
+  await page.waitForFunction("document.getElementById('status').textContent !== 'loading compiler…'", {
+    timeout: 30000,
+  });
+
+  console.log('the page loads the compiler');
+  check('status is ready', await page.$eval('#status', (e) => e.textContent), 'ready');
+  check('a version is reported', /^v\d+\.\d+\.\d+$/.test(await page.$eval('#version', (e) => e.textContent)), true);
+
+  // Helper: put source in the editor, click Run, wait, return what the page shows.
+  const runSource = async (source) => {
+    await page.$eval('#source', (el, value) => { el.value = value; }, source);
+    await page.click('#run');
+    await page.waitForFunction(
+      "!document.getElementById('run').disabled",
+      { timeout: 30000 }
+    );
+    return {
+      output: await page.$eval('#output', (e) => e.textContent),
+      status: await page.$eval('#status', (e) => e.textContent),
+    };
+  };
+
+  console.log('a valid program compiles and prints what it prints');
+  {
+    const { output, status } = await runSource('fn main {\n  print("hello")\n  println(41 + 1)\n}');
+    check('output', output, 'hello\n42');
+    check('status reports success', /^compiled and ran in \d+ ms · \d+ bytes$/.test(status), true);
+  }
+
+  // The property the whole project rests on: the decision follows the answer the
+  // classifier gave, rather than a transcript written into the program.
+  const AI_PROGRAM = `fn apply_classifier_verdict(score, flagged) {
+  if flagged == 0 {
+    return score
+  }
+  return score - 30
+}
+
+fn main {
+  let base_score = 90
+  let assessment = ai.classify("routine payroll transfer")
+  let flagged = 0
+  if assessment != "positive" {
+    flagged = 1
+  }
+  let score = apply_classifier_verdict(base_score, flagged)
+  println(assessment)
+  println(score)
+  if score > 75 {
+    println("APPROVE")
+  } else {
+    println("REJECT")
+  }
+}`;
+
+  console.log('the decision follows the classifier verdict');
+  for (const [verdict, score, decision] of [
+    ['positive', '90', 'APPROVE'],
+    ['suspicious', '60', 'REJECT'],
+  ]) {
+    await page.select('#verdict', verdict);
+    const { output } = await runSource(AI_PROGRAM);
+    const lines = output.split('\n').filter((l) => !l.startsWith('[ai.classify]'));
+    check(`${verdict}: verdict`, lines[0], verdict);
+    check(`${verdict}: score`, lines[1], score);
+    check(`${verdict}: decision`, lines[2], decision);
+  }
+
+  // The specific failure the mock had: a syntax error reported as success.
+  console.log('a program that cannot compile is reported as an error');
+  {
+    const { output, status } = await runSource('fn main {\n  for i in 0..3 { println(i) }\n}');
+    check('mentions the syntax error', /^SyntaxError/.test(output), true);
+    check('does not claim success', output.includes('Compilation successful'), false);
+    check('status is failed', status, 'failed');
+  }
+
+  {
+    const { output } = await runSource('fn main {\n  let x: i64 = 5\n  println(x)\n}');
+    check('a type annotation is rejected', /^SyntaxError/.test(output), true);
+  }
+
+  {
+    const { output } = await runSource('fn main {\n  let s = json.parse("{}")\n  println(s)\n}');
+    check('an unimplemented stdlib call is rejected', /^TypeError/.test(output), true);
+  }
+
+  console.log('the page has no uncaught errors');
+  // Compared as a length, not by identity: two empty arrays are never `===`.
+  check('no page errors', pageErrors.length, 0);
+  if (pageErrors.length) console.log('        ' + pageErrors.join('\n        '));
+} finally {
+  await browser.close();
+  server.close();
+}
+
+console.log(failures === 0 ? '\nplayground verified' : `\n${failures} check(s) failed`);
+process.exit(failures === 0 ? 0 : 1);

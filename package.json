@@ -1,0 +1,13 @@
+{
+  "name": "astrixa-lang-tools",
+  "private": true,
+  "description": "Build-time tooling for the ASTRIXA repository. Nothing here ships to users of the language.",
+  "scripts": {
+    "playground": "./scripts/build_playground.sh && cd playground && python3 -m http.server 8731",
+    "verify:playground": "node scripts/verify_playground.mjs"
+  },
+  "devDependencies": {
+    "puppeteer-core": "^23.11.1",
+    "wabt": "^1.0.39"
+  }
+}
