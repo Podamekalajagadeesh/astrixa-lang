@@ -1,460 +1,240 @@
 # ASTRIXA ROADMAP
 
-**Vision: The first language for AI, Web3, and the decentralized web.**
+**Vision: one language and runtime for AI-assisted Web3 logic that is statically
+typed, reproducible, and visibly attributable to a model or to a local
+computation.**
 
 ---
 
-## Current Development Status
+## How to read this file
 
-**v0.1.0 is LOCKED** - Feature-frozen, bug-fix only  
-**Active development:** v0.2.0-dev
+Every status below was checked against the code, not against an intention. Where
+a feature is marked working, there is a command that exercises it. Where it is
+marked missing, there is a reason.
 
----
+This file previously marked versions 0.1 through 0.3 **✅ COMPLETE** while
+listing ENS resolution, multi-chain support, EVM bytecode generation, an HTTP
+server with routing and middleware, native/contract/web compilation targets,
+find-references, and a package registry with dependency resolution. None of those
+existed. Several of the crates did not compile. A roadmap in which everything is
+finished is not a planning tool, so this one is organised around what the code
+does and is rewritten whenever that changes.
 
-## Release Philosophy
+To re-verify a claim yourself:
 
-- **Stability over features** - Working code today works tomorrow
-- **Predictable releases** - Minor version every 6 weeks
-- **Community-driven** - RFCs shape the language
-- **No surprises** - All changes documented and telegraphed
+```bash
+# Does it compile and produce a valid module?
+./compiler/target/debug/astrixa some.ax && npx wat2wasm some.wat -o /tmp/some.wasm
 
----
+# Does the whole toolchain still hold together?
+cargo test  --manifest-path compiler/Cargo.toml
+cargo test  --manifest-path lsp/Cargo.toml
+cargo clippy --manifest-path astrixa-cli/Cargo.toml --all-targets -- -D warnings
+```
 
-## Version 0.1 - Foundation (Q4 2024) ✅
-
-**Status:** COMPLETE
-
-### Core Language
-- ✅ Lexer and parser
-- ✅ AST representation
-- ✅ Type system (basic)
-- ✅ Interpreter
-- ✅ Bytecode compiler
-- ✅ Virtual machine
-- ✅ Gas metering model
-
-### Standard Library
-- ✅ Basic I/O (`io.ax`)
-- ✅ File system (`fs.ax`)
-- ✅ JSON handling (`json.ax`)
-- ✅ Networking (`net.ax`)
-- ✅ Cryptography (`crypto.ax`)
-
-### CLI
-- ✅ `astrixa run` - Execute programs
-- ✅ `astrixa init` - Initialize projects
-- ✅ Package manager basics
+A feature counts as working when all three hold: a test covers it, CI runs that
+test, and the test asserts on behaviour rather than on a substring.
 
 ---
 
-## Version 0.2 - Developer Experience (Q1 2025) ✅
+## Current status
 
-**Status:** COMPLETE
-
-### IDE Support
-- ✅ Language Server Protocol (LSP)
-- ✅ VS Code extension
-- ✅ Syntax highlighting
-- ✅ Autocomplete (300+ completions)
-- ✅ Hover documentation (80+ docs)
-- ✅ Error diagnostics
-- ✅ Go-to-definition
-- ✅ Find references
-
-### Package Manager
-- ✅ Package registry structure
-- ✅ `astrixa install` command
-- ✅ Dependency resolution
-- ✅ `astrixa.toml` manifest
-
-### Documentation
-- ✅ Language reference
-- ✅ Standard library docs
-- ✅ Tutorial and examples
+**Version:** 0.1.0 (pre-release)
+**Tests:** 90 compiler, 5 language server, 0 CLI
+**CI:** 4 jobs — compiler, language server, CLI, runtime — all gating
+**Coverage measurement:** none configured, so no coverage claim is made
 
 ---
 
-## Version 0.3 - Web & Web3 (Q1 2025) ✅
+## What works today
 
-**Status:** COMPLETE
+### Compiler
 
-### Web3 Support
-- ✅ Native Web3 standard library (`web3.ax`)
-- ✅ Wallet management
-- ✅ ETH operations (balance, send, transactions)
-- ✅ Smart contract interaction
-- ✅ ENS support
-- ✅ Event listening
-- ✅ Multi-chain support (Ethereum, Polygon, Arbitrum)
+| Stage | State | Where |
+|---|---|---|
+| Lexer | ✅ | `compiler/src/lexer.rs` |
+| Parser | ✅ | `compiler/src/parser.rs` |
+| Type checker | ✅ | `compiler/src/typechecker.rs` |
+| IR lowering | ✅ | `compiler/src/lowering.rs` |
+| Optimisation (const fold, DCE, inline) | ✅ always on | `compiler/src/opt/` |
+| WebAssembly text codegen | ✅ | `compiler/src/codegen/wasm.rs` |
+| One pipeline entry point | ✅ | `compiler/src/pipeline.rs` |
 
-### Smart Contracts
-- ✅ Contract syntax and compilation
-- ✅ EVM bytecode generation
-- ✅ Blockchain context (`msg`, `tx`, `chain`)
-- ✅ Security restrictions (compile-time enforced)
-- ✅ Gas-aware execution
+Every consumer — the `astrixa` binary, the CLI, the tests — goes through
+`pipeline::compile_to_wat`. That is deliberate: an earlier version had two
+hand-assembled pipelines, and the untyped one produced modules that failed
+WebAssembly validation while reporting success.
 
-### Web Server
-- ✅ HTTP server (`web.ax`)
-- ✅ Routing (GET, POST, PUT, DELETE)
-- ✅ Middleware support
-- ✅ JSON responses
-- ✅ CORS and compression
+### Language
 
-### AI Integration
-- ✅ AI runtime (`ai.ax`)
-- ✅ Model loading and inference
-- ✅ Deterministic AI for contracts
-- ✅ AI + Web3 examples
+Implemented: functions with untyped parameters, `let`, assignment, `if`/`else`,
+`while`, early `return`, `+ - * / %`, `== != < <= > >=`, `//` and `/* */`
+comments, `print`, `println`, and comparisons in conditions.
 
-### Compilation Targets
-- ✅ Native binary (`--target=native`)
-- ✅ Smart contract (`--target=contract`)
-- ✅ WebAssembly (`--target=wasm`) - partial
-- ✅ Web server (`--target=web`)
+Types are inferred. There is nowhere to write one: `let x: i64 = 5` is a syntax
+error.
 
----
+### Standard library
 
-## Version 0.4 - Governance & Stability (Q2 2025) 🔄
+Callable, with host implementations in `runtime/run.js` and `runtime/run_secure.js`:
 
-**Status:** IN PROGRESS
+- **Core** — `print`, `println`, `panic`, `exit`, `input`, and `len`
+- **Math** — `abs`, `pow`, `sqrt`, `min`, `max`, `rand`
+- **Time** — `time`, `sleep`
+- **Crypto** — `hash`, `sha256`, `keccak`
+- **AI** — `ai.generate`, `ai.embed`, `ai.classify`
+- **Web3** — `web3.wallet`, `web3.sign`, `web3.verify`, `web3.keccak`,
+  `web3.balance`, `web3.send`
+- **Filesystem** — `fs.read`, `fs.write`, `fs.delete` (capability-gated)
 
-### Near-Term Focus: AI-Assisted Web3 Approval Workflows
-- 🎯 Make secure AI-assisted transaction approval the clearest end-to-end example for the platform.
-- 🎯 Improve the onboarding experience around that workflow so new users can understand the value quickly.
-- 🎯 Add lightweight validation and documentation around the example to make the scenario easier to iterate on.
-- 🎯 Rebuild and run the example after meaningful changes to keep the workflow reliable and documented.
-- 🎯 Keep feature work aligned with this use case instead of expanding into unrelated areas too early.
-- 🎯 Treat the transaction approval example as the primary proof point for the project’s direction.
+Three notes, because the names mislead:
 
-### Governance
-- ✅ GOVERNANCE.md - governance structure
-- ✅ RFC process established
-- ✅ Foundational RFCs (0001-0003)
-- 🔄 Core team formation
-- 🔄 Community channels (Discord, forum)
+- **`len` rejects a string literal.** A literal is compiled to a `(ptr, len)`
+  pair while `len` takes a single pointer, so `len("abc")` is a compile error and
+  the length is already known anyway. `len(ai.generate("x"))` works, because
+  that is one NUL-terminated pointer.
+- **`keccak` is not Keccak-256.** It returns SHA-256 and the runtime prints
+  "using SHA256 approximation" when it does. Ethereum compatibility is not
+  there. `sha256` is genuine.
+- **The `web3.*` functions are mocks.** `web3.balance` returns a hardcoded
+  1 ETH, truncated to 32 bits. They exist to exercise the calling convention,
+  not to reach a chain.
 
-### Stability
-- 🔄 Comprehensive test suite (>80% coverage)
-- 🔄 Benchmark suite
-- 🔄 Performance regression testing
-- 🔄 Security audit (first pass)
+Crypto functions are called **bare** — `sha256("x")`. The `crypto.sha256(...)`
+form that appeared in older documentation is not a valid call and is now a
+compile error.
 
-### Language Features
-- 🔄 Error handling (try/catch)
-- 🔄 Pattern matching
-- 🔄 Destructuring
-- 🔄 Traits/interfaces
+### AI
 
-### Tooling
-- 🔄 Debugger support
-- 🔄 Profiler
-- 🔄 Code formatter
-- 🔄 Linter
+`ai.*` has two backends and the runtime says which one answered, before the
+program runs:
 
----
+- **Local** (default) — deterministic constants from the runtime process, so the
+  same input always produces the same output
+- **Live** — any OpenAI-compatible endpoint, via `ASTRIXA_AI_API_KEY` and
+  `ASTRIXA_AI_BASE_URL`
 
-## Version 0.5 - Async & Concurrency (Q2 2025) 📝
+A configured provider that fails raises an error. It never quietly falls back to
+a local answer, because a transcript that cannot distinguish a model's verdict
+from a constant is not evidence of anything.
 
-**Status:** PLANNED
+The live path shells out to `curl` and waits. WebAssembly imports are
+synchronous and Node has no synchronous HTTP client, so this is a process per
+call. It is why a live provider is opt-in behind an environment variable.
 
-### Async/Await
-- 📝 Async function syntax
-- 📝 Promise/Future type
-- 📝 Event loop runtime
-- 📝 Async standard library
+### Runtimes
 
-### Concurrency
-- 📝 Channels for message passing
-- 📝 Structured concurrency
-- 📝 Timeout and cancellation
+- `runtime/run.js` — the open runtime
+- `runtime/run_secure.js` — capability-gated. A live AI call requires
+  `net.http`; without it the call is refused and no decision is reported.
 
-### Web Enhancements
-- 📝 WebSocket support
-- 📝 Server-sent events (SSE)
-- 📝 HTTP/2 support
+### Toolchain
 
-### Smart Contract Enhancements
-- 📝 Upgradeable contracts pattern
-- 📝 Multi-signature support
-- 📝 Formal verification (basic)
+- **CLI** (`astrixa-cli`) — `new`, `build`, `run`, `add`, `remove`, `list`,
+  `templates`, `init`, `check`, `clean`
+- **Language server** — hover, completion, diagnostics, document symbols,
+  go-to-definition
+- **VS Code extension** — syntax highlighting and an LSP client
+- **Browser playground** (`playground/`) — the real compiler as WebAssembly,
+  running in the page. Compiles, instantiates and runs there; nothing is
+  uploaded. Static files, so any host serves it. Verified in headless Chrome by
+  `scripts/verify_playground.mjs`, in CI
 
 ---
 
-## Version 0.6 - Multi-Chain (Q3 2025) 📝
+## Designed but not built
 
-**Status:** PLANNED
+The design exists as a document or a stub. None of it is callable.
 
-### Blockchain Support
-- 📝 Solana support
-- 📝 Aptos/Move support
-- 📝 Cosmos SDK support
-- 📝 Cross-chain messaging
+| Area | Design artifact | Note |
+|---|---|---|
+| Module system | `compiler/src/loader.rs`, RFC 0003 | `import` parses and is then dropped. No resolution, so no code reuse across files |
+| Async/await | `rfcs/0002-async-model.md` (Draft) | no syntax, no runtime |
+| Smart contracts | `rfcs/0003-smart-contract-subset.md` | compiles only in the sense that the syntax is rejected; nothing emits EVM |
+| JSON, networking | `stdlib/json.ax`, `stdlib/net.ax` | interface sketches in files nothing parses. Calling them is a compile error |
+| Broader stdlib surface | `stdlib/*.ax` | 9 files declaring APIs with no host functions behind them. `web.ax` declares handlers as `handler: fn`, and the language has no function type |
+| Package registry | — | `add`/`remove`/`list` work against the local filesystem only. `--version` is recorded and ignored, because there is no registry to resolve it against |
 
-### Chain Abstraction
-- 📝 Universal wallet
-- 📝 Cross-chain token transfers
-- 📝 Multi-chain contract deployment
-
-### DeFi Primitives
-- 📝 AMM library
-- 📝 Lending protocol library
-- 📝 Oracle integration (Chainlink, Band)
-
----
-
-## Version 0.7 - Advanced AI (Q3 2025) 📝
-
-**Status:** PLANNED
-
-### AI Features
-- 📝 Fine-tuning support
-- 📝 Custom model loading
-- 📝 Multi-modal AI (text, image, audio)
-- 📝 Streaming inference
-
-### AI + Web3
-- 📝 On-chain AI verification
-- 📝 Decentralized AI training
-- 📝 AI agent framework
+**Six of the twelve files in `examples/` do not compile**, because of typed
+parameters, array literals, or `import`. They are listed in
+`KNOWN_UNCOMPILABLE_EXAMPLES` in `compiler/tests/wat_validity.rs`, and that test
+fails both when an unlisted example breaks and when a listed one starts
+compiling — so the gap is tracked rather than hidden.
 
 ---
 
-## Version 0.8 - WASM & Frontend (Q4 2025) 📝
+## Not started
 
-**Status:** PLANNED
+No code, no design document. Listed so the gap is explicit.
 
-### WASM
-- 📝 Complete WASM compilation
-- 📝 DOM bindings
-- 📝 Component model
-
-### Frontend Framework
-- 📝 Reactive UI components
-- 📝 State management
-- 📝 Router
-- 📝 Virtual DOM
-
-### Full-Stack dApps
-- 📝 Shared types across stack
-- 📝 End-to-end type safety
-- 📝 Hot reload
+ENS resolution · multi-chain (Polygon, Arbitrum, Solana, Aptos, Cosmos) · event
+listening and logs · EVM bytecode generation · gas metering · native and
+contract compilation targets · HTTP server, routing, middleware, CORS · real
+Web3 RPC access · `for` loops · logical operators (`&&`, `||`, `!`) · arrays ·
+type annotations · closures and first-class functions · generics, traits ·
+pattern matching in practice · nullability · sum types · `try`/`catch` ·
+macros · concurrency · find-references in the LSP · debugger · profiler ·
+benchmark suite · performance regression testing · security audit
 
 ---
 
-## Version 0.9 - Production Hardening (Q4 2025) 📝
+## Ordered by dependency, not by version
 
-**Status:** PLANNED
+The previous roadmap advanced by calendar quarter, which is how work that
+depended on other work got marked done anyway. This sequence is ordered by what
+unblocks what.
 
-### Performance
-- 📝 JIT compiler
-- 📝 Ahead-of-time optimization
-- 📝 Binary size reduction
-- 📝 Startup time optimization
+**1. Make the language usable for real programs**
+`for` loops, arrays, logical operators, type annotations, string locals as
+values. Nothing else on this list is worth doing first — a language that cannot
+hold a list cannot express a transaction approval worth shipping.
 
-### Security
-- 📝 Full security audit
-- 📝 Fuzzing infrastructure
-- 📝 Static analysis tools
-- 📝 Dependency scanning
+**2. Make modules work**
+Wire `loader.rs` into the pipeline so `import` resolves. This is what turns nine
+sketch files into a standard library, and it is what makes the broken examples
+compile.
 
-### Enterprise Features
-- 📝 LTS support
-- 📝 Commercial support option
-- 📝 SLA guarantees
+**3. Correct the remaining docs**
+Done for the crypto naming and for `GAS_MODEL.md`, which is now marked
+historical. Still to audit: `AI_PRIMITIVES.md`, `CLI_REFERENCE.md`,
+`STDLIB_QUICKSTART.md` and `PACKAGE_MANAGER_TUTORIAL.md`, which predate the
+current toolchain. For each, either bring it in line or mark it historical —
+`docs/ROADMAP.md` and `docs/STATUS_REFERENCE.md` are the two that are load-bearing.
 
----
+**4. Test depth**
+The CLI has no tests; the compiler's 90 cover the pipeline well and the LSP's 5
+cover the protocol. Add coverage measurement before making any coverage claim.
 
-## Version 1.0 - Stable Release (Q1 2026) 🎯
+**5. The Web3 story, decided honestly**
+Either reach a chain, or say plainly that the Web3 primitives are mocks. The
+current state is the worst of both: documented as a feature, implemented as
+fixtures.
 
-**Status:** TARGET
-
-### Stability Guarantees
-- 🎯 No breaking changes (backward compatible)
-- 🎯 6-month deprecation warnings
-- 🎯 Automated migration tools
-- 🎯 LTS releases (18 months support)
-
-### Production Ready
-- 🎯 1000+ test cases
-- 🎯 <1% known bugs
-- 🎯 Security audit passed
-- 🎯 Performance benchmarks met
-
-### Ecosystem
-- 🎯 100+ packages in registry
-- 🎯 1000+ active developers
-- 🎯 10+ production contracts on mainnet
-- 🎯 100+ stars on GitHub
-
-### Documentation
-- 🎯 Complete language reference
-- 🎯 Comprehensive tutorials
-- 🎯 Video courses
-- 🎯 Books/guides
+**6. Async**
+Only after 1–5, and only if a real workflow needs it. RFC 0002 is still Draft.
 
 ---
 
-## Version 2.0+ - Future (2026+) 💭
+## Release philosophy
 
-**Status:** VISION
+- Stability over features — working code today works tomorrow
+- Predictable releases — one minor version, cut deliberately
+- Community-driven — RFCs shape the language
+- No surprises — changes documented and telegraphed
 
-### Advanced Features
-- 💭 Formal verification (complete)
-- 💭 Zero-knowledge proofs
-- 💭 Homomorphic encryption
-- 💭 Quantum-resistant crypto
-
-### Decentralized Infrastructure
-- 💭 Decentralized package registry
-- 💭 On-chain code repository
-- 💭 Decentralized build system
-
-### AI Evolution
-- 💭 On-chain model training
-- 💭 Federated learning
-- 💭 AI DAOs
-
-### Developer Tools
-- 💭 Visual IDE
-- 💭 No-code contract builder
-- 💭 AI-assisted coding
+A version is released when its tests pass in CI and its documentation matches
+the code. A version is not complete because a date arrived.
 
 ---
 
-## Release Schedule
+## Governance
 
-### Minor Releases
-- **Frequency:** Every 6 weeks
-- **Scope:** New features, improvements
-- **Breaking changes:** No
+Real and in place:
 
-### Patch Releases
-- **Frequency:** As needed
-- **Scope:** Bug fixes only
-- **Critical bugs:** Within 48 hours
+- `docs/GOVERNANCE.md` — governance structure
+- `rfcs/RFC_PROCESS.md` — every language change goes through an RFC
+- `rfcs/0001-language-vision.md` — Accepted
+- `rfcs/0002-async-model.md` — Draft
+- `rfcs/0003-smart-contract-subset.md` — Accepted
 
-### Major Releases
-- **Frequency:** 12-18 months
-- **Scope:** Breaking changes (rare)
-- **Notice:** 6+ months in advance
-
----
-
-## Deprecation Policy
-
-### Timeline
-1. **Announcement** - Feature marked deprecated (release N)
-2. **Warning Period** - 6 months minimum (releases N+1, N+2, N+3)
-3. **Removal** - Feature removed (release N+4 or next major)
-
-### Procedure
-1. RFC proposing deprecation
-2. Community feedback (2 weeks)
-3. Deprecation warnings in compiler
-4. Migration guide published
-5. Removal in major version
-
----
-
-## Community Milestones
-
-### Q1 2025
-- ✅ 10 GitHub stars
-- ✅ 5 contributors
-- ✅ Documentation complete
-
-### Q2 2025
-- 🔄 100 GitHub stars
-- 🔄 20 contributors
-- 🔄 Discord community (100 members)
-
-### Q3 2025
-- 📝 500 GitHub stars
-- 📝 50 contributors
-- 📝 First community conference
-
-### Q4 2025
-- 📝 1000 GitHub stars
-- 📝 100 contributors
-- 📝 50 packages in registry
-
-### 2026
-- 🎯 5000 GitHub stars
-- 🎯 500 contributors
-- 🎯 1000 packages in registry
-- 🎯 ASTRIXA Foundation established
-
----
-
-## Success Metrics
-
-### Technical
-- [ ] 99.9% uptime in production
-- [ ] <100ms compile time (small programs)
-- [ ] 10% lower gas costs than Solidity
-- [ ] Zero critical security vulnerabilities
-
-### Adoption
-- [ ] 10,000 downloads
-- [ ] 1,000 active developers
-- [ ] 100 production contracts
-- [ ] 10 companies using ASTRIXA
-
-### Community
-- [ ] Healthy Discord community
-- [ ] Active RFC participation
-- [ ] Regular contributor meetings
-- [ ] Annual conference
-
----
-
-## Long-Term Vision (5 Years)
-
-**By 2030, ASTRIXA should be:**
-1. **The default language** for Web3 development
-2. **Top 20** programming language (TIOBE Index)
-3. **$1B+** value secured by ASTRIXA contracts
-4. **10,000+** active developers
-5. **ASTRIXA Foundation** self-sustaining
-
----
-
-## Contributing to Roadmap
-
-**Want to influence ASTRIXA's future?**
-1. Submit RFCs for new features
-2. Vote on priorities in Discord
-3. Implement features from roadmap
-4. Sponsor development (GitHub Sponsors)
-
----
-
-## Changelog
-
-- **2025-01-06:** Added v0.3 (Web & Web3) as complete
-- **2025-01-06:** Added governance (v0.4) in progress
-- **2024-12-15:** Initial roadmap published
-
----
-
-## Questions?
-
-- **Roadmap discussion:** Discord #roadmap
-- **RFC proposals:** See [RFC_PROCESS.md](rfcs/RFC_PROCESS.md)
-- **Feature requests:** GitHub Issues
-
----
-
-**Legend:**
-- ✅ Complete
-- 🔄 In Progress
-- 📝 Planned
-- 🎯 Target
-- 💭 Vision
-
----
-
-**This roadmap is a living document. Priorities may shift based on community feedback.**
-
-**Last Updated:** January 2025
+Not in place: core team formation, community channels.

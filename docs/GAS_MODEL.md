@@ -1,8 +1,21 @@
 # ASTRIXA Gas Model Documentation
 
-## Overview
-ASTRIXA implements a deterministic gas model similar to Ethereum but simplified and optimized for clarity. Every instruction has a predictable cost, ensuring security, fairness, and blockchain compatibility.
+> **Historical — not implemented.** The instruction set and cost table below
+> describe a bytecode virtual machine that ASTRIXA had briefly and no longer has.
+> The implementation (`src/gas.rs`, `src/bytecode.rs`, `src/vm.rs`,
+> `src/compiler.rs`) was written against an earlier version of the AST, did not
+> compile, was never reachable from the build, and was removed. Those opcodes
+> (`LoadVar`, `StoreVar`, `Pop`, `Jump`, `JumpIfFalse`) do not exist in the IR the
+> compiler emits today, which uses structured control flow instead.
+>
+> This file is kept as a design record. Nothing in the compiler or runtime reads
+> it, and there is currently no gas metering of any kind: a program compiled by
+> `astrixa` runs to completion however long it takes, and `while (true) {}` is
+> not bounded.
 
+## Overview
+
+ASTRIXA implements a deterministic gas model similar to Ethereum but simplified and optimized for clarity. Every instruction has a predictable cost, ensuring security, fairness, and blockchain compatibility.
 ## Gas Cost Table
 
 | Instruction | Cost | Purpose |

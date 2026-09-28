@@ -26,7 +26,7 @@ astrixa-lang/
 
 ### 🚀 Getting Started
 1. Read [README.md](../README.md) - 5 minutes
-2. Try [browser playground](../examples/playground.html) - 2 minutes  
+2. Build and run the flagship example: `./scripts/run_primary_example.sh` - 5 minutes  
 3. Follow [installation.md](installation.md) - 10 minutes
 4. Run examples from [EXAMPLES.md](../EXAMPLES.md) - 5 minutes
 
@@ -59,9 +59,9 @@ astrixa-lang/
 | Stdlib | ✅ Working | AI, Web3, Web, Crypto, JSON |
 | Type System | ✅ Working | Type safety & contracts |
 | LSP | ✅ Working | VS Code support |
-| Gas Metering | ✅ Working | Smart contract costs |
+| Gas Metering | ❌ Removed | Implementation did not compile; see [GAS_MODEL.md](GAS_MODEL.md) |
 | Examples | ✅ Working | Hello world, contracts, AI |
-| Playground | ✅ Working | Browser-based IDE |
+| Playground | 🚧 Mock only | Opens in a browser but does not compile or execute |
 
 ---
 

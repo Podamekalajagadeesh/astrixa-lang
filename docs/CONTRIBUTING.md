@@ -253,8 +253,14 @@ When you change the core example or onboarding flow, also rebuild and run the fo
 ```bash
 cd /workspaces/astrixa-lang
 ./compiler/target/release/astrixa examples/ai_transaction_approval.ax
-node runtime/run.js examples/ai_transaction_approval.wasm
+npx wat2wasm examples/ai_transaction_approval.wat -o /tmp/approval.wasm
+node runtime/run.js /tmp/approval.wasm
 ```
+
+The `wat2wasm` step is not optional. `astrixa` emits WebAssembly text and the
+runtime executes binary, and no `.wasm` is committed — running one directly
+works only if a previous build left the artifact lying around, which is a
+misleading way to confirm a change.
 
 # Check formatting
 cargo fmt --check

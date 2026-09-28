@@ -36,11 +36,12 @@ fn main {
 ### WebAssembly Compilation
 
 ```bash
-# Compile .ax to .wasm
+# Compile .ax to .wat, then assemble to .wasm
 ./compiler/target/release/astrixa examples/hello.ax
+npx wat2wasm examples/hello.wat -o /tmp/hello.wasm
 
 # Run anywhere with WASM support
-node runtime/run.js examples/hello.wasm
+node runtime/run.js /tmp/hello.wasm
 ```
 
 ### Smart Contract Support (Planned)
@@ -87,7 +88,7 @@ let category = ai.classify(text, ["tech", "business", "sports"])
 ### Developer Tools
 🚧 VS Code extension (syntax highlighting, requires manual installation from source)  
 🚧 Basic Language Server Protocol (LSP) support (requires manual VS Code configuration)  
-✅ Browser playground (open `examples/playground.html` in browser)  
+🚧 Browser playground opens, but does not compile or execute (UI mock-up)  
 ✅ Getting started documentation  
 ✅ Example programs  
 

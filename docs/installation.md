@@ -6,13 +6,22 @@ Get ASTRIXA running on your machine in 5-10 minutes.
 
 ### ⚡ Option 1: Try in Browser (No Installation)
 
-The fastest way to explore ASTRIXA:
+The fastest way to run a real ASTRIXA program:
 
-```
-Open: examples/playground.html in your browser
+```bash
+npm install
+cargo build --release --manifest-path compiler/Cargo.toml
+./scripts/run_primary_example.sh
 ```
 
-Write and run code instantly without installing anything.
+Or, without a terminal at all, the browser playground. It runs the real
+compiler as WebAssembly inside the page, so nothing is uploaded:
+
+```bash
+./scripts/build_playground.sh
+cd playground && python3 -m http.server 8731
+# open http://127.0.0.1:8731/
+```
 
 ---
 
@@ -49,23 +58,50 @@ cd ..
 
 4. **Compile and run your first program:**
 ```bash
-./compiler/target/release/astrixa examples/ai_transaction_approval.ax
-node runtime/run.js examples/ai_transaction_approval.wasm
+./scripts/run_primary_example.sh
 ```
+
+The script compiles `examples/ai_transaction_approval.ax` to
+`examples/ai_transaction_approval.wat` and, if WABT is installed, runs it
+through the Node runtime. To do the same by hand:
+
+```bash
+./compiler/target/release/astrixa examples/ai_transaction_approval.ax
+npx wat2wasm examples/ai_transaction_approval.wat -o /tmp/approval.wasm
+node runtime/run.js /tmp/approval.wasm
+```
+
+Note the intermediate step: the compiler emits WebAssembly **text** (`.wat`),
+and `runtime/run.js` only executes binary `.wasm`, so the file has to be
+assembled in between. `run.js` will do that for you if you hand it the `.wat`
+directly, provided `wat2wasm` is on your PATH.
 
 **Expected Output:**
 ```
+Workflow: AI-assisted transaction approval
 Transaction reason code: 1
+AI risk assessment: positive
 Approval score: 90
 Decision: APPROVE
 ```
+
+The score and the decision are computed at runtime, not baked into the
+example. Change `reason_code` to `2` in `main` and it reports score `40` and
+`Decision: REJECT`.
+
+`AI risk assessment` is the verdict the runtime's classifier returned, and the
+score follows it: any verdict other than `positive` costs 30 points, which is
+enough to turn a reason code that would otherwise approve into `REJECT`. The
+program compares the verdict against a string literal with `!=`; because the
+verdict is a string the host returned, the compiler asks the host for its length
+before comparing the bytes.
 
 ### ⚡ Quick Start Snippet
 
 If you just want the shortest path to the focused example after building the compiler:
 
 ```bash
-./compiler/target/release/astrixa examples/ai_transaction_approval.ax && node runtime/run.js examples/ai_transaction_approval.wasm
+./scripts/run_primary_example.sh
 ```
 
 ---

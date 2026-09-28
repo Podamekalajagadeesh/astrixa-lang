@@ -96,14 +96,81 @@ cd ..
 
 **Expected output:**
 ```
+Workflow: AI-assisted transaction approval
 Transaction reason code: 1
+AI risk assessment: positive
 Approval score: 90
 Decision: APPROVE
 ```
 
-### Quick Start (Browser Playground)
+The score and the decision are computed by the example, not written into it.
+Change `reason_code` in `main` and both follow: reason code `2` is not
+special-cased by `analyze_reason`, so it scores `40`, falls under the `75`
+threshold, and the workflow prints `Decision: REJECT`.
 
-No installation needed — open `examples/playground.html` in your browser, write code, and click "Run" for instant feedback.
+`AI risk assessment` is the verdict the runtime's classifier returned, and the
+score follows it too: any verdict other than `positive` costs 30 points, which
+is enough to turn a reason code that would otherwise approve into `REJECT`. The
+program compares the verdict against a string literal with `!=`; because the
+verdict is a string the host returned, the compiler asks the host for its length
+before comparing the bytes.
+
+### Talking to a real model
+
+Out of the box the `ai.*` builtins answer from constants inside the runtime
+process, and the runtime says so before the program starts:
+
+```
+🧠 AI provider: mock (no ASTRIXA_AI_API_KEY set; answers are constants from this process)
+```
+
+Set `ASTRIXA_AI_API_KEY` and the same builtins call an OpenAI-compatible
+endpoint instead:
+
+```bash
+# `astrixa` emits WebAssembly *text*; the runtime executes *binary*, so
+# wat2wasm sits between them. There is no committed .wasm to run - it is a
+# build artifact, and a fresh clone does not have one.
+npx wat2wasm examples/ai_transaction_approval.wat -o /tmp/approval.wasm
+
+ASTRIXA_AI_API_KEY=sk-... \
+ASTRIXA_AI_BASE_URL=https://api.openai.com/v1 \
+node runtime/run.js /tmp/approval.wasm
+```
+
+A configured provider never falls back to the local answers. If the call fails,
+the program fails — a workflow must not approve a transaction on a verdict the
+runtime invented and leave a transcript that looks like a real one. Under
+`run_secure.js` a live call additionally needs `ASTRIXA_ALLOW_NETWORK=1`, since
+reaching a hosted model is outbound network access. See
+[docs/getting-started.md](docs/getting-started.md#where-ai-answers-come-from)
+for the full set of variables.
+
+### Browser Playground
+
+`playground/` is a real playground: it runs the actual compiler, as WebAssembly,
+inside the page.
+
+```bash
+npm install                          # wabt (to assemble .wat) and puppeteer-core (to test the playground)
+./scripts/build_playground.sh
+cd playground && python3 -m http.server 8731
+# open http://127.0.0.1:8731/
+```
+
+Nothing is uploaded. Your program is compiled in the page, and the page
+instantiates the resulting WebAssembly itself — the `classifier says` dropdown
+lets you change the AI verdict and watch the decision follow it.
+
+Deploying it is a static host: `playground/` is plain files, so GitHub Pages,
+Netlify or any file server works with no build step. CI builds it on every run
+and uploads the directory as an artifact, and `scripts/verify_playground.mjs`
+drives the page in headless Chrome to check it.
+
+This replaces `examples/playground.html`, which was removed. That file looked
+like a working playground and was not: it counted lines and `fn`/`let` with
+regular expressions and echoed `print()` literals, so it reported "Compilation
+successful" on a program with a syntax error.
 
 ---
 
