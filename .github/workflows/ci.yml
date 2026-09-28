@@ -1,0 +1,499 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Cancel superseded runs on the same ref instead of queueing them.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compiler:
+    name: Compiler build and test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build --manifest-path compiler/Cargo.toml --all-targets
+
+      # The integration tests are the real gate. `wat_validity.rs` checks that
+      # generated modules pass WebAssembly validation, and `execution.rs` runs
+      # them in `wasmi` and asserts on the output, so a bad branch depth or a
+      # string-offset mismatch fails here rather than in a user's browser.
+      - name: Test
+        run: cargo test --manifest-path compiler/Cargo.toml
+
+      # These two were held back until the crate had been through a dedicated
+      # formatting pass, which it has now had. Both are cheap and both catch
+      # things the test suite cannot: `fmt --check` fails a pull request that
+      # reformats code it did not mean to touch, and `clippy -D warnings` fails
+      # one that reintroduces a discarded `Result` or a shadowed `to_string`.
+      #
+      # Enabling them is only safe because the lint budget is now zero. The
+      # reason it reached zero is worth keeping in mind when this starts
+      # failing: the dead-code warnings that used to sit here were not really
+      # dead code. `main.rs` re-declared every module with `mod lexer; mod
+      # parser; ...` instead of using the library, so the `astrixa` binary
+      # compiled a second, private copy of the compiler and the library's own
+      # public API had no callers. Pointing the binary at `astrixa::pipeline`
+      # removed the duplication and the warnings together. A new dead-code
+      # warning therefore tends to mean a new copy of something, not something
+      # unreachable.
+      - name: Check formatting
+        run: cargo fmt --manifest-path compiler/Cargo.toml --check
+
+      - name: Lint
+        run: cargo clippy --manifest-path compiler/Cargo.toml --all-targets -- -D warnings
+
+  lsp:
+    name: Language server
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: lsp
+
+      # This job did not exist while the server was failing to compile. The
+      # crate had been left written against a pre-0.20 `tower-lsp` API - no
+      # `LsBuilder`, a `Client::new` that is private, a capability struct that
+      # no longer exists - and nothing noticed, because nothing built it.
+      - name: Build
+        run: cargo build --manifest-path lsp/Cargo.toml --all-targets
+
+      # `tests/protocol.rs` spawns the real binary and speaks JSON-RPC over its
+      # pipes. Building the server is not evidence that it works, and the two
+      # ways it had been broken were both invisible to a build:
+      #
+      #   - logs went to stdout, which is the transport, so no editor could
+      #     parse a single response;
+      #   - `exit` did not end the process, so every restart of the server
+      #     stranded another one.
+      #
+      # A unit test calling the providers directly would have passed through
+      # both, because neither is in the providers.
+      - name: Test
+        run: cargo test --manifest-path lsp/Cargo.toml
+
+      - name: Check formatting
+        run: cargo fmt --manifest-path lsp/Cargo.toml --check
+
+      - name: Lint
+        run: cargo clippy --manifest-path lsp/Cargo.toml --all-targets -- -D warnings
+
+  cli:
+    name: Command line toolchain
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: cli
+
+      # The CLI is a separate crate and, like the language server, was not built
+      # by any job. It had been left depending on the compiler under the key
+      # `astrixa-compiler`, which binds `astrixa_compiler`, so all nine
+      # `astrixa::` paths in its commands failed to resolve.
+      - name: Build
+        run: cargo build --manifest-path astrixa-cli/Cargo.toml --all-targets
+
+      - name: Check formatting
+        run: cargo fmt --manifest-path astrixa-cli/Cargo.toml --check
+
+      - name: Lint
+        run: cargo clippy --manifest-path astrixa-cli/Cargo.toml --all-targets -- -D warnings
+
+      # Building the toolchain is not evidence that it works, and the ways it had
+      # been broken were all downstream of a build:
+      #
+      #   - `astrixa build` assembled the pipeline by hand and called the
+      #     *untyped* lowering, so `println(score)` for an Int emitted a
+      #     two-argument string import with one value on the stack. It reported
+      #     success and wrote a module that failed WebAssembly validation.
+      #   - `astrixa run` built its own `WebAssembly.Memory` and passed it in as
+      #     an import, but the compiler emits a module that *exports* memory, so
+      #     the import was ignored and every read returned zeroes: the program
+      #     ran, exited cleanly, and printed spaces.
+      #   - it also called the `wabt` factory without awaiting it, so
+      #     `parseWat` was undefined and no program ran at all.
+      #
+      # This drives a real project through new, add, list, build and run, and
+      # asserts on what the program printed.
+      - name: Exercise a project end to end
+        run: |
+          npm install --no-save wabt
+          # Absolute, because the test moves into a temporary directory and a
+          # relative path would stop resolving.
+          CLI="$GITHUB_WORKSPACE/astrixa-cli/target/debug/astrixa"
+          # `astrixa new` creates the project relative to the working
+          # directory, so the test moves there first rather than expecting the
+          # project to appear under a path that does not exist yet.
+          WORK="$(mktemp -d)"
+          cd "$WORK"
+
+          $CLI new demo --template ai
+          cd "$WORK/demo"
+
+          $CLI add crypto --version 1.0.0
+          $CLI list | grep -q "crypto" || { $CLI list; exit 1; }
+
+          cp "$GITHUB_WORKSPACE/examples/ai_transaction_approval.ax" src/main.ax
+          npm install --no-save wabt
+
+          $CLI build
+          $CLI run > run.txt 2>&1 || { cat run.txt; exit 1; }
+
+          # The example computes these; a build that emitted a module which
+          # failed validation, or a runner reading the wrong memory, would not
+          # produce them.
+          for expected in \
+            "AI risk assessment: positive" \
+            "Approval score: 90" \
+            "Decision: APPROVE"
+          do
+            grep -qF "$expected" run.txt \
+              || { echo "missing from astrixa run output: $expected"; cat run.txt; exit 1; }
+          done
+          grep -qF "Decision: REJECT" run.txt \
+            && { echo "the approving example printed REJECT"; cat run.txt; exit 1; }
+          echo "astrixa run produced the computed decision"
+
+  runtime:
+    name: Flagship example through the Node runtime
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      # This job only needs wabt, to assemble the compiler's .wat output. The
+      # playground job is a separate checkout and needs only puppeteer-core, so
+      # neither depends on the other's install.
+      - name: Install WABT
+        run: npm install --no-save wabt
+
+      - name: Build compiler
+        run: cargo build --manifest-path compiler/Cargo.toml --bin astrixa
+
+      # This step is the compiler/runtime contract test. Every host function the
+      # compiler imports has to exist in `runtime/run.js` with a matching
+      # signature, and nothing in the Rust test suite can check that: `wasmi`
+      # gets its own imports. A missing `print_int` would slip through unit
+      # tests and only fail here.
+      - name: Compile the flagship example
+        run: ./compiler/target/debug/astrixa examples/ai_transaction_approval.ax
+
+      - name: Encode to binary
+        run: npx wat2wasm examples/ai_transaction_approval.wat -o /tmp/approval.wasm
+
+      - name: Run it
+        run: node runtime/run.js /tmp/approval.wasm
+
+      # The example prints the score and decision it computed, so these
+      # assertions are on real output. `grep -F` matches substrings, which is
+      # what we want: the runtime adds its own banner and exit line around the
+      # program's output.
+      - name: Assert the output
+        run: |
+          node runtime/run.js /tmp/approval.wasm > /tmp/out.txt
+          for expected in \
+            "Workflow: AI-assisted transaction approval" \
+            "Transaction reason code: 1" \
+            "AI risk assessment: positive" \
+            "Approval score: 90" \
+            "Decision: APPROVE"
+          do
+            grep -qF "$expected" /tmp/out.txt \
+              || { echo "missing from output: $expected"; cat /tmp/out.txt; exit 1; }
+          done
+          grep -qF "Decision: REJECT" /tmp/out.txt \
+            && { echo "approved workflow printed REJECT"; exit 1; }
+          echo "flagship example output verified"
+
+      # The example used to print the strings "Transaction reason code: 1" and
+      # "Approval score: 90" as literals. Every assertion above compared a
+      # literal against a literal, so they all passed even with the computation
+      # removed. This step closes that hole: reason code 2 is not the case
+      # `analyze_reason` special-cases, so it scores 40 and the decision must
+      # flip. A hardcoded transcript cannot satisfy both runs.
+      #
+      # It runs through the Node runtime rather than `wasmi` so it also proves
+      # the integer values survive the real `println_int` host function.
+      - name: Assert the output follows the computation
+        run: |
+          sed 's/let reason_code = 1/let reason_code = 2/' \
+            examples/ai_transaction_approval.ax > /tmp/counterfactual.ax
+          ./compiler/target/debug/astrixa /tmp/counterfactual.ax
+          npx wat2wasm /tmp/counterfactual.wat -o /tmp/counterfactual.wasm
+          node runtime/run.js /tmp/counterfactual.wasm > /tmp/cf.txt
+          for expected in "Transaction reason code: 2" "Approval score: 40" "Decision: REJECT"
+          do
+            grep -qF "$expected" /tmp/cf.txt \
+              || { echo "missing from output: $expected"; cat /tmp/cf.txt; exit 1; }
+          done
+          grep -qF "Decision: APPROVE" /tmp/cf.txt \
+            && { echo "score 40 was approved; the decision is not being computed"; exit 1; }
+          echo "flagship example output tracks its input"
+
+      # The step above varies the reason code, which is one of the two inputs to
+      # the score. This one varies the other. The example is advertised as
+      # "AI-assisted", and it now genuinely is: `ai.classify` returns a verdict
+      # and the score is only left alone while that verdict is "positive".
+      #
+      # Changing only the verdict has to change the transcript, with the reason
+      # code still 1. A version that printed its verdict and then ignored it -
+      # which is what the example used to do, since it never asked the host
+      # anything - would score 90 and approve here, and fail. The comparison also
+      # has to be a real one: the verdict is a host string and "positive" a
+      # literal, so the compiler asks the host for the length and `string_eq`
+      # compares the bytes.
+      #
+      # This sets an environment variable rather than editing a copy of the
+      # runtime. An earlier version of this step did the latter, which broke as
+      # soon as `run.js` started requiring a sibling module.
+      - name: Assert the decision follows the classifier verdict
+        run: |
+          ASTRIXA_AI_MOCK_CLASSIFY=suspicious \
+            node runtime/run.js /tmp/approval.wasm > /tmp/flagged.txt
+          for expected in "AI risk assessment: suspicious" "Approval score: 60" "Decision: REJECT"
+          do
+            grep -qF "$expected" /tmp/flagged.txt \
+              || { echo "missing from output: $expected"; cat /tmp/flagged.txt; exit 1; }
+          done
+          grep -qF "Decision: APPROVE" /tmp/flagged.txt \
+            && { echo "a flagged verdict was approved; the classifier is not on the decision path"; exit 1; }
+          echo "flagship example decision tracks the classifier verdict"
+
+      # The same module through `run_secure.js`. That runtime is a separate
+      # implementation of every host function, so an import the flagship needs
+      # can be present in `run.js` and missing here - and nothing in the Rust
+      # suite would notice, because `wasmi` supplies its own imports. This step
+      # is what makes the security runtime a tested claim rather than a
+      # documented one.
+      - name: Run the flagship through the secure runtime
+        run: |
+          node runtime/run_secure.js /tmp/approval.wasm > /tmp/secure.txt
+          for expected in \
+            "AI risk assessment: positive" \
+            "Approval score: 90" \
+            "Decision: APPROVE"
+          do
+            grep -qF "$expected" /tmp/secure.txt \
+              || { echo "missing from secure output: $expected"; cat /tmp/secure.txt; exit 1; }
+          done
+          echo "flagship example runs under the secure runtime"
+
+      # The classifier counterfactual again, this time under the secure runtime:
+      # `string_eq` there is a separate bounds-checked implementation, and a
+      # verifier that compared pointers instead of contents would only be caught
+      # by actually running it.
+      - name: Assert the secure runtime agrees on a flagged verdict
+        run: |
+          ASTRIXA_AI_MOCK_CLASSIFY=suspicious \
+            node runtime/run_secure.js /tmp/approval.wasm > /tmp/secure_flagged.txt
+          for expected in "AI risk assessment: suspicious" "Approval score: 60" "Decision: REJECT"
+          do
+            grep -qF "$expected" /tmp/secure_flagged.txt \
+              || { echo "missing from output: $expected"; cat /tmp/secure_flagged.txt; exit 1; }
+          done
+          echo "secure runtime comparison verified"
+
+      # The same example against a real HTTP provider, with a local stub standing
+      # in for one. The `ai.*` builtins used to return constants from the runtime
+      # process, so nothing in CI could tell a model from a hardcoded string;
+      # these steps make the answer come from off-process and require the
+      # decision to follow it. Varying the stub's label across two runs is what
+      # makes this a test of the wiring rather than of one transcript.
+      - name: Assert the decision follows a live provider
+        run: |
+          run_against_stub() {
+            local label="$1" port="$2" out="$3"
+            rm -f "$out.ready"
+            node runtime/test_support/stub_openai.js \
+              --port "$port" --classify "$label" --ready-file "$out.ready" >/dev/null 2>&1 &
+            local stub_pid=$!
+            for _ in $(seq 1 100); do
+              [ -f "$out.ready" ] && break
+              sleep 0.1
+            done
+            [ -f "$out.ready" ] || { echo "stub provider never started"; kill "$stub_pid"; exit 1; }
+            # `ASTRIXA_ALLOW_NETWORK` is set for both runtimes on purpose. Only
+            # `run_secure.js` reads it - the open runtime has no capability
+            # system - but the secure runtime refuses a live provider without
+            # `net.http`, so the live path has to be granted it. The step after
+            # this one omits the variable to show the refusal.
+            ASTRIXA_ALLOW_NETWORK=1 \
+            ASTRIXA_AI_API_KEY=ci-test-key \
+            ASTRIXA_AI_BASE_URL="http://127.0.0.1:$port/v1" \
+              node "$RUNTIME" /tmp/approval.wasm > "$out" || true
+            kill "$stub_pid" 2>/dev/null || true
+            wait "$stub_pid" 2>/dev/null || true
+          }
+
+          assert_decision() {
+            local out="$1" expected_label="$2" expected_score="$3" expected_decision="$4"
+            for expected in \
+              "AI risk assessment: $expected_label" \
+              "Approval score: $expected_score" \
+              "Decision: $expected_decision"
+            do
+              grep -qF "$expected" "$out" \
+                || { echo "missing from $out: $expected"; cat "$out"; exit 1; }
+            done
+          }
+
+          RUNTIME=runtime/run.js
+          run_against_stub positive 8801 /tmp/live_positive.txt
+          assert_decision /tmp/live_positive.txt positive 90 APPROVE
+
+          RUNTIME=runtime/run.js
+          run_against_stub negative 8802 /tmp/live_negative.txt
+          assert_decision /tmp/live_negative.txt negative 60 REJECT
+
+          RUNTIME=runtime/run_secure.js
+          run_against_stub negative 8803 /tmp/live_secure.txt
+          assert_decision /tmp/live_secure.txt negative 60 REJECT
+
+          # The secure runtime treats a hosted model as outbound network access,
+          # so the same live call must be refused without the capability and must
+          # produce no decision at all.
+          node runtime/test_support/stub_openai.js \
+            --port 8804 --classify negative --ready-file /tmp/live_denied.ready >/dev/null 2>&1 &
+          stub_pid=$!
+          for _ in $(seq 1 100); do
+            [ -f /tmp/live_denied.ready ] && break
+            sleep 0.1
+          done
+          set +e
+          ASTRIXA_AI_API_KEY=ci-test-key \
+          ASTRIXA_AI_BASE_URL=http://127.0.0.1:8804/v1 \
+            node runtime/run_secure.js /tmp/approval.wasm > /tmp/live_denied.txt 2>&1
+          status=$?
+          set -e
+          kill "$stub_pid" 2>/dev/null || true
+          wait "$stub_pid" 2>/dev/null || true
+
+          [ "$status" -ne 0 ] || { echo "a live call without net.http was allowed"; cat /tmp/live_denied.txt; exit 1; }
+          grep -qF "net.http" /tmp/live_denied.txt \
+            || { echo "the refusal did not name the capability"; cat /tmp/live_denied.txt; exit 1; }
+          if grep -qF "Decision: " /tmp/live_denied.txt; then
+            echo "a decision was reported from a refused call:"
+            cat /tmp/live_denied.txt
+            exit 1
+          fi
+          echo "live provider verified under both runtimes"
+
+      # `ai.generate` and friends return one pointer to a buffer the host
+      # wrote, which reaches `print` through the `print_cstr` import rather than
+      # the `(ptr, len)` form a literal uses. Nothing in the Rust suite can catch
+      # `print_cstr` being missing from `runtime/run.js`, because `wasmi` is
+      # given its own imports: the module would only fail to instantiate here.
+      - name: Compile and run the AI example
+        run: |
+          ./compiler/target/debug/astrixa examples/ai.ax
+          npx wat2wasm examples/ai.wat -o /tmp/ai.wasm
+          node runtime/run.js /tmp/ai.wasm > /tmp/ai.txt
+
+      - name: Assert the AI output is text, not an address
+        run: |
+          for expected in \
+            "[AI Generated] Response to:" \
+            "[0.1, 0.2, 0.3, ...]" \
+            "positive"
+          do
+            grep -qF "$expected" /tmp/ai.txt \
+              || { echo "missing from output: $expected"; cat /tmp/ai.txt; exit 1; }
+          done
+          # A host string printed through the integer import shows up as a bare
+          # number, which is how this read before print_cstr existed.
+          if grep -qE "^2048$|^3072$|^4096$" /tmp/ai.txt; then
+            echo "an AI result printed as a memory address:"
+            cat /tmp/ai.txt
+            exit 1
+          fi
+          echo "AI example output verified"
+
+  playground:
+    name: Browser playground
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: playground
+
+      - name: Cache wasm-bindgen-cli
+        id: cache-wbg
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/wasm-bindgen
+          key: wasm-bindgen-${{ hashFiles('compiler/Cargo.lock') }}
+
+      # The playground holds a real compiler: the `compiler` crate is built to
+      # WebAssembly and run through wasm-bindgen, so a program is compiled in the
+      # page rather than posted anywhere. The page assembles the result with the
+      # `wat` crate and instantiates it, so it needs no copy of wabt.
+      #
+      # `wasm-bindgen-cli` must match the `wasm-bindgen` crate exactly. The
+      # version is read from the lockfile rather than pinned here, so a
+      # dependency bump cannot leave this job failing on a version mismatch.
+      - name: Install wasm-bindgen-cli
+        if: steps.cache-wbg.outputs.cache-hit != 'true'
+        run: |
+          VERSION=$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/version = "|"/, ""); print }' compiler/Cargo.lock)
+          cargo install wasm-bindgen-cli --version "^$VERSION"
+
+      - name: Build the playground
+        run: ./scripts/build_playground.sh
+
+      # The point of the job. The old `examples/playground.html` reported
+      # "Compilation successful" on a program with a syntax error, because it
+      # counted lines and echoed `print()` literals with regular expressions.
+      # These assertions check that the page really compiles, that a decision
+      # follows the classifier's answer rather than a stored transcript, and that
+      # a program which cannot compile says so.
+      - name: Drive the page in a real browser
+        run: |
+          npm install --no-save puppeteer-core@23
+          CHROME_PATH="$(which google-chrome || which google-chrome-stable)" \
+            node scripts/verify_playground.mjs
+
+      - name: Upload the built playground
+        uses: actions/upload-artifact@v4
+        with:
+          name: playground
+          path: playground/
+          retention-days: 7
