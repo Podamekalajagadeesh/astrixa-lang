@@ -31,6 +31,9 @@ Use this document to understand the current state of each ASTRIXA feature. Last 
   half-open, so `0..4` runs four times
 - **`break` and `continue`** — in any loop, including nested ones. `break` leaves
   the innermost loop only; `continue` in a `for` still advances its variable
+- **Imports without qualification** — after `import "math"`, `add(1, 2)` and
+  `math.add(1, 2)` both work. A function the program declares itself wins over an
+  import of the same name; a name two modules both export has to be qualified
 - **Arrays** — literals `[1, 2, 3]`, reads `a[i]`, writes `a[i] = v`, and passing
   one to a function. Integers only. An array is an address in linear memory and is
   allocated by a bump allocator written in WebAssembly, so no host function is

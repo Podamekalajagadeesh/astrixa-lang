@@ -22,6 +22,6 @@ when someone intends to get to it.
 | --- | --- |
 | `contract_with_ai_advanced.ax` | Objects and field access — `msg.sender`, and a `state` map keyed by string. `a.b` is module access, so there is no field syntax. |
 | `wallet_contract.ax` | The same: `msg.sender`. |
-| `package_usage_example.ax` | Calling an imported function without qualifying it, and `print` with several arguments at once. |
+| `package_usage_example.ax` | Calls `factorial`, which no module defines, and `print`s with several arguments at once. |
 | `smart_contract_token.ax` | A `u256` type. There is no 32- or 64-bit integer in the language yet. |
 | `defi_portfolio_demo.ax` | `import "ai-tools"`, which no module provides. |

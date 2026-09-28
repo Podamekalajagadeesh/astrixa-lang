@@ -180,8 +180,8 @@ const KNOWN_UNCOMPILABLE_EXAMPLES: &[(&str, &str)] = &[
     ),
     (
         "package_usage_example.ax",
-        "calls imported functions without qualifying them, and prints with \
-         several arguments at once",
+        "calls `factorial`, which no module defines, and `print`s with several \
+         arguments at once",
     ),
     (
         "smart_contract_token.ax",

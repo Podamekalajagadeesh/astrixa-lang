@@ -393,3 +393,126 @@ fn two_modules_cannot_both_define_the_same_private_helper() {
         "the error should name the collision, got: {error}"
     );
 }
+
+// ----------------------------------------------- calling an import unqualified
+
+#[test]
+fn an_imported_function_can_be_called_without_the_module_name() {
+    let project = Project::new("unqualified");
+    project.module(
+        "risk",
+        "export fn penalise(base, penalty) {\n  return base - penalty\n}\n",
+    );
+
+    // `import` reads as bringing names into scope, so `penalise(..)` is what a
+    // reader expects. It used to resolve to nothing, because the loader has
+    // already renamed the function to `risk.penalise` by the time the name is
+    // read.
+    let output = run(
+        &project,
+        "import risk\n\nfn main {\n  println(penalise(90, 30))\n}\n",
+    );
+
+    assert_eq!(output, "60\n");
+}
+
+#[test]
+fn both_spellings_of_an_imported_call_work_in_one_program() {
+    let project = Project::new("both_spellings");
+    project.module(
+        "math",
+        "export fn add(a, b) {\n  return a + b\n}\nexport fn double(n) {\n  return n * 2\n}\n",
+    );
+
+    let output = run(
+        &project,
+        "import math\n\nfn main {\n  println(add(2, 3))\n  println(math.add(4, 5))\n  println(double(10))\n  println(math.double(20))\n}\n",
+    );
+
+    assert_eq!(output, "5\n9\n20\n40\n");
+}
+
+#[test]
+fn a_function_the_program_declares_wins_over_an_import_of_the_same_name() {
+    let project = Project::new("shadow");
+    project.module("math", "export fn add(a, b) {\n  return a + b\n}\n");
+
+    // The local is the one the program's own text refers to, so the import must
+    // not quietly take its place. `math.add` is still reachable when wanted.
+    let output = run(
+        &project,
+        "import math\n\nfn add(a, b) {\n  return a * 100\n}\n\nfn main {\n  println(add(1, 2))\n  println(math.add(3, 4))\n}\n",
+    );
+
+    assert_eq!(output, "100\n7\n");
+}
+
+#[test]
+fn a_name_exported_by_two_imported_modules_has_to_be_qualified() {
+    let project = Project::new("ambiguous");
+    project.module("one", "export fn shared(n) {\n  return 1\n}\n");
+    project.module("two", "export fn shared(n) {\n  return 2\n}\n");
+
+    // Choosing one would make the program's meaning depend on import order, so
+    // the error names both candidates instead.
+    let error = error_in(
+        &project,
+        "import one\nimport two\n\nfn main {\n  println(shared(0))\n}\n",
+    );
+
+    assert!(
+        error.contains("one.shared") && error.contains("two.shared"),
+        "the error should name both candidates, got: {error}"
+    );
+}
+
+#[test]
+fn a_qualified_call_to_an_ambiguous_name_still_works() {
+    let project = Project::new("ambiguous_qualified");
+    project.module("one", "export fn shared(n) {\n  return 1\n}\n");
+    project.module("two", "export fn shared(n) {\n  return 2\n}\n");
+
+    let output = run(
+        &project,
+        "import one\nimport two\n\nfn main {\n  println(one.shared(0))\n  println(two.shared(0))\n}\n",
+    );
+
+    assert_eq!(output, "1\n2\n");
+}
+
+#[test]
+fn an_unqualified_call_inside_a_loop_body_is_qualified() {
+    let project = Project::new("in_loop");
+    project.module("math", "export fn twice(n) {\n  return n * 2\n}\n");
+
+    // The rewrite has to reach into nested bodies, not just the top level of a
+    // function. A pass that only handled the outermost statements would leave
+    // this one broken while the simple case passed.
+    let output = run(
+        &project,
+        "import math\n\nfn main {\n  let t = 0\n  for i in 0..4 {\n    t = t + twice(i)\n  }\n  println(t)\n}\n",
+    );
+
+    assert_eq!(output, "12\n");
+}
+
+#[test]
+fn a_private_import_still_cannot_be_called_unqualified() {
+    let project = Project::new("private_unqualified");
+    project.module(
+        "risk",
+        "fn hidden() {\n  return 7\n}\nexport fn shown() {\n  return 1\n}\n",
+    );
+
+    // Qualifying a name must not become a way around `export`. A private
+    // function is not in the exported set, so it is never a candidate.
+    let error = error_in(
+        &project,
+        "import risk\n\nfn main {\n  println(hidden())\n}\n",
+    );
+
+    assert!(
+        !error.is_empty(),
+        "a private function must not be callable unqualified"
+    );
+}

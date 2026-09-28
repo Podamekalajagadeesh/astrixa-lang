@@ -108,6 +108,13 @@ pub fn compile_to_wat_with_search_paths(
     let imports = loader.resolve_imports(&ast).map_err(CompileError_::Parse)?;
     let imported_files = loader.get_all_modules().keys().cloned().collect::<Vec<_>>();
 
+    // A call to an imported function is written without the module name, so it
+    // is qualified here - after the imports are known and before anything reads
+    // the names. Done on the program only: an imported function's body is already
+    // written in terms of names the loader has arranged.
+    let ast =
+        crate::loader::qualify_imported_calls(&ast, &imports).map_err(CompileError_::Parse)?;
+
     // Imported functions go in ahead of the program's own, so a module is
     // checked before the code that calls it.
     let mut program = imports.functions.clone();

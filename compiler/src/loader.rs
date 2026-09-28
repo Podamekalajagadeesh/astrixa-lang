@@ -1,4 +1,4 @@
-use crate::ast::{Module, Stmt};
+use crate::ast::{Expr, Module, Stmt};
 use crate::error::{CompileError, ErrorKind};
 use crate::lexer::Lexer;
 use crate::parser::Parser;
@@ -277,6 +277,261 @@ impl Default for ModuleLoader {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Rewrite calls to imported functions so they carry the module name.
+///
+/// `import "math"` followed by `floor(n)` reads as though the function were
+/// local, and the loader has already renamed that function to `math.floor`, so
+/// the call as written resolves to nothing. This turns it into `math.floor(n)`
+/// before the type checker sees it.
+///
+/// Two rules keep it from guessing wrongly. A function the program declares
+/// itself always wins, so a local `floor` is not rewritten to `math.floor`. And
+/// a name that two imported modules both export is an error rather than a coin
+/// toss - a silently chosen module would make the program's meaning depend on
+/// import order.
+pub fn qualify_imported_calls(
+    stmts: &[Stmt],
+    resolved: &ResolvedImports,
+) -> Result<Vec<Stmt>, CompileError> {
+    // What each imported module exports, as bare name -> qualified name.
+    let mut exported: HashMap<&str, Vec<String>> = HashMap::new();
+    for decl in &resolved.functions {
+        let Stmt::Function {
+            name: qualified,
+            exported: is_exported,
+            ..
+        } = decl
+        else {
+            continue;
+        };
+        if !is_exported {
+            continue;
+        }
+        let Some((_, bare)) = qualified.split_once('.') else {
+            continue;
+        };
+        exported.entry(bare).or_default().push(qualified.clone());
+    }
+
+    // The program's own functions, which shadow anything imported.
+    let mut local: Vec<&str> = Vec::new();
+    collect_local_function_names(stmts, &mut local);
+
+    let mut out = Vec::with_capacity(stmts.len());
+    for stmt in stmts {
+        qualify_stmt(stmt, &exported, &local, &mut out)?;
+    }
+    Ok(out)
+}
+
+fn collect_local_function_names<'a>(stmts: &'a [Stmt], out: &mut Vec<&'a str>) {
+    for stmt in stmts {
+        if let Stmt::Function { name, .. } = stmt {
+            out.push(name);
+        }
+    }
+}
+
+/// Find the qualified form of `name`, or explain why there isn't one.
+fn resolve_qualified(
+    name: &str,
+    exported: &HashMap<&str, Vec<String>>,
+) -> Option<Result<String, String>> {
+    if name.contains('.') {
+        return None;
+    }
+    let candidates = exported.get(name)?;
+
+    if candidates.len() == 1 {
+        return Some(Ok(candidates[0].clone()));
+    }
+    if candidates.is_empty() {
+        return Some(Err(format!(
+            "module '{}' is imported but exports nothing",
+            name
+        )));
+    }
+    Some(Err(format!(
+        "'{}' is exported by more than one imported module ({}); qualify it",
+        name,
+        candidates.join(", ")
+    )))
+}
+
+fn qualify_stmt(
+    stmt: &Stmt,
+    exported: &HashMap<&str, Vec<String>>,
+    local: &[&str],
+    out: &mut Vec<Stmt>,
+) -> Result<(), CompileError> {
+    match stmt {
+        Stmt::Function {
+            name,
+            params,
+            return_type,
+            body,
+            exported: is_exported,
+        } => {
+            let mut inner = Vec::with_capacity(body.len());
+            for s in body {
+                qualify_stmt(s, exported, local, &mut inner)?;
+            }
+            out.push(Stmt::Function {
+                name: name.clone(),
+                params: params.clone(),
+                return_type: return_type.clone(),
+                body: inner,
+                exported: *is_exported,
+            });
+        }
+        Stmt::If {
+            condition,
+            then_body,
+            else_body,
+        } => {
+            let condition = qualify_expr(condition, exported, local)?;
+            let mut then_stmts = Vec::with_capacity(then_body.len());
+            for s in then_body {
+                qualify_stmt(s, exported, local, &mut then_stmts)?;
+            }
+            let else_body = match else_body {
+                Some(body) => {
+                    let mut inner = Vec::with_capacity(body.len());
+                    for s in body {
+                        qualify_stmt(s, exported, local, &mut inner)?;
+                    }
+                    Some(inner)
+                }
+                None => None,
+            };
+            out.push(Stmt::If {
+                condition,
+                then_body: then_stmts,
+                else_body,
+            });
+        }
+        Stmt::While { condition, body } => {
+            let condition = qualify_expr(condition, exported, local)?;
+            let mut inner = Vec::with_capacity(body.len());
+            for s in body {
+                qualify_stmt(s, exported, local, &mut inner)?;
+            }
+            out.push(Stmt::While {
+                condition,
+                body: inner,
+            });
+        }
+        Stmt::Block(inner) => {
+            let mut nested = Vec::with_capacity(inner.len());
+            for s in inner {
+                qualify_stmt(s, exported, local, &mut nested)?;
+            }
+            out.push(Stmt::Block(nested));
+        }
+        Stmt::Expression(e) => {
+            let e = qualify_expr(e, exported, local)?;
+            out.push(Stmt::Expression(e));
+        }
+        Stmt::Return(e) => {
+            let e = qualify_expr(e, exported, local)?;
+            out.push(Stmt::Return(e));
+        }
+        Stmt::Let { name, ty, value } => {
+            let value = qualify_expr(value, exported, local)?;
+            out.push(Stmt::Let {
+                name: name.clone(),
+                ty: ty.clone(),
+                value,
+            });
+        }
+        Stmt::Assign { name, value } => {
+            let value = qualify_expr(value, exported, local)?;
+            out.push(Stmt::Assign {
+                name: name.clone(),
+                value,
+            });
+        }
+        Stmt::IndexAssign { base, index, value } => {
+            let base = qualify_expr(base, exported, local)?;
+            let index = qualify_expr(index, exported, local)?;
+            let value = qualify_expr(value, exported, local)?;
+            out.push(Stmt::IndexAssign {
+                base: Box::new(base),
+                index: Box::new(index),
+                value: Box::new(value),
+            });
+        }
+        other => out.push(other.clone()),
+    }
+    Ok(())
+}
+
+fn qualify_expr(
+    expr: &Expr,
+    exported: &HashMap<&str, Vec<String>>,
+    local: &[&str],
+) -> Result<Expr, CompileError> {
+    Ok(match expr {
+        Expr::Call(name, args) => {
+            // A local declaration shadows an import of the same name, so the
+            // name is left alone and resolves as written.
+            if !local.contains(&name.as_str()) {
+                match resolve_qualified(name, exported) {
+                    Some(Ok(qualified)) => {
+                        let mut new_args = Vec::with_capacity(args.len());
+                        for arg in args {
+                            new_args.push(qualify_expr(arg, exported, local)?);
+                        }
+                        return Ok(Expr::Call(qualified, new_args));
+                    }
+                    Some(Err(message)) => {
+                        return Err(CompileError::new(ErrorKind::Other, &message, None, 0, 0))
+                    }
+                    None => {}
+                }
+            }
+            let mut new_args = Vec::with_capacity(args.len());
+            for arg in args {
+                new_args.push(qualify_expr(arg, exported, local)?);
+            }
+            Expr::Call(name.clone(), new_args)
+        }
+        Expr::Add(a, b) => binary(a, b, exported, local, Expr::Add)?,
+        Expr::Sub(a, b) => binary(a, b, exported, local, Expr::Sub)?,
+        Expr::Mul(a, b) => binary(a, b, exported, local, Expr::Mul)?,
+        Expr::Div(a, b) => binary(a, b, exported, local, Expr::Div)?,
+        Expr::Mod(a, b) => binary(a, b, exported, local, Expr::Mod)?,
+        Expr::And(a, b) => binary(a, b, exported, local, Expr::And)?,
+        Expr::Or(a, b) => binary(a, b, exported, local, Expr::Or)?,
+        Expr::Index(a, b) => Expr::Index(
+            Box::new(qualify_expr(a, exported, local)?),
+            Box::new(qualify_expr(b, exported, local)?),
+        ),
+        Expr::Not(inner) => Expr::Not(Box::new(qualify_expr(inner, exported, local)?)),
+        Expr::Array(items) => {
+            let mut new_items = Vec::with_capacity(items.len());
+            for item in items {
+                new_items.push(qualify_expr(item, exported, local)?);
+            }
+            Expr::Array(new_items)
+        }
+        other => other.clone(),
+    })
+}
+
+fn binary(
+    a: &Expr,
+    b: &Expr,
+    exported: &HashMap<&str, Vec<String>>,
+    local: &[&str],
+    make: fn(Box<Expr>, Box<Expr>) -> Expr,
+) -> Result<Expr, CompileError> {
+    Ok(make(
+        Box::new(qualify_expr(a, exported, local)?),
+        Box::new(qualify_expr(b, exported, local)?),
+    ))
 }
 
 #[cfg(test)]
