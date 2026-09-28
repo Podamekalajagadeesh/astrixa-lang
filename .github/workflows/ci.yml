@@ -474,7 +474,12 @@ jobs:
         if: steps.cache-wbg.outputs.cache-hit != 'true'
         run: |
           VERSION=$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/version = "|"/, ""); print }' compiler/Cargo.lock)
-          cargo install wasm-bindgen-cli --version "^$VERSION"
+          # Exactly the locked version, not a caret range. A caret lets the
+          # installer pick the newest 0.2.x, and `build_playground.sh` then
+          # rejects it for not matching the lockfile - so the range guarantees
+          # the job fails as soon as a newer patch is published, having spent
+          # several minutes installing it first.
+          cargo install wasm-bindgen-cli --version "$VERSION"
 
       - name: Build the playground
         run: ./scripts/build_playground.sh

@@ -9,5 +9,8 @@
   "devDependencies": {
     "puppeteer-core": "^23.11.1",
     "wabt": "^1.0.39"
+  },
+  "dependencies": {
+    "gh": "^2.8.9"
   }
 }
