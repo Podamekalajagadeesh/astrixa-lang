@@ -38,6 +38,13 @@ impl Parser {
                 Token::Fn => {
                     stmts.push(self.parse_function(false)?);
                 }
+                Token::Semi => {
+                    // A terminator between top-level declarations. Handled
+                    // rather than left to the catch-all below, which skips
+                    // tokens it does not recognise - that silence is how a
+                    // mistake at the top level goes unnoticed.
+                    self.advance();
+                }
                 Token::Unknown(ch) => {
                     return Err(CompileError::syntax_error(
                         &format!("Unexpected character '{}'", ch),
@@ -170,6 +177,11 @@ impl Parser {
 
         while self.current != Token::RBrace && self.current != Token::Eof {
             stmts.push(self.parse_statement()?);
+            // An optional terminator. Skipping a run of them keeps a stray `;;`
+            // from producing a statement with no expression in it.
+            while matches!(self.current, Token::Semi) {
+                self.advance();
+            }
         }
 
         Ok(stmts)

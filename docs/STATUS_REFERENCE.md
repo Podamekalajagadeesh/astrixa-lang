@@ -35,6 +35,9 @@ Use this document to understand the current state of each ASTRIXA feature. Last 
   one to a function. Integers only. An array is an address in linear memory and is
   allocated by a bump allocator written in WebAssembly, so no host function is
   involved and every runtime works unchanged
+- **Optional statement terminator** — a `;` after a statement is accepted and
+  means nothing. Statements are otherwise read by looking for the next keyword or
+  `}`, so both spellings of the same program behave identically
 - **Type annotations** — `fn total(xs: Array, n: Int)` and `let t: Int = 0`. The
   names are `int`, `float`, `bool`, `string`, `array`, in any capitalisation. An
   annotation is the type, and is checked at every use; without one, a parameter
@@ -64,10 +67,11 @@ Use this document to understand the current state of each ASTRIXA feature. Last 
 - ❌ A parameter with no annotation is typed by its callers, so its type depends on
   where it is called from. An annotation removes the guesswork; a default for
   unannotated parameters does not
-- ❌ No statement terminator. The examples in this repository write `state["k"] = 0;`
-  with a semicolon, which does not parse
+
 - ❌ No 64- or 256-bit integers. `u64` and `u256` are unknown type names, and an
   address is not a type
+- ❌ No objects. `a.b` is module access, so there is no way to read a field such
+  as `msg.sender` or to have a `state` map keyed by string
 - ❌ The array allocator never frees. Memory is handed out and not returned, so
   allocating in a loop grows the heap until it runs out. It does call
   `memory.grow`, so it will not silently corrupt anything first

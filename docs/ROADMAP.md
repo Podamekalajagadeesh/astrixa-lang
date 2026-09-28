@@ -171,8 +171,9 @@ No code, no design document. Listed so the gap is explicit.
 ENS resolution · multi-chain (Polygon, Arbitrum, Solana, Aptos, Cosmos) · event
 listening and logs · EVM bytecode generation · gas metering · native and
 contract compilation targets · HTTP server, routing, middleware, CORS · real
-Web3 RPC access · statement terminators · 64-bit integers · freeing array
-memory · closures and first-class functions · generics, traits ·
+Web3 RPC access · objects and field access · 64-bit integers · qualifying
+imported calls · freeing array memory · closures and first-class functions ·
+generics, traits ·
 pattern matching in practice · nullability · sum types · `try`/`catch` ·
 macros · concurrency · find-references in the LSP · debugger · profiler ·
 benchmark suite · performance regression testing · security audit
@@ -187,11 +188,12 @@ unblocks what.
 
 **1. Make the language usable for real programs**
 Done so far: `for` loops, `break`/`continue`, logical operators (`&&`, `||`,
-`!`) that short-circuit, arrays of integers, and type annotations. Still missing:
-statement terminators, wider integers, string locals as values, and freeing array
-memory. The five examples that do not compile are each blocked on one of the
-first three; `compiler/tests/wat_validity.rs` names which, and fails if the list
-goes stale.
+`!`) that short-circuit, arrays of integers, type annotations, and an optional
+statement terminator. Still missing: objects and field access, wider integers,
+calling an imported function without qualifying it, string locals as values, and
+freeing array memory. Every one of the five examples that do not compile is
+blocked on the first three of those, or on a module that does not exist;
+`compiler/tests/wat_validity.rs` names which, and fails if the list goes stale.
 
 **2. Let text cross a function boundary — done for modules, not for functions**
 `import` now resolves, `export` is enforced, and modules compose integer logic;

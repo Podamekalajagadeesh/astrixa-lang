@@ -1751,3 +1751,77 @@ fn a_type_name_does_not_depend_on_its_capitalisation() {
 
     assert_eq!(output, "5\n");
 }
+
+// -------------------------------------------------- statement terminators
+
+#[test]
+fn a_semicolon_may_terminate_a_statement() {
+    // The language reads a statement list by looking for the next keyword or
+    // `}`, so the terminator is optional. Accepting it is what lets the examples
+    // in this repository, which terminate their statements, parse at all.
+    let output = run(r#"
+        fn main {
+            let total = 0;
+            for i in 0..3 {
+                total = total + i;
+            };
+            if total > 2 {
+                println(total);
+            };
+        }
+        "#);
+
+    assert_eq!(output, "3\n");
+}
+
+#[test]
+fn a_semicolon_may_terminate_a_top_level_declaration() {
+    let output = run(r#"
+        fn twice(n: Int) {
+            return n + n;
+        };
+        fn main {
+            println(twice(21));
+        };
+        "#);
+
+    assert_eq!(output, "42\n");
+}
+
+#[test]
+fn terminators_are_optional_and_interchangeable() {
+    // The same program written both ways has to produce the same thing, or the
+    // terminator is a feature rather than a spelling.
+    let with = run(r#"
+        fn main {
+            let a = [1, 2, 3];
+            a[1] = 9;
+            println(a[1]);
+        }
+        "#);
+    let without = run(r#"
+        fn main {
+            let a = [1, 2, 3]
+            a[1] = 9
+            println(a[1])
+        }
+        "#);
+
+    assert_eq!(with, "9\n");
+    assert_eq!(with, without);
+}
+
+#[test]
+fn a_repeated_terminator_is_not_a_statement() {
+    // `;;` and a `;` before the closing brace both have to be harmless rather
+    // than producing a statement with nothing in it.
+    let output = run(r#"
+        fn main {
+            let n = 1;;
+            println(n);
+            ;;
+        }
+        "#);
+
+    assert_eq!(output, "1\n");
+}

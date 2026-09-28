@@ -25,6 +25,11 @@ pub enum Token {
     String(String),
 
     LParen,
+    /// A statement terminator. Optional: the language reads a statement list by
+    /// looking for the next keyword or `}`, so `;` may appear and mean nothing
+    /// rather than being required. Accepting it is what lets the examples in this
+    /// repository, which terminate their statements, parse.
+    Semi,
     LBracket,
     RBracket,
     RParen,

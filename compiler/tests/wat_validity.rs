@@ -171,17 +171,17 @@ fn multiple_functions_with_strings_produce_valid_module() {
 const KNOWN_UNCOMPILABLE_EXAMPLES: &[(&str, &str)] = &[
     (
         "contract_with_ai_advanced.ax",
-        "terminates statements with `;`, which has no syntax, and assigns into a \
-         `state` map by string key, which is not a type",
+        "reads `msg.sender` and assigns into a `state` map by string key; \
+         `a.b` is module access, so a field on an object is not a syntax",
     ),
     (
         "defi_portfolio_demo.ax",
-        "terminates statements with `;`, and imports `ai-tools`, which no module provides",
+        "imports `ai-tools`, which no module provides",
     ),
     (
         "package_usage_example.ax",
-        "terminates statements with `;`, prints with several arguments at once, and \
-         calls imported functions without qualifying them",
+        "calls imported functions without qualifying them, and prints with \
+         several arguments at once",
     ),
     (
         "smart_contract_token.ax",
@@ -189,7 +189,7 @@ const KNOWN_UNCOMPILABLE_EXAMPLES: &[(&str, &str)] = &[
     ),
     (
         "wallet_contract.ax",
-        "calls a module function with a syntax the parser does not accept",
+        "reads `msg.sender`, where `a.b` is module access rather than a field",
     ),
 ];
 
