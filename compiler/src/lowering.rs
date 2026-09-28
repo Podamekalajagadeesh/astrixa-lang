@@ -180,7 +180,13 @@ fn lower_function(
 fn lower_statement(stmt: &Stmt, function: &mut IRFunction, ctx: &mut LowerCtx) {
     match stmt {
         Stmt::Import(_) => {
-            // Imports are handled at module level, not lowered to IR
+            // Resolved before lowering; the import resolver put the module's
+            // functions into the program already.
+        }
+        Stmt::Block(stmts) => {
+            for inner in stmts {
+                lower_statement(inner, function, ctx);
+            }
         }
         Stmt::Expression(expr) => {
             lower_expression(expr, function, ctx);
@@ -404,6 +410,77 @@ fn lower_text_comparison(
     true
 }
 
+/// Lower `left && right` to a short-circuiting 0/1.
+///
+/// The IR's `And` is `i32.and`, which is bitwise: it evaluates both sides, and
+/// neither one is a logical operator in the sense a programmer means.
+/// `x != 0 && 10 / x > 2` has to skip the division, and `found || risky()` has
+/// to skip the call. So this branches instead of using `And`.
+///
+/// Both the result and the left operand go to temporaries, because the stack
+/// has to be empty at both ends of the block. Leaving the left value on the
+/// stack across `block` puts it into the block's base, and by `end` it has been
+/// consumed, so the block would not balance:
+/// ```text
+///     i32.const 0            ; the answer, if the left side settles it
+///     store <result>
+///     <left>
+///     store <left>            ; spill it, so the stack is empty at `block`
+///     block                  ; branch depth 0 from inside exits here
+///       local.get <left>
+///       br_if 0              ; eqz, so this leaves when the left is false
+///       <right>
+///       i32.const 0
+///       i32.ne               ; normalise, since an Int operand need not be 0/1
+///       store <result>
+///     end
+///     local.get <result>
+///
+/// `BrIfFalse` emits the `i32.eqz` itself, so nothing is emitted before it.
+/// ```
+fn lower_and(left: &Expr, right: &Expr, function: &mut IRFunction, ctx: &mut LowerCtx) {
+    let result = ctx.alloc_temp("and");
+    let left_slot = ctx.alloc_temp("and_left");
+
+    function.add_instruction(IRInstr::LoadConstInt(0));
+    function.add_instruction(IRInstr::StoreLocal(result));
+
+    lower_expression(left, function, ctx);
+    function.add_instruction(IRInstr::StoreLocal(left_slot));
+
+    function.add_instruction(IRInstr::BlockStart);
+    ctx.open(1);
+
+    function.add_instruction(IRInstr::LoadLocal(left_slot));
+    function.add_instruction(IRInstr::BrIfFalse(0));
+
+    lower_expression(right, function, ctx);
+    function.add_instruction(IRInstr::LoadConstInt(0));
+    function.add_instruction(IRInstr::Ne);
+    function.add_instruction(IRInstr::StoreLocal(result));
+
+    function.add_instruction(IRInstr::BlockEnd);
+    ctx.close(1);
+
+    function.add_instruction(IRInstr::LoadLocal(result));
+}
+
+/// Lower `left || right` as `!(!left && !right)`.
+///
+/// There is no branch that fires on a *non-zero* value - `BrIfFalse` emits
+/// `i32.eqz` first - and adding a second kind of branch for one operator is more
+/// machinery than De Morgan is worth. The rewrite keeps the short-circuit where
+/// it matters: `!left` is false exactly when `left` is truthy, and that is
+/// precisely when the rewritten `&&` skips `!right`, so the right operand is
+/// still evaluated only when it has to be.
+fn lower_or(left: &Expr, right: &Expr, function: &mut IRFunction, ctx: &mut LowerCtx) {
+    let negated_left = Expr::Not(Box::new(left.clone()));
+    let negated_right = Expr::Not(Box::new(right.clone()));
+    let conjunction = Expr::And(Box::new(negated_left), Box::new(negated_right));
+
+    lower_expression(&Expr::Not(Box::new(conjunction)), function, ctx);
+}
+
 fn lower_expression(expr: &Expr, function: &mut IRFunction, ctx: &mut LowerCtx) {
     match expr {
         Expr::Number(n) => {
@@ -482,6 +559,14 @@ fn lower_expression(expr: &Expr, function: &mut IRFunction, ctx: &mut LowerCtx) 
             } else {
                 function.add_instruction(IRInstr::Call(qualified_name, args.len()));
             }
+        }
+
+        Expr::And(left, right) => lower_and(left, right, function, ctx),
+        Expr::Or(left, right) => lower_or(left, right, function, ctx),
+        Expr::Not(inner) => {
+            lower_expression(inner, function, ctx);
+            function.add_instruction(IRInstr::LoadConstInt(0));
+            function.add_instruction(IRInstr::Eq);
         }
 
         // Binary arithmetic operators (STEP 43)

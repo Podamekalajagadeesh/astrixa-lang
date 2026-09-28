@@ -6,6 +6,7 @@ pub enum Token {
     If,
     Else,
     While,
+    For,
     Panic,
     Try,
     Catch,
@@ -29,6 +30,8 @@ pub enum Token {
     Comma,
     Arrow,
     Dot,
+    /// `..`, the half-open range in `for i in 0..10`.
+    DotDot,
 
     Plus,
     Minus,
@@ -43,6 +46,16 @@ pub enum Token {
     LessEqual,
     EqualEqual,
     NotEqual,
+
+    /// `&&`, `||` and `!`.
+    ///
+    /// These were in the IR and the codegen from the start, unreachable because
+    /// the lexer had no token for them: `&&` was two unknown characters and `!`
+    /// alone lexed as the identifier "!", so a logical condition was a syntax
+    /// error rather than a missing feature.
+    AndAnd,
+    OrOr,
+    Bang,
 
     /// A character the lexer does not recognise.
     ///

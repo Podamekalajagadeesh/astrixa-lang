@@ -71,6 +71,11 @@ impl TypeChecker {
 
     fn check_stmt(&mut self, stmt: &Stmt) {
         match stmt {
+            Stmt::Block(stmts) => {
+                for inner in stmts {
+                    self.check_stmt(inner);
+                }
+            }
             Stmt::Import(_) => {
                 // Imports are handled at module level, not type-checked here
             }
@@ -569,6 +574,24 @@ impl TypeChecker {
             Expr::Eq(left, right) => self.check_equality(left, right, "=="),
             Expr::Ne(left, right) => self.check_equality(left, right, "!="),
 
+            Expr::And(left, right) => self.check_logical(left, right, "&&"),
+            Expr::Or(left, right) => self.check_logical(left, right, "||"),
+            Expr::Not(inner) => {
+                let inner_type = self.check_expr(inner);
+                if inner_type != Type::Bool && inner_type != Type::Unknown {
+                    self.errors.push(CompileError::type_error(
+                        &format!(
+                            "'!' expects a Bool, got {}",
+                            Self::type_to_readable_name(&inner_type)
+                        ),
+                        self.file.clone(),
+                        0,
+                        0,
+                    ));
+                }
+                Type::Bool
+            }
+
             // Ordering operators: Int operands only. There is no defined order
             // on text, so `<` on strings is rejected rather than given a
             // meaning.
@@ -723,6 +746,35 @@ impl TypeChecker {
         }
     }
 
+    /// Type-check `left && right` or `left || right`.
+    ///
+    /// Both operands must be Bool. Int is let through as well, because
+    /// `x > 0 && y < 10` is the ordinary way to write a compound condition and
+    /// its operands are Ints that the comparisons reduce to 0/1. Rejecting that
+    /// would make the operators useless.
+    fn check_logical(&mut self, left: &Expr, right: &Expr, operator: &str) -> Type {
+        let left_type = self.check_expr(left);
+        let right_type = self.check_expr(right);
+
+        for (side, operand_type) in [("left", &left_type), ("right", &right_type)] {
+            if *operand_type != Type::Bool && *operand_type != Type::Int {
+                self.errors.push(CompileError::type_error(
+                    &format!(
+                        "'{}' expects Bool operands; the {} side is {}",
+                        operator,
+                        side,
+                        Self::type_to_readable_name(operand_type)
+                    ),
+                    self.file.clone(),
+                    0,
+                    0,
+                ));
+            }
+        }
+
+        Type::Bool
+    }
+
     /// Type-check an equality comparison, where `operator` is the spelling the
     /// programmer used.
     ///
@@ -796,6 +848,9 @@ pub struct TypeEnv {
 /// it cannot determine is `Unknown`, which callers treat as "not an integer".
 pub fn infer_type(env: &TypeEnv, expr: &Expr) -> Type {
     match expr {
+        // All three always produce a 0/1 whatever the operands are, which is
+        // what makes them safe to use as a condition.
+        Expr::And(_, _) | Expr::Or(_, _) | Expr::Not(_) => Type::Bool,
         Expr::Number(_) => Type::Int,
         Expr::Float(_) => Type::Float,
         Expr::Bool(_) => Type::Bool,

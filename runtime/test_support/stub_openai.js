@@ -107,8 +107,16 @@ const server = http.createServer(async (req, res) => {
 server.listen(options.port, "127.0.0.1", () => {
   // The port is bound before this fires, so a test that waits for the ready file
   // cannot race the listen and get a connection refused.
+  //
+  // The *actual* bound port is reported, not the one that was asked for. A test
+  // passing `--port 0` gets whichever port the OS hands out, which removes the
+  // window in which a port chosen by asking for an ephemeral one, releasing it,
+  // and then binding it later would be taken by something else in between. That
+  // window was real: it failed roughly one run in four, as a stub that never
+  // reported itself listening.
+  const bound = server.address().port;
   if (options.readyFile) {
-    require("fs").writeFileSync(options.readyFile, String(options.port));
+    require("fs").writeFileSync(options.readyFile, String(bound));
   }
-  console.log(`stub_openai listening on 127.0.0.1:${options.port}`);
+  console.log(`stub_openai listening on 127.0.0.1:${bound}`);
 });

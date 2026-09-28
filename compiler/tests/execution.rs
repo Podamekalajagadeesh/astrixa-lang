@@ -1027,3 +1027,229 @@ fn a_prefix_of_a_longer_string_is_not_equal_to_it() {
     );
     assert_eq!(output, "needs review\n");
 }
+
+// ---------------------------------------------------------------- logical ops
+
+#[test]
+fn and_or_not_follow_the_truth_table() {
+    // Every combination, so an operator that happened to always be true or
+    // always false could not pass.
+    let output = run(r#"
+        fn main {
+            if true && true { println(1) }
+            if true && false { println(2) }
+            if false && true { println(3) }
+            if false && false { println(4) }
+            if true || false { println(5) }
+            if true || true { println(6) }
+            if false || true { println(7) }
+            if false || false { println(8) }
+            if !true { println(9) }
+            if !false { println(10) }
+        }
+        "#);
+
+    assert_eq!(output, "1\n5\n6\n7\n10\n");
+}
+
+#[test]
+fn and_does_not_evaluate_its_right_hand_side_when_the_left_is_false() {
+    // The point of a logical operator. `100 / 0` traps, so this only passes if
+    // the division is skipped - an `i32.and` would evaluate it and the program
+    // would die at runtime.
+    let output = run(r#"
+        fn guarded(n) {
+            if n != 0 && 100 / n > 1 {
+                return 1
+            }
+            return 0
+        }
+        fn main {
+            println(guarded(0))
+            println(guarded(4))
+        }
+        "#);
+
+    assert_eq!(output, "0\n1\n");
+}
+
+#[test]
+fn or_does_not_evaluate_its_right_hand_side_when_the_left_is_true() {
+    // The same guarantee for `||`, which is lowered through De Morgan. A call
+    // that prints would be visible, so a transcript test catches it.
+    let output = run(r#"
+        fn would_print() {
+            println(99)
+            return 1
+        }
+        fn main {
+            if true || would_print() == 1 {
+                println(7)
+            }
+            if false || would_print() == 1 {
+                println(8)
+            }
+        }
+        "#);
+
+    // One 99, from the `false ||` side only.
+    assert_eq!(output, "7\n99\n8\n");
+}
+
+#[test]
+fn logical_operators_associate_the_usual_way() {
+    // `||` is looser than `&&`, and `!` binds tighter than both, so
+    // `!a && b` is `(!a) && b`.
+    let output = run(r#"
+        fn main {
+            if !false && true { println(1) }
+            if !(false && false) { println(2) }
+            if true || false && false { println(3) }
+            if (true || false) && false { println(4) }
+        }
+        "#);
+
+    assert_eq!(output, "1\n2\n3\n");
+}
+
+#[test]
+fn a_logical_operator_rejects_a_non_condition() {
+    // Text has no truth value here, so `&&` on a string is a type error rather
+    // than a runtime surprise.
+    let err =
+        astrixa::pipeline::compile_to_wat(r#"fn main { if "yes" && true { println(1) } }"#, None)
+            .expect_err("a string is not a condition");
+
+    let message = err.to_string();
+    assert!(
+        message.contains("&&") && message.contains("String"),
+        "the error should name the operator and the type, got: {message}"
+    );
+}
+
+#[test]
+fn bang_rejects_a_non_condition() {
+    let err = astrixa::pipeline::compile_to_wat(r#"fn main { if !"yes" { println(1) } }"#, None)
+        .expect_err("a string is not a condition");
+
+    let message = err.to_string();
+    assert!(
+        message.contains("'!'") && message.contains("String"),
+        "the error should name the operator and the type, got: {message}"
+    );
+}
+
+// ----------------------------------------------------------------- for loops
+
+#[test]
+fn a_for_loop_counts_from_its_start_up_to_but_not_including_its_end() {
+    let output = run(r#"
+        fn main {
+            for i in 0..4 {
+                println(i)
+            }
+        }
+        "#);
+
+    assert_eq!(output, "0\n1\n2\n3\n");
+}
+
+#[test]
+fn an_empty_range_runs_no_iterations() {
+    // Half-open, so `3..3` is empty. A loop that ran once here would also
+    // suggest the bounds were compared the wrong way round.
+    let output = run(r#"
+        fn main {
+            for i in 3..3 {
+                println(i)
+            }
+            for j in 4..2 {
+                println(j)
+            }
+            println("after")
+        }
+        "#);
+
+    assert_eq!(output, "after\n");
+}
+
+#[test]
+fn a_for_loop_accumulates() {
+    let output = run(r#"
+        fn main {
+            let total = 0
+            for i in 1..5 {
+                total = total + i
+            }
+            println(total)
+        }
+        "#);
+
+    assert_eq!(output, "10\n");
+}
+
+#[test]
+fn a_for_loop_can_nest_and_its_variable_is_per_loop() {
+    // Two loops with the same variable name must not interfere, which is what
+    // the desugaring's `let` has to get right.
+    let output = run(r#"
+        fn main {
+            for i in 0..2 {
+                println(i)
+            }
+            for i in 5..7 {
+                println(i)
+            }
+        }
+        "#);
+
+    assert_eq!(output, "0\n1\n5\n6\n");
+}
+
+#[test]
+fn a_for_loop_over_a_computed_range_works() {
+    // The bounds are expressions, not literals.
+    let output = run(r#"
+        fn double(n) { return n * 2 }
+        fn main {
+            for i in 0..double(3) {
+                println(i)
+            }
+        }
+        "#);
+
+    assert_eq!(output, "0\n1\n2\n3\n4\n5\n");
+}
+
+#[test]
+fn a_for_loop_may_return_from_inside_its_body() {
+    // The increment comes after the body, so a `return` leaves immediately
+    // rather than running the increment on the way out.
+    let output = run(r#"
+        fn first_over(n) {
+            for i in 0..100 {
+                if i > n {
+                    return i
+                }
+            }
+            return 0 - 1
+        }
+        fn main {
+            println(first_over(3))
+        }
+        "#);
+
+    assert_eq!(output, "4\n");
+}
+
+#[test]
+fn a_for_loop_needs_a_range() {
+    let err = astrixa::pipeline::compile_to_wat("fn main { for i in 10 { println(i) } }", None)
+        .expect_err("a single bound is not a range");
+
+    let message = err.to_string();
+    assert!(
+        message.contains(".."),
+        "the error should mention the range operator, got: {message}"
+    );
+}

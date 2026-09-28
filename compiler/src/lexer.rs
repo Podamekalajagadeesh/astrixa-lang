@@ -38,9 +38,13 @@ impl Lexer {
             '%' => self.simple(Token::Percent),
             ':' => self.simple(Token::Colon),
             ',' => self.simple(Token::Comma),
-            '.' => self.simple(Token::Dot), // STEP 49: Module access
+            '.' => self.peek_dot(),
             '=' => self.peek_two_char_op(),
-            '!' => self.peek_not_equal(),
+            // `&&` and `||` before their single-character neighbours, so the
+            // two-character forms are not swallowed.
+            '&' => self.peek_and_and(),
+            '|' => self.peek_or_or(),
+            '!' => self.peek_bang_or_not_equal(),
             '<' => self.peek_less(),
             '>' => self.peek_greater(),
             '"' => self.read_string(),
@@ -141,6 +145,7 @@ impl Lexer {
             "if" => Token::If,
             "else" => Token::Else,
             "while" => Token::While,
+            "for" => Token::For,
             "panic" => Token::Panic, // STEP 48: Panic keyword
             "try" => Token::Try,
             "catch" => Token::Catch,
@@ -172,14 +177,49 @@ impl Lexer {
         }
     }
 
-    fn peek_not_equal(&mut self) -> Token {
+    /// `.` for module access, or `..` for a range. The two-character form is
+    /// checked first, so `0..5` is not read as a module access.
+    fn peek_dot(&mut self) -> Token {
+        if self.position + 1 < self.input.len() && self.input[self.position + 1] == '.' {
+            self.advance();
+            self.advance();
+            Token::DotDot
+        } else {
+            self.advance();
+            Token::Dot // STEP 49: Module access
+        }
+    }
+
+    fn peek_bang_or_not_equal(&mut self) -> Token {
         if self.position + 1 < self.input.len() && self.input[self.position + 1] == '=' {
             self.advance();
             self.advance();
             Token::NotEqual
         } else {
             self.advance();
-            Token::Identifier("!".to_string())
+            Token::Bang
+        }
+    }
+
+    fn peek_and_and(&mut self) -> Token {
+        if self.position + 1 < self.input.len() && self.input[self.position + 1] == '&' {
+            self.advance();
+            self.advance();
+            Token::AndAnd
+        } else {
+            self.advance();
+            Token::Unknown('&')
+        }
+    }
+
+    fn peek_or_or(&mut self) -> Token {
+        if self.position + 1 < self.input.len() && self.input[self.position + 1] == '|' {
+            self.advance();
+            self.advance();
+            Token::OrOr
+        } else {
+            self.advance();
+            Token::Unknown('|')
         }
     }
 

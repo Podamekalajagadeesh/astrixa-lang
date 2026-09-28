@@ -14,6 +14,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 /// Distinguishes concurrently started stubs within this test process.
@@ -75,9 +76,12 @@ impl StubProvider {
         let script = repo_root().join("runtime/test_support/stub_openai.js");
         assert!(script.exists(), "stub provider script missing: {script:?}");
 
-        let port = free_port();
+        // Port 0 lets the OS pick a free port at bind time. Guessing one - bind
+        // an ephemeral port, read it, release it, then hand it to the stub -
+        // leaves a window in which something else takes it, and the stub then
+        // never reports itself listening. That failed about one run in four.
+        let port_arg = "0".to_string();
         let ready_arg = ready_file.to_string_lossy().to_string();
-        let port_arg = port.to_string();
 
         let child = Command::new("node")
             .arg(&script)
@@ -91,22 +95,28 @@ impl StubProvider {
             .spawn()
             .expect("spawn the stub provider");
 
-        let stub = StubProvider {
+        let mut stub = StubProvider {
             child,
-            port,
+            port: 0,
             ready_file,
         };
-        stub.wait_until_listening();
+        stub.port = stub.wait_until_listening();
         stub
     }
 
+    /// Wait for the stub to bind, and return the port it actually got.
+    ///
     /// The stub writes the ready file from inside its listen callback, so seeing
-    /// the file means the port is bound and a request cannot be refused.
-    fn wait_until_listening(&self) {
+    /// the file means the port is bound and a request cannot be refused. The
+    /// file holds the port rather than the test assuming it, because the stub
+    /// was told port 0 and the OS chose.
+    fn wait_until_listening(&self) -> u16 {
         let deadline = Instant::now() + Duration::from_secs(20);
         while Instant::now() < deadline {
-            if self.ready_file.exists() {
-                return;
+            if let Ok(contents) = fs::read_to_string(&self.ready_file) {
+                if let Ok(port) = contents.trim().parse::<u16>() {
+                    return port;
+                }
             }
             std::thread::sleep(Duration::from_millis(25));
         }
@@ -126,15 +136,6 @@ impl Drop for StubProvider {
     }
 }
 
-/// Ask the OS for a port, then release it. There is a window in which something
-/// else could take it, which is why the stub also has to report readiness.
-fn free_port() -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind an ephemeral port");
-    let port = listener.local_addr().expect("read the bound port").port();
-    drop(listener);
-    port
-}
-
 fn ensure_compiler() -> PathBuf {
     let bin = compiler_bin();
     if !bin.exists() {
@@ -148,8 +149,22 @@ fn ensure_compiler() -> PathBuf {
     bin
 }
 
+/// The compiled flagship module, built once for the whole test binary.
+///
+/// Eleven tests want it, and they run in parallel. A shared fixed filename was
+/// the problem: one test could read the file while another was part-way through
+/// writing it, and the runtime reported a truncated module as "BufferSource
+/// argument is empty". Building once behind a `OnceLock` removes the race
+/// properly - the file is complete before any caller can be handed its path -
+/// and stops the same module being compiled eleven times.
+static FLAGSHIP_WASM: OnceLock<PathBuf> = OnceLock::new();
+
 /// Compile the flagship example and encode it to wasm, returning the wasm path.
 fn build_flagship_wasm() -> PathBuf {
+    FLAGSHIP_WASM.get_or_init(compile_flagship_wasm).clone()
+}
+
+fn compile_flagship_wasm() -> PathBuf {
     ensure_compiler();
 
     let source = repo_root().join("examples/ai_transaction_approval.ax");
@@ -164,7 +179,10 @@ fn build_flagship_wasm() -> PathBuf {
     );
 
     let wat = source.with_extension("wat");
-    let wasm = std::env::temp_dir().join("astrixa_ai_provider_flagship.wasm");
+    let wasm = std::env::temp_dir().join(format!(
+        "astrixa_ai_provider_flagship_{}.wasm",
+        std::process::id()
+    ));
 
     let status = Command::new("npx")
         .args(["--no-install", "wat2wasm"])
@@ -398,7 +416,13 @@ fn a_configured_provider_that_fails_never_falls_back_to_the_mock() {
 fn an_unreachable_provider_never_falls_back_to_the_mock() {
     // The other shape of failure: nothing is listening on the port at all.
     let wasm = build_flagship_wasm();
-    let unused_port = free_port();
+    // Released rather than held open, so the connection is *refused* and the
+    // runtime fails at once. Holding it open would let the connection succeed
+    // and then hang until curl timed out, which is a different failure and a
+    // much slower test.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind an ephemeral port");
+    let unused_port = listener.local_addr().expect("read the bound port").port();
+    drop(listener);
 
     let run = run_runtime(
         "run.js",

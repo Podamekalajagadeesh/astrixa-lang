@@ -25,6 +25,15 @@ pub enum Expr {
     Div(Box<Expr>, Box<Expr>),
     Mod(Box<Expr>, Box<Expr>),
 
+    // Logical operators.
+    //
+    // `And` and `Or` short-circuit: the right operand is not evaluated when the
+    // left settles the answer. That is the whole point of them, and `i32.and`
+    // would not do it - `x != 0 && 10 / x > 2` has to skip the division.
+    And(Box<Expr>, Box<Expr>),
+    Or(Box<Expr>, Box<Expr>),
+    Not(Box<Expr>),
+
     // Comparison operators (STEP 43)
     Eq(Box<Expr>, Box<Expr>),
     Ne(Box<Expr>, Box<Expr>),
@@ -53,6 +62,12 @@ pub enum Pattern {
 #[derive(Debug, Clone)]
 pub enum Stmt {
     Import(String), // STEP 49: import module_name
+    /// A nested sequence of statements, used for scoping.
+    ///
+    /// `for` desugars into a binding, a `while` and an increment - three
+    /// statements where the source had one. Rather than teach every pass about
+    /// a loop form, the parser rewrites it and wraps the result here.
+    Block(Vec<Stmt>),
     Function {
         name: String,
         params: Vec<String>, // STEP 46: Function parameters

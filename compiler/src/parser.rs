@@ -209,6 +209,7 @@ impl Parser {
                 Ok(Stmt::Let { name, value })
             }
             Token::While => self.parse_while(),
+            Token::For => self.parse_for(),
             Token::If => {
                 self.advance();
 
@@ -432,6 +433,112 @@ impl Parser {
         }
     }
 
+    /// Parse `for name in start..end { body }`.
+    ///
+    /// Rewritten here into what it means - a binding, a `while`, and an
+    /// increment - so the type checker and lowering learn nothing new:
+    ///
+    /// ```text
+    /// let name = start
+    /// while name < end {
+    ///   body
+    ///   name = name + 1
+    /// }
+    /// ```
+    ///
+    /// The increment goes after the body, so a `return` from inside the body
+    /// leaves the loop the way it would in any other language. The range is
+    /// half-open, matching `0..10` being ten iterations.
+    fn parse_for(&mut self) -> Result<Stmt, CompileError> {
+        self.advance(); // consume 'for'
+
+        let name = match &self.current {
+            Token::Identifier(n) => n.clone(),
+            _ => {
+                return Err(CompileError::syntax_error(
+                    "Expected loop variable after 'for'",
+                    self.file.clone(),
+                    self.lexer.line,
+                    self.lexer.column,
+                )
+                .help("Example: for i in 0..10 { ... }"));
+            }
+        };
+        self.advance();
+
+        let is_in = matches!(&self.current, Token::Identifier(word) if word == "in");
+        if !is_in {
+            return Err(CompileError::syntax_error(
+                "Expected 'in' after the loop variable",
+                self.file.clone(),
+                self.lexer.line,
+                self.lexer.column,
+            )
+            .help("Example: for i in 0..10 { ... }"));
+        }
+        self.advance();
+
+        let start = self.parse_additive()?;
+
+        if self.current != Token::DotDot {
+            return Err(CompileError::syntax_error(
+                "Expected '..' in a for loop range",
+                self.file.clone(),
+                self.lexer.line,
+                self.lexer.column,
+            )
+            .help("The range is half-open: `for i in 0..10` runs ten times."));
+        }
+        self.advance();
+
+        let end = self.parse_additive()?;
+
+        if self.current != Token::LBrace {
+            return Err(CompileError::syntax_error(
+                "Expected '{' after the for loop range",
+                self.file.clone(),
+                self.lexer.line,
+                self.lexer.column,
+            ));
+        }
+        self.advance();
+
+        let body = self.parse_block()?;
+
+        if self.current != Token::RBrace {
+            return Err(CompileError::syntax_error(
+                "Expected '}' after for loop body",
+                self.file.clone(),
+                self.lexer.line,
+                self.lexer.column,
+            ));
+        }
+        self.advance();
+
+        let mut block = vec![
+            Stmt::Let {
+                name: name.clone(),
+                value: start,
+            },
+            Stmt::While {
+                condition: Expr::Lt(Box::new(Expr::Identifier(name.clone())), Box::new(end)),
+                body: {
+                    let mut inner = body;
+                    inner.push(Stmt::Assign {
+                        name: name.clone(),
+                        value: Expr::Add(
+                            Box::new(Expr::Identifier(name)),
+                            Box::new(Expr::Number(1)),
+                        ),
+                    });
+                    inner
+                },
+            },
+        ];
+
+        Ok(Stmt::Block(std::mem::take(&mut block)))
+    }
+
     fn parse_while(&mut self) -> Result<Stmt, CompileError> {
         self.advance(); // consume 'while'
 
@@ -463,6 +570,47 @@ impl Parser {
     }
 
     fn parse_expression(&mut self) -> Result<Expr, CompileError> {
+        self.parse_or()
+    }
+
+    /// Parse `a || b`. Lowest precedence of the operators here, so
+    /// `a || b && c` reads as `a || (b && c)`.
+    fn parse_or(&mut self) -> Result<Expr, CompileError> {
+        let mut left = self.parse_and()?;
+
+        while self.current == Token::OrOr {
+            self.advance();
+            let right = self.parse_and()?;
+            left = Expr::Or(Box::new(left), Box::new(right));
+        }
+
+        Ok(left)
+    }
+
+    /// Parse `a && b`, and a leading `!a`.
+    fn parse_and(&mut self) -> Result<Expr, CompileError> {
+        let mut left = self.parse_not()?;
+
+        while self.current == Token::AndAnd {
+            self.advance();
+            let right = self.parse_not()?;
+            left = Expr::And(Box::new(left), Box::new(right));
+        }
+
+        Ok(left)
+    }
+
+    /// Parse `!a`.
+    ///
+    /// Bound tighter than `&&`, which is what makes `!a && b` mean
+    /// `(!a) && b` - the reading every language that has these uses.
+    fn parse_not(&mut self) -> Result<Expr, CompileError> {
+        if self.current == Token::Bang {
+            self.advance();
+            let operand = self.parse_not()?;
+            return Ok(Expr::Not(Box::new(operand)));
+        }
+
         self.parse_comparison()
     }
 

@@ -171,8 +171,8 @@ No code, no design document. Listed so the gap is explicit.
 ENS resolution · multi-chain (Polygon, Arbitrum, Solana, Aptos, Cosmos) · event
 listening and logs · EVM bytecode generation · gas metering · native and
 contract compilation targets · HTTP server, routing, middleware, CORS · real
-Web3 RPC access · `for` loops · logical operators (`&&`, `||`, `!`) · arrays ·
-type annotations · closures and first-class functions · generics, traits ·
+Web3 RPC access · arrays · `break`/`continue` · type annotations · closures and
+first-class functions · generics, traits ·
 pattern matching in practice · nullability · sum types · `try`/`catch` ·
 macros · concurrency · find-references in the LSP · debugger · profiler ·
 benchmark suite · performance regression testing · security audit
@@ -186,9 +186,10 @@ depended on other work got marked done anyway. This sequence is ordered by what
 unblocks what.
 
 **1. Make the language usable for real programs**
-`for` loops, arrays, logical operators, type annotations, string locals as
-values. Nothing else on this list is worth doing first — a language that cannot
-hold a list cannot express a transaction approval worth shipping.
+Done so far: `for` loops, and logical operators (`&&`, `||`, `!`) that
+short-circuit. Still missing: arrays, `break`/`continue`, type annotations, and
+string locals as values. Arrays are the one that matters most — a language that
+cannot hold a list cannot express a transaction approval worth shipping.
 
 **2. Let text cross a function boundary — done for modules, not for functions**
 `import` now resolves, `export` is enforced, and modules compose integer logic;

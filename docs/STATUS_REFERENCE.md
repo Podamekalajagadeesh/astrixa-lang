@@ -27,8 +27,11 @@ Use this document to understand the current state of each ASTRIXA feature. Last 
 
 - **Functions** (`fn name(params) { ... }`), with untyped parameters
 - **Variables** (`let x = 10`) and assignment (`x = 2`)
-- **Control Flow** — `if`/`else` and `while`
-- **Operators** — arithmetic (`+ - * / %`), comparison (`== != < <= > >=`)
+- **Control Flow** — `if`/`else`, `while`, and `for i in a..b { }`. The range is
+  half-open, so `0..4` runs four times
+- **Operators** — arithmetic (`+ - * / %`), comparison (`== != < <= > >=`), and
+  logical (`&& || !`). `&&` and `||` short-circuit, so `n != 0 && 100 / n > 1`
+  does not divide by zero
 - **Comments** (single-line `//`, multi-line `/* */`)
 - **Booleans and `if`/`while` conditions** — the result of a comparison
 - **Early `return`** from any function
@@ -36,12 +39,12 @@ Use this document to understand the current state of each ASTRIXA feature. Last 
 
 ### What's NOT Implemented
 
-- ❌ `for` loops (`while` is what exists)
-- ❌ Logical operators — there is no `&&`, `||` or `!` in the lexer at all, so
-  `a && b` is a syntax error rather than a missing feature. This also means the
-  IR's `And`/`Or`/`Not` instructions and their codegen are unreachable today.
 - ❌ Type annotations on locals or parameters (`let x: i64 = 5` is a syntax error).
   Types are inferred; there is nowhere to write one.
+- ❌ `&&` and `||` do not return the operands as some languages do; both produce
+  0 or 1
+- ❌ No `else if` chain sugar, and no `break` or `continue` — a loop body cannot
+  be left early except with `return`
 - ❌ Array literals — `[1, 2, 3]` is a syntax error
 - ❌ Functions as values. `twice(inc, 5)` is now **rejected at compile time** with
   a message saying so. It used to pass the type check and then produce a module
