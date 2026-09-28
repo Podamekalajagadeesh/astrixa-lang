@@ -10,7 +10,7 @@
 //! 4. Produces optimizable IR
 //! 5. Maps stdlib calls to CallStd instructions
 
-use crate::ast::{Expr, Pattern, Stmt};
+use crate::ast::{Expr, Param, Pattern, Stmt};
 use crate::ir::{IRFunction, IRInstr, IRModule};
 use std::collections::HashMap;
 
@@ -166,7 +166,7 @@ pub fn lower_with_types(stmts: &[Stmt], types: crate::typechecker::TypeEnv) -> I
 /// Lower a single function to IR
 fn lower_function(
     name: &str,
-    params: &[String],
+    params: &[Param],
     body: &[Stmt],
     types: &crate::typechecker::TypeEnv,
 ) -> IRFunction {
@@ -175,7 +175,7 @@ fn lower_function(
 
     // STEP 46: Allocate slots for parameters first
     for param in params {
-        ctx.alloc(param.clone());
+        ctx.alloc(param.name.clone());
     }
     function.param_count = params.len();
 
@@ -247,7 +247,7 @@ fn lower_statement(stmt: &Stmt, function: &mut IRFunction, ctx: &mut LowerCtx) {
             // Don't emit Pop - let the WASM codegen decide whether to drop based on context
             // In most cases, expression statements don't have their result used
         }
-        Stmt::Let { name, value } => {
+        Stmt::Let { name, value, .. } => {
             // Allocate a new local variable slot
             let slot = ctx.alloc(name.clone());
 

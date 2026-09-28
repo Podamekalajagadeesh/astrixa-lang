@@ -159,11 +159,10 @@ fn multiple_functions_with_strings_produce_valid_module() {
 /// ignored, so that a newly broken example is visible in the test output.
 /// The examples the compiler cannot compile yet, with the reason.
 ///
-/// `contract` and `state` declarations are accepted, but a method may not yet
-/// take typed parameters, and a `state` declaration is dropped rather than
-/// lowered to storage. The contract examples below all hit one of those. The
-/// rest need `use`/package resolution, which the loader does not yet feed into
-/// the pipeline.
+/// These examples each want a piece of syntax or a type the language does not
+/// have yet. The reasons below are the *current* ones, re-checked against the
+/// compiler rather than carried over: typed parameters are implemented, so an
+/// example blocked on those has moved on to something else.
 ///
 /// They are listed rather than silently skipped: an unlisted example that fails
 /// to compile fails this test, so a broken example cannot be added unnoticed. An
@@ -172,23 +171,25 @@ fn multiple_functions_with_strings_produce_valid_module() {
 const KNOWN_UNCOMPILABLE_EXAMPLES: &[(&str, &str)] = &[
     (
         "contract_with_ai_advanced.ax",
-        "contract methods take typed parameters",
+        "terminates statements with `;`, which has no syntax, and assigns into a \
+         `state` map by string key, which is not a type",
     ),
     (
         "defi_portfolio_demo.ax",
-        "typed parameters, and it imports `ai-tools`, which no module provides",
+        "terminates statements with `;`, and imports `ai-tools`, which no module provides",
     ),
     (
         "package_usage_example.ax",
-        "uses several unsupported things at once: `print` with several arguments, and functions called without qualification after an import",
+        "terminates statements with `;`, prints with several arguments at once, and \
+         calls imported functions without qualifying them",
     ),
     (
         "smart_contract_token.ax",
-        "contract methods take typed parameters",
+        "declares `u256` parameters, which has no 32-bit representation",
     ),
     (
         "wallet_contract.ax",
-        "contract methods take typed parameters",
+        "calls a module function with a syntax the parser does not accept",
     ),
 ];
 

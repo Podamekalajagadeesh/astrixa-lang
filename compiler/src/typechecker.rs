@@ -196,11 +196,21 @@ impl TypeChecker {
                 // inferred). Parameter types come from the call sites, which were
                 // scanned before any body was checked, and fall back to `Int` for
                 // a parameter no call has pinned down.
-                let param_types = self
+                let mut param_types = self
                     .inferred_params
                     .get(name)
                     .cloned()
                     .unwrap_or_else(|| vec![Type::Int; params.len()]);
+                // An annotation is the type. Inference only fills in the
+                // parameters that were left unannotated, so a written `xs: Array`
+                // no longer depends on somebody happening to call it with one.
+                for (i, param) in params.iter().enumerate() {
+                    if let Some(declared) = &param.ty {
+                        if i < param_types.len() {
+                            param_types[i] = declared.clone();
+                        }
+                    }
+                }
                 let provisional_sig = FunctionSignature {
                     params: param_types.clone(),
                     return_type: return_type.clone(),
@@ -212,8 +222,12 @@ impl TypeChecker {
                 // inferred from the calls rather than assuming `Int`, so that a
                 // body can index an array parameter.
                 for (i, param) in params.iter().enumerate() {
-                    let param_type = param_types.get(i).cloned().unwrap_or(Type::Int);
-                    self.symbols.insert(param.clone(), param_type);
+                    let param_type = param
+                        .ty
+                        .clone()
+                        .or_else(|| param_types.get(i).cloned())
+                        .unwrap_or(Type::Int);
+                    self.symbols.insert(param.name.clone(), param_type);
                 }
 
                 // Check function body. A function whose name is qualified
@@ -277,7 +291,7 @@ impl TypeChecker {
 
                 // Clean up parameter symbols after function
                 for param in params {
-                    self.symbols.remove(param);
+                    self.symbols.remove(&param.name);
                 }
             }
             Stmt::Expression(expr) => {
@@ -287,10 +301,30 @@ impl TypeChecker {
                 // fails WebAssembly validation.
                 self.check_expr(expr);
             }
-            Stmt::Let { name, value } => {
-                // Infer the variable's type from the initializer expression
+            Stmt::Let { name, value, ty } => {
+                // A written type is what the variable is; otherwise the type is
+                // whatever the initializer turned out to be.
                 let value_type = self.check_expr(value);
-                self.symbols.insert(name.clone(), value_type);
+
+                let declared = ty.clone();
+                if let Some(declared) = declared {
+                    if value_type != Type::Unknown && value_type != declared {
+                        self.errors.push(CompileError::type_error(
+                            &format!(
+                                "'{}' is declared {} but is given {}",
+                                name,
+                                Self::type_to_readable_name(&declared),
+                                Self::type_to_readable_name(&value_type)
+                            ),
+                            self.file.clone(),
+                            0,
+                            0,
+                        ));
+                    }
+                    self.symbols.insert(name.clone(), declared);
+                } else {
+                    self.symbols.insert(name.clone(), value_type);
+                }
             }
             Stmt::If {
                 condition,

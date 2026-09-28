@@ -64,6 +64,17 @@ pub enum Pattern {
     Variable(String),
 }
 
+/// A function parameter, with the type written after the colon if there is one.
+///
+/// The type is optional because a program that predates annotations still has
+/// to compile: a parameter with no annotation is inferred from the calls that
+/// reach it, which is why the type of one depends on where it is called from.
+#[derive(Debug, Clone)]
+pub struct Param {
+    pub name: String,
+    pub ty: Option<Type>,
+}
+
 #[derive(Debug, Clone)]
 pub enum Stmt {
     Import(String), // STEP 49: import module_name
@@ -89,7 +100,7 @@ pub enum Stmt {
     },
     Function {
         name: String,
-        params: Vec<String>, // STEP 46: Function parameters
+        params: Vec<Param>, // STEP 46: Function parameters
         return_type: Type,
         body: Vec<Stmt>,
         exported: bool, // STEP 49: export fn
@@ -98,6 +109,9 @@ pub enum Stmt {
     Let {
         // Variable declaration
         name: String,
+        /// A written `let x: T`, when the declaration gives one. `None` is the
+        /// common case, and the type is then whatever the value turns out to be.
+        ty: Option<Type>,
         value: Expr,
     },
     Assign {

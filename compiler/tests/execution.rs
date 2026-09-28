@@ -1610,3 +1610,144 @@ fn a_nested_array_literal_is_rejected() {
         "got: {err}"
     );
 }
+
+// --------------------------------------------------------- type annotations
+
+#[test]
+fn a_parameter_can_declare_its_type() {
+    // The point of an annotation: the parameter's type no longer depends on
+    // where it is called from. Here it is called once, with an array.
+    let output = run(r#"
+        fn total(xs: Array, n: Int) {
+            let t = 0
+            for i in 0..n {
+                t = t + xs[i]
+            }
+            return t
+        }
+        fn main {
+            let a = [1, 2, 3, 4]
+            println(total(a, 4))
+        }
+        "#);
+
+    assert_eq!(output, "10\n");
+}
+
+#[test]
+fn a_local_can_declare_its_type() {
+    let output = run(r#"
+        fn main {
+            let t: Int = 0
+            let xs: Array = [5, 6]
+            println(t + xs[1])
+        }
+        "#);
+
+    assert_eq!(output, "6\n");
+}
+
+#[test]
+fn an_annotated_parameter_is_checked_at_every_call() {
+    // Without the annotation, inference from a first call with an array would
+    // have widened this parameter to Array and let the second call through.
+    // With it, the second call is a type error.
+    let err = astrixa::pipeline::compile_to_wat(
+        r#"
+        fn takes_int(x: Int) {
+            return x
+        }
+        fn main {
+            let a = [1]
+            takes_int(a)
+        }
+        "#,
+        None,
+    )
+    .expect_err("an array is not an Int");
+
+    assert!(
+        err.to_string().contains("expects Int, got Array"),
+        "got: {err}"
+    );
+}
+
+#[test]
+fn a_declared_local_is_checked_against_its_value() {
+    let err = astrixa::pipeline::compile_to_wat("fn main { let x: Int = \"hello\" }", None)
+        .expect_err("a string is not an Int");
+
+    let message = err.to_string();
+    assert!(
+        message.contains("declared Int") && message.contains("given String"),
+        "the message should name both types, got: {message}"
+    );
+}
+
+#[test]
+fn an_unknown_type_name_is_rejected_with_the_known_ones() {
+    let err = astrixa::pipeline::compile_to_wat("fn main { let x: Bogus = 1 }", None)
+        .expect_err("there is no Bogus type");
+
+    let message = err.to_string();
+    assert!(
+        message.contains("unknown type 'Bogus'")
+            && message.contains("expected one of int, float, bool, string, array"),
+        "the message should list what is available, got: {message}"
+    );
+}
+
+#[test]
+fn a_type_naming_a_non_value_is_rejected() {
+    // `Void` is what a function with no meaningful return gets. There is no
+    // value to be one, so `Void` is not a type a declaration may name.
+    let err = astrixa::pipeline::compile_to_wat("fn main { let x: Void = 1 }", None)
+        .expect_err("Void is not a value type");
+
+    assert!(
+        err.to_string().contains("unknown type 'Void'"),
+        "got: {err}"
+    );
+}
+
+#[test]
+fn an_unannotated_parameter_still_infers_from_its_calls() {
+    // Annotations are optional, so the older unannotated form has to keep
+    // working - including for an array, which is the case inference had to be
+    // widened to accept.
+    let output = run(r#"
+        fn total(xs, n) {
+            let t = 0
+            for i in 0..n {
+                t = t + xs[i]
+            }
+            return t
+        }
+        fn main {
+            println(total([1, 2, 3], 3))
+        }
+        "#);
+
+    assert_eq!(output, "6\n");
+}
+
+#[test]
+fn a_type_name_does_not_depend_on_its_capitalisation() {
+    // The examples in this repository write `int` and `string`. Accepting only
+    // one spelling would make a type name the only place a capital letter
+    // matters, which reads as a trap rather than a convention.
+    let output = run(r#"
+        fn scaled(xs: array, n: int) {
+            let total: int = 0
+            for i in 0..n {
+                total = total + xs[i]
+            }
+            return total
+        }
+        fn main {
+            println(scaled([2, 3], 2))
+        }
+        "#);
+
+    assert_eq!(output, "5\n");
+}

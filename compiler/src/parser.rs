@@ -1,4 +1,4 @@
-use crate::ast::{Expr, MatchArm, Pattern, Stmt};
+use crate::ast::{Expr, MatchArm, Param, Pattern, Stmt};
 use crate::error::CompileError;
 use crate::lexer::Lexer;
 use crate::token::Token;
@@ -121,8 +121,9 @@ impl Parser {
 
             while self.current != Token::RParen && self.current != Token::Eof {
                 if let Token::Identifier(param) = &self.current {
-                    params.push(param.clone());
+                    let param = param.clone();
                     self.advance();
+                    params.push(self.parse_optional_type(param)?);
 
                     if let Token::Comma = self.current {
                         self.advance();
@@ -193,6 +194,13 @@ impl Parser {
 
                 self.advance();
 
+                // `let x: T = v`, with the type optional.
+                let declared = if matches!(self.current, Token::Colon) {
+                    Some(self.parse_optional_type(name.clone())?.ty)
+                } else {
+                    None
+                };
+
                 if let Token::Assign = self.current {
                     self.advance();
                 } else {
@@ -206,7 +214,11 @@ impl Parser {
 
                 let value = self.parse_expression()?;
 
-                Ok(Stmt::Let { name, value })
+                Ok(Stmt::Let {
+                    name,
+                    ty: declared.flatten(),
+                    value,
+                })
             }
             Token::While => self.parse_while(),
             Token::For => self.parse_for(),
@@ -564,6 +576,7 @@ impl Parser {
         let block = vec![
             Stmt::Let {
                 name: name.clone(),
+                ty: None,
                 value: Expr::Sub(Box::new(start), Box::new(Expr::Number(1))),
             },
             Stmt::While {
@@ -905,6 +918,42 @@ impl Parser {
                 self.lexer.column,
             )),
         }
+    }
+
+    /// Read a `: Type` if one is there, and produce a parameter with it.
+    ///
+    /// The annotation is optional in both positions. Where it is given it is
+    /// what the type is - an unannotated parameter is inferred from its calls,
+    /// which is a different and weaker thing.
+    fn parse_optional_type(&mut self, name: String) -> Result<Param, CompileError> {
+        if !matches!(self.current, Token::Colon) {
+            return Ok(Param { name, ty: None });
+        }
+        self.advance(); // consume ':'
+
+        let type_name = match &self.current {
+            Token::Identifier(t) => t.clone(),
+            _ => {
+                return Err(CompileError::syntax_error(
+                    "Expected a type name after ':'",
+                    self.file.clone(),
+                    self.lexer.line,
+                    self.lexer.column,
+                ))
+            }
+        };
+        self.advance();
+
+        let ty = Type::parse(&type_name).map_err(|message| {
+            CompileError::syntax_error(
+                &message,
+                self.file.clone(),
+                self.lexer.line,
+                self.lexer.column,
+            )
+        })?;
+
+        Ok(Param { name, ty: Some(ty) })
     }
 
     fn parse_primary(&mut self) -> Result<Expr, CompileError> {
