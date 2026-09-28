@@ -22,6 +22,19 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      # `ai_provider.rs` assembles real modules and runs them against the Node
+      # runtimes, so it needs `wat2wasm` and `node` on the box. This step was
+      # missing, and because `npx --no-install` never downloads anything, the
+      # result was eleven tests reporting "wat2wasm failed" against a perfectly
+      # good `.wat` file - which reads as a compiler fault and is not one. They
+      # pass locally only when `node_modules` already happens to exist.
+      - name: Install WABT
+        run: npm install --no-save wabt
+
       - name: Build
         run: cargo build --manifest-path compiler/Cargo.toml --all-targets
 

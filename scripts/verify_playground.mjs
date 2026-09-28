@@ -79,7 +79,10 @@ try {
 
   console.log('the page loads the compiler');
   check('status is ready', await page.$eval('#status', (e) => e.textContent), 'ready');
-  check('a version is reported', /^v\d+\.\d+\.\d+$/.test(await page.$eval('#version', (e) => e.textContent)), true);
+  // A semver pre-release suffix is allowed. The page prints `v` plus whatever the
+  // compiler reports, and the tree is on `0.2.0-dev`, so a pattern demanding
+  // exactly three numeric components rejected a version that is entirely correct.
+  check('a version is reported', /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(await page.$eval('#version', (e) => e.textContent)), true);
 
   // Helper: put source in the editor, click Run, wait, return what the page shows.
   const runSource = async (source) => {
@@ -143,11 +146,31 @@ fn main {
 
   // The specific failure the mock had: a syntax error reported as success.
   console.log('a program that cannot compile is reported as an error');
+  // This used to be `for i in 0..3 { println(i) }`, which was a syntax error only
+  // while a `for` body had to be a block. `for` loops take a single statement
+  // now, so that program is valid, and the check passed for months against a
+  // stale compiler bundle in playground/static/ that predated the feature. The
+  // program here is an unclosed brace, which no feature makes legal.
   {
-    const { output, status } = await runSource('fn main {\n  for i in 0..3 { println(i) }\n}');
+    const { output, status } = await runSource('fn main {\n  let n = 1\n  println(n)\n');
     check('mentions the syntax error', /^SyntaxError/.test(output), true);
     check('does not claim success', output.includes('Compilation successful'), false);
     check('status is failed', status, 'failed');
+  }
+
+  // A `for` loop, positively. The check above used to be the only exercise of
+  // this syntax, and it asserted the opposite result, so the playground has no
+  // proof that a `for` loop runs there.
+  {
+    const { output, status } = await runSource(
+      'fn main {\n  let t = 0\n  for i in 0..4 {\n    t = t + i\n  }\n  println(t)\n}'
+    );
+    check('a for loop runs in the page', output.trim().split('\n').pop(), '6');
+    // Only the shape of the status, not the byte count: the module's size is an
+    // implementation detail that moves with any codegen change, and asserting it
+    // would make this check fail for a reason that has nothing to do with the
+    // `for` loop it is here to prove works.
+    check('a for loop is not an error', /^compiled and ran/.test(status), true);
   }
 
   {

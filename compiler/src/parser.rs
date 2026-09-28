@@ -155,9 +155,21 @@ impl Parser {
         let body = if let Token::LBrace = self.current {
             self.advance();
             let body = self.parse_block()?;
-            if let Token::RBrace = self.current {
-                self.advance();
+            // The closing brace is required, not assumed. `parse_block` stops at
+            // end of input as well as at `}`, so an unclosed body returned
+            // whatever it had read and the rest of the file was swallowed by the
+            // top-level catch-all - a program missing its `}` compiled to a
+            // valid, near-empty module that ran and printed nothing. `if` and
+            // `while` have always checked; a function body did not.
+            if self.current != Token::RBrace {
+                return Err(CompileError::syntax_error(
+                    "Expected '}' to close the function body",
+                    self.file.clone(),
+                    self.lexer.line,
+                    self.lexer.column,
+                ));
             }
+            self.advance();
             body
         } else {
             vec![]

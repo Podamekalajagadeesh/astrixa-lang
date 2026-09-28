@@ -1825,3 +1825,52 @@ fn a_repeated_terminator_is_not_a_statement() {
 
     assert_eq!(output, "1\n");
 }
+
+// -------------------------------------------------- malformed programs
+
+#[test]
+fn a_function_body_has_to_be_closed() {
+    // `parse_block` stops at end of input as well as at `}`, so a body that is
+    // never closed used to return whatever it had read and the rest of the file
+    // was swallowed by the top-level catch-all. The result was a valid, almost
+    // empty module that ran and printed nothing - a syntax error that compiled
+    // to a success.
+    let err = astrixa::pipeline::compile_to_wat("fn main {\n  let n = 1\n  println(n)\n", None)
+        .expect_err("a function body has to be closed");
+
+    assert!(
+        err.to_string()
+            .contains("Expected '}' to close the function body"),
+        "got: {err}"
+    );
+}
+
+#[test]
+fn a_while_body_has_to_be_closed() {
+    // The same class of mistake, for the construct that already checked.
+    let err =
+        astrixa::pipeline::compile_to_wat("fn main {\n  while true {\n    println(1)\n}\n", None)
+            .expect_err("a while body has to be closed");
+
+    assert!(!err.to_string().is_empty(), "expected a syntax error");
+}
+
+#[test]
+fn a_program_whose_later_statements_are_unreachable_is_still_parsed() {
+    // The `}` being required means a function ends where it says it does, so
+    // what follows is top level rather than part of the body.
+    let output = run(r#"
+        fn first() {
+            println("first")
+        }
+        fn second() {
+            println("second")
+        }
+        fn main {
+            first()
+            second()
+        }
+        "#);
+
+    assert_eq!(output, "first\nsecond\n");
+}

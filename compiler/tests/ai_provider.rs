@@ -159,6 +159,33 @@ fn ensure_compiler() -> PathBuf {
 /// and stops the same module being compiled eleven times.
 static FLAGSHIP_WASM: OnceLock<PathBuf> = OnceLock::new();
 
+/// Assemble a `.wat` into a `.wasm`, failing with something actionable.
+///
+/// "wat2wasm failed" on its own is not a diagnosis. It is what CI reported for
+/// eleven tests at once, against a `.wat` file that was perfectly valid, because
+/// `npx --no-install` downloads nothing and the runner had no `wabt` installed.
+/// The compiler was being blamed for a missing dev dependency, and the only way
+/// to tell those apart is to show what the assembler actually said.
+fn assemble_wat(wat: &std::path::Path, wasm: &std::path::Path) {
+    let output = Command::new("npx")
+        .args(["--no-install", "wat2wasm"])
+        .arg(wat)
+        .arg("-o")
+        .arg(wasm)
+        .output()
+        .expect("could not run `npx`; Node has to be installed and on PATH");
+
+    assert!(
+        output.status.success(),
+        "wat2wasm could not assemble {wat:?}.\n  exit status: {}\n  stdout: {}\n  stderr: {}\n\
+         If that says wat2wasm is not installed, this is a missing dependency and \
+         not a bad module: run `npm install --no-save wabt`.",
+        output.status,
+        String::from_utf8_lossy(&output.stdout).trim(),
+        String::from_utf8_lossy(&output.stderr).trim(),
+    );
+}
+
 /// Compile the flagship example and encode it to wasm, returning the wasm path.
 fn build_flagship_wasm() -> PathBuf {
     FLAGSHIP_WASM.get_or_init(compile_flagship_wasm).clone()
@@ -184,14 +211,7 @@ fn compile_flagship_wasm() -> PathBuf {
         std::process::id()
     ));
 
-    let status = Command::new("npx")
-        .args(["--no-install", "wat2wasm"])
-        .arg(&wat)
-        .arg("-o")
-        .arg(&wasm)
-        .status()
-        .expect("run wat2wasm");
-    assert!(status.success(), "wat2wasm failed on {wat:?}");
+    assemble_wat(&wat, &wasm);
 
     wasm
 }
@@ -340,14 +360,7 @@ fn a_live_provider_answers_generation_and_embeddings_too() {
 
     let wat = source.with_extension("wat");
     let wasm = std::env::temp_dir().join("astrixa_ai_provider_ai_example.wasm");
-    let status = Command::new("npx")
-        .args(["--no-install", "wat2wasm"])
-        .arg(&wat)
-        .arg("-o")
-        .arg(&wasm)
-        .status()
-        .expect("run wat2wasm");
-    assert!(status.success(), "wat2wasm failed on {wat:?}");
+    assemble_wat(&wat, &wasm);
 
     let run = run_runtime(
         "run.js",
