@@ -1,16 +1,13 @@
-// ============================================================================
-// ASTRIXA Standard Library - Crypto Module
-// Web3-first cryptography without complexity
-// Safe by default: No weak algorithms, proper randomness
-// ============================================================================
+// ASTRIXA Cryptography Library
+//
+// NOTE: this file is a design sketch, not a working module. It is written in
+// syntax the language does not have - typed parameters, `-> Signature`,
+// `export fn` returning records - so it does not parse and cannot be imported.
+// It is kept as a record of the intended API.
+//
+// For modules that do work, see math.ax and risk.ax: they resolve through
+// `import` and their exported functions are callable.
 
-// ============================================================================
-// Hashing
-// ============================================================================
-
-// SHA-256 hash (Web3 standard)
-// Safe: Fixed output, collision-resistant
-// Example: let hash = sha256("password")
 export fn sha256(data: string) -> string {
     // Built-in implementation - returns hex string
 }

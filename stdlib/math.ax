@@ -1,0 +1,52 @@
+// Integer arithmetic.
+//
+// A real module: `import math` resolves this file, and `export`ed functions are
+// callable as `math.name(...)`. `abs` and `min`/`max` are also available bare,
+// because they are host functions the runtime provides under those names; the
+// module exists to show the import form, not to wrap what is already there.
+//
+// Functions here take and return integers. That is a limit of the language: a
+// function returns one i32 while a string literal is a `(ptr, len)` pair, and a
+// function's parameters are all typed as integers, so text cannot cross a
+// function boundary in either direction.
+
+/// The sum of two integers.
+export fn add(a, b) {
+  return a + b
+}
+
+/// The difference of two integers.
+///
+/// Written as `a - b` rather than delegating to a host `subtract`, because the
+/// host does not have one; the module is where that arithmetic lives.
+export fn subtract(a, b) {
+  return a - b
+}
+
+export fn multiply(a, b) {
+  return a * b
+}
+
+/// Integer division, refusing to divide by zero.
+///
+/// There is no exception to throw and no `Option`, so the guard is the whole
+/// contract: a caller that divides by zero gets 0 rather than a trap. A trap
+/// would be more honest about the mistake, and the language has no way to
+/// express one.
+export fn divide(a, b) {
+  if b == 0 {
+    return 0
+  }
+  return a / b
+}
+
+/// `base` raised to a non-negative `exponent`, by repeated multiplication.
+export fn power(base, exponent) {
+  let result = 1
+  let i = 0
+  while i < exponent {
+    result = result * base
+    i = i + 1
+  }
+  return result
+}

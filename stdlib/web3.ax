@@ -1,16 +1,8 @@
-// ============================================================================
-// ASTRIXA Standard Library - Web3 Module
-// Native Web3 support - no SDK chaos
-// EVM-first, expandable to Solana/Move/Cosmos
-// ============================================================================
+// NOTE: design sketch. Written in syntax the language does not have yet - typed
+// parameters, generics, `contract`, `state` - so it does not parse and cannot be
+// imported. Kept as a record of the intended API. For modules that do resolve
+// through `import`, see math.ax and risk.ax.
 
-// ============================================================================
-// Wallet Management
-// ============================================================================
-
-// Create wallet from private key
-// Safe: Validates key format
-// Example: let wallet = web3.wallet.fromPrivateKey("0x...")
 export fn wallet::fromPrivateKey(key: string) -> Wallet {
     // Built-in implementation
 }

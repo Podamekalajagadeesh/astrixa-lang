@@ -1,12 +1,8 @@
-// ============================================================================
-// ASTRIXA Standard Library - Async Module
-// Native async/await, not bolted-on like JavaScript
-// First-class async support in the language
-// ============================================================================
+// NOTE: design sketch. Written in syntax the language does not have yet - typed
+// parameters, generics, `contract`, `state` - so it does not parse and cannot be
+// imported. Kept as a record of the intended API. For modules that do resolve
+// through `import`, see math.ax and risk.ax.
 
-// Await a promise/future to completion
-// Safe: Automatic cancellation, timeout protection
-// Example: let result = await fetch_data()
 export fn await(promise: Promise) -> any {
     // Built-in implementation - language primitive
 }

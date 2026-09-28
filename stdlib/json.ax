@@ -1,11 +1,8 @@
-// ============================================================================
-// ASTRIXA Standard Library - JSON Module
-// Safe, modern JSON handling without magic
-// ============================================================================
+// NOTE: design sketch. Written in syntax the language does not have yet - typed
+// parameters, generics, `contract`, `state` - so it does not parse and cannot be
+// imported. Kept as a record of the intended API. For modules that do resolve
+// through `import`, see math.ax and risk.ax.
 
-// Parse JSON string to object
-// Safe: Validates structure, bounds-checked
-// Example: let obj = json.parse('{"name":"John","age":30}')
 export fn parse(text: string) -> object {
     // Built-in implementation
 }

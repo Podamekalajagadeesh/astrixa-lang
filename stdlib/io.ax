@@ -1,11 +1,8 @@
-// ============================================================================
-// ASTRIXA Standard Library - I/O Module
-// Input/Output operations with safe defaults
-// ============================================================================
+// NOTE: design sketch. Written in syntax the language does not have yet - typed
+// parameters, generics, `contract`, `state` - so it does not parse and cannot be
+// imported. Kept as a record of the intended API. For modules that do resolve
+// through `import`, see math.ax and risk.ax.
 
-// Print a message to stdout
-// Safe: No buffer overflows, automatic formatting
-// Example: print("Hello, ASTRIXA!")
 export fn print(message: string) {
     // Built-in implementation
 }

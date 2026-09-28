@@ -1,0 +1,77 @@
+// Risk scoring for transaction approvals.
+//
+// This is a real module: `import risk` resolves it and its `export`ed functions
+// become callable as `risk.name(...)`. A plain `fn` here stays inside the file
+// and is not visible to the importing program.
+//
+// It exists to show the shape modules are meant to take - scoring logic that
+// lives in one file and is shared, rather than pasted into every program.
+//
+// Every function here takes and returns integers, and that is a limit of the
+// language rather than a choice. A function returns one i32 while a string
+// literal is a `(ptr, len)` pair, and a function's parameters are all typed as
+// integers, so text cannot cross a function boundary in either direction. Text
+// has to be produced by a host call at the call site, as the flagship example
+// does with ai.classify. The other stdlib/*.ax files in this directory are
+// interface sketches written in syntax the language does not have yet - typed
+// parameters, `U256`, `map<K,V>`, `contract` - so they do not parse.
+
+/// Start from the base score and apply a penalty.
+///
+/// A flagged transaction loses `penalty` points. The floor is 0 rather than a
+/// negative score, because a negative approval score is not a meaningful thing
+/// to report, and a caller comparing against a threshold should not have to know
+/// that.
+export fn penalise(base, penalty) {
+  if base > penalty {
+    return base - penalty
+  }
+  return 0
+}
+
+/// Whether a score clears the approval threshold: 1 for yes, 0 for no.
+///
+/// An integer rather than a boolean, because the language's Bool is not
+/// interchangeable with Int at the machine level and a caller mixing the two
+/// would get a module that fails validation.
+export fn approves(score) {
+  if score > 75 {
+    return 1
+  }
+  return 0
+}
+
+/// The whole decision in one call, for the common case.
+///
+/// `flagged` is 1 when something upstream - a classifier, a rule, a human -
+/// declined to clear the transaction, and 0 otherwise. Splitting it out like
+/// this is what lets a program show which input moved the number.
+export fn decide(base, flagged) {
+  let adjusted = base
+  if flagged == 1 {
+    adjusted = base - 30
+  }
+
+  if adjusted > 75 {
+    return 1
+  }
+  return 0
+}
+
+/// A word describing a band of the score, returned as a small code.
+///
+/// A code rather than a word on purpose. A function returns one i32, and a
+/// string literal is a `(ptr, len)` pair, so a function that returned "high"
+/// would leave two values where one is expected and hand back the length. Use
+/// `band_label` to turn the code into text at the call site instead.
+///
+/// 2 is high, 1 is medium, 0 is low.
+export fn band(score) {
+  if score > 75 {
+    return 2
+  }
+  if score > 40 {
+    return 1
+  }
+  return 0
+}

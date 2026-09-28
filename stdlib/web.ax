@@ -1,16 +1,8 @@
-// ============================================================================
-// ASTRIXA Standard Library - Web Module
-// Backend framework for building APIs and web services
-// Minimal, fast, productive
-// ============================================================================
+// NOTE: design sketch. Written in syntax the language does not have yet - typed
+// parameters, generics, `contract`, `state` - so it does not parse and cannot be
+// imported. Kept as a record of the intended API. For modules that do resolve
+// through `import`, see math.ax and risk.ax.
 
-// ============================================================================
-// Server Creation
-// ============================================================================
-
-// Create HTTP server
-// Safe: Automatic connection management
-// Example: let server = Server::new()
 export fn Server::new() -> Server {
     // Built-in implementation
 }

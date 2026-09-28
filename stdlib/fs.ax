@@ -1,11 +1,8 @@
-// ============================================================================
-// ASTRIXA Standard Library - File System Module
-// Safe, async-friendly file operations
-// ============================================================================
+// NOTE: design sketch. Written in syntax the language does not have yet - typed
+// parameters, generics, `contract`, `state` - so it does not parse and cannot be
+// imported. Kept as a record of the intended API. For modules that do resolve
+// through `import`, see math.ax and risk.ax.
 
-// Read entire file as string
-// Safe: Respects file permissions, bounded reads
-// Example: let content = fs.read("data.txt")
 export fn read(path: string) -> string {
     // Built-in implementation
 }

@@ -148,18 +148,19 @@ The design exists as a document or a stub. None of it is callable.
 
 | Area | Design artifact | Note |
 |---|---|---|
-| Module system | `compiler/src/loader.rs`, RFC 0003 | `import` parses and is then dropped. No resolution, so no code reuse across files |
+| Module system | `compiler/src/loader.rs`, RFC 0003 | Resolves now, and `export` is enforced — but only integer logic crosses a module boundary, and the other `stdlib/*.ax` files do not parse |
 | Async/await | `rfcs/0002-async-model.md` (Draft) | no syntax, no runtime |
 | Smart contracts | `rfcs/0003-smart-contract-subset.md` | compiles only in the sense that the syntax is rejected; nothing emits EVM |
 | JSON, networking | `stdlib/json.ax`, `stdlib/net.ax` | interface sketches in files nothing parses. Calling them is a compile error |
 | Broader stdlib surface | `stdlib/*.ax` | 9 files declaring APIs with no host functions behind them. `web.ax` declares handlers as `handler: fn`, and the language has no function type |
 | Package registry | — | `add`/`remove`/`list` work against the local filesystem only. `--version` is recorded and ignored, because there is no registry to resolve it against |
 
-**Six of the twelve files in `examples/` do not compile**, because of typed
-parameters, array literals, or `import`. They are listed in
-`KNOWN_UNCOMPILABLE_EXAMPLES` in `compiler/tests/wat_validity.rs`, and that test
-fails both when an unlisted example breaks and when a listed one starts
-compiling — so the gap is tracked rather than hidden.
+**Five of the eleven files in `examples/` do not compile**, because of typed
+parameters, array literals, `print` with several arguments, or a module that does
+not exist. They are listed in `KNOWN_UNCOMPILABLE_EXAMPLES` in
+`compiler/tests/wat_validity.rs`, and that test fails both when an unlisted
+example breaks and when a listed one starts compiling — so the gap is tracked
+rather than hidden. `main.ax` left the list when `import` started resolving.
 
 ---
 
@@ -189,10 +190,14 @@ unblocks what.
 values. Nothing else on this list is worth doing first — a language that cannot
 hold a list cannot express a transaction approval worth shipping.
 
-**2. Make modules work**
-Wire `loader.rs` into the pipeline so `import` resolves. This is what turns nine
-sketch files into a standard library, and it is what makes the broken examples
-compile.
+**2. Let text cross a function boundary — done for modules, not for functions**
+`import` now resolves, `export` is enforced, and modules compose integer logic;
+`stdlib/math.ax` and `stdlib/risk.ax` are real. What is still missing is the
+reason a module cannot be a general library: a function returns one `i32` while a
+string literal is a `(ptr, len)` pair, and parameters are all typed as integers.
+A module can therefore do arithmetic and nothing else. Fixing that means
+choosing a representation for text in a return value and a parameter, which is a
+language decision rather than a compiler one.
 
 **3. Correct the remaining docs**
 Done for the crypto naming and for `GAS_MODEL.md`, which is now marked

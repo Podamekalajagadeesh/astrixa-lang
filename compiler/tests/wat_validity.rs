@@ -176,10 +176,12 @@ const KNOWN_UNCOMPILABLE_EXAMPLES: &[(&str, &str)] = &[
     ),
     (
         "defi_portfolio_demo.ax",
-        "contract methods take typed parameters",
+        "typed parameters, and it imports `ai-tools`, which no module provides",
     ),
-    ("main.ax", "not a standalone program; needs checking"),
-    ("package_usage_example.ax", "no `use`/package resolution"),
+    (
+        "package_usage_example.ax",
+        "uses several unsupported things at once: `print` with several arguments, and functions called without qualification after an import",
+    ),
     (
         "smart_contract_token.ax",
         "contract methods take typed parameters",
@@ -213,7 +215,11 @@ fn all_compilable_examples_produce_valid_modules() {
         let name = path.file_name().unwrap().to_string_lossy().to_string();
         let source = std::fs::read_to_string(&path).expect("example should be readable");
 
-        match compile_to_wat(&source, Some(&name)) {
+        // The path, not just the file name: `import` resolves relative to the
+        // file being compiled, so handing over a bare name would leave the
+        // resolver with only the working directory to go on. `main.ax` imports
+        // `math`, and it lives in the repository's stdlib.
+        match compile_to_wat(&source, path.to_str()) {
             Ok(wat) => {
                 validate_wat(&name, &wat);
                 checked += 1;

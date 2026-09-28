@@ -8,6 +8,7 @@
 use crate::codegen::wasm::generate_wasm_module;
 use crate::error::CompileError;
 use crate::lexer::Lexer;
+use crate::loader::ModuleLoader;
 use crate::lowering::lower_with_types;
 use crate::opt::optimize_module;
 use crate::parser::Parser;
@@ -47,18 +48,80 @@ impl From<CompileError> for CompileError_ {
 ///
 /// `file` is only used to label diagnostics; it does not need to exist.
 pub fn compile_to_wat(source: &str, file: Option<&str>) -> Result<String, CompileError_> {
+    let (wat, _) = compile_to_wat_with_search_paths(source, file, &[])?;
+    Ok(wat)
+}
+
+/// As [`compile_to_wat`], and also report where each imported module was found.
+///
+/// `extra_search_paths` are tried after the working directory and `./stdlib`, so
+/// a caller - a test, or a project with its own `modules/` directory - can put a
+/// module somewhere specific without the loader guessing.
+pub fn compile_to_wat_with_search_paths(
+    source: &str,
+    file: Option<&str>,
+    extra_search_paths: &[std::path::PathBuf],
+) -> Result<(String, Vec<String>), CompileError_> {
     let lexer = Lexer::new(source);
     let mut parser = Parser::new(lexer, file.map(|f| f.to_string()));
     let ast = parser.parse()?;
 
+    // `import` is resolved before type checking, so an imported function is
+    // registered and inferred like any other. Resolving afterwards would mean
+    // type checking a call whose target does not exist yet.
+    let mut loader = ModuleLoader::new();
+
+    // A module next to the source file, and in a `stdlib/` beside it or above
+    // it. `import` resolves relative to the file being compiled, not to the
+    // shell's working directory: `astrixa src/app.ax` from the project root and
+    // `astrixa ../src/app.ax` from elsewhere have to find the same modules.
+    //
+    // The ancestors are walked because a project's layout puts its modules at the
+    // root while the program sits in `src/`, and relying on the working
+    // directory meant the same program resolved differently depending on where
+    // the command was run from.
+    if let Some(file) = file {
+        let mut dir = std::path::Path::new(file).parent();
+        let mut hops = 0;
+        while let Some(candidate) = dir {
+            if !candidate.as_os_str().is_empty() {
+                loader.add_search_path_first(candidate.to_path_buf());
+
+                let stdlib = candidate.join("stdlib");
+                if stdlib.is_dir() {
+                    loader.add_search_path_first(stdlib);
+                }
+            }
+            // A few levels is enough for `src/app.ax`; going to the filesystem
+            // root would start picking up unrelated directories.
+            hops += 1;
+            if hops >= 4 {
+                break;
+            }
+            dir = candidate.parent();
+        }
+    }
+
+    for path in extra_search_paths {
+        loader.add_search_path(path.clone());
+    }
+    let imports = loader.resolve_imports(&ast).map_err(CompileError_::Parse)?;
+    let imported_files = loader.get_all_modules().keys().cloned().collect::<Vec<_>>();
+
+    // Imported functions go in ahead of the program's own, so a module is
+    // checked before the code that calls it.
+    let mut program = imports.functions.clone();
+    program.extend(ast.iter().cloned());
+
     let mut checker = TypeChecker::new(file.map(|f| f.to_string()));
-    if let Err(errors) = checker.check(&ast) {
+    checker.set_private_imports(imports.private);
+    if let Err(errors) = checker.check(&program) {
         return Err(CompileError_::Type(errors));
     }
 
     // The symbol table lets lowering choose between the string and integer
     // host imports for `print`/`println`.
-    let ir = lower_with_types(&ast, checker.type_env());
+    let ir = lower_with_types(&program, checker.type_env());
     let optimized = optimize_module(&ir);
-    Ok(generate_wasm_module(&optimized))
+    Ok((generate_wasm_module(&optimized), imported_files))
 }

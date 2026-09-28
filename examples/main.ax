@@ -1,5 +1,21 @@
+// Importing a module.
+//
+// `import math` resolves stdlib/math.ax, and the functions it exports are
+// callable as `math.name(...)`. The module is a separate file, so the
+// arithmetic is written once rather than pasted into every program that needs
+// it.
+//
+// Both spellings work: `import math` and `import "math"`. The quotes carry no
+// meaning.
+//
+// Note that the call is qualified. `import` does not put `add` into this file's
+// namespace; the module's own private helpers stay private, and only what it
+// exports is reachable, under its name.
+
 import "math"
 
 fn main() {
-    print(add(3, 4))
+  println(math.add(3, 4))
+  println(math.multiply(6, 7))
+  println(math.divide(10, 0))
 }

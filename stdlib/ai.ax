@@ -1,16 +1,8 @@
-// ============================================================================
-// ASTRIXA Standard Library - AI Module
-// First-class AI integration, no Python dependency hell
-// Deterministic, safe, fast
-// ============================================================================
+// NOTE: design sketch. Written in syntax the language does not have yet - typed
+// parameters, generics, `contract`, `state` - so it does not parse and cannot be
+// imported. Kept as a record of the intended API. For modules that do resolve
+// through `import`, see math.ax and risk.ax.
 
-// ============================================================================
-// Core AI Operations
-// ============================================================================
-
-// Generate text with AI model
-// Safe: Rate-limited, timeout protection
-// Example: let response = generate("Write a poem about ASTRIXA")
 export fn generate(prompt: string) -> string {
     // Built-in implementation
 }

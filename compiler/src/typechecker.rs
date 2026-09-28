@@ -15,6 +15,21 @@ pub struct TypeChecker {
     functions: HashMap<String, FunctionSignature>, // STEP 46: Function signatures
     errors: Vec<CompileError>,
     file: Option<String>,
+    /// Private function names mapped to the module that owns them.
+    ///
+    /// A module can have helpers, and an exported function can call them, but a
+    /// program that imported the module cannot. Without this, `export` would
+    /// mean nothing: a helper would have to be exported to be usable at all.
+    ///
+    /// Keyed by bare name, because that is how a private helper is registered -
+    /// its own module calls it unqualified, and rewriting that call would mean
+    /// rewriting the module's whole expression tree.
+    private_imports: HashMap<String, String>,
+    /// The module whose function body is being checked, if any.
+    ///
+    /// Set while walking an imported function so a call to one of its own
+    /// private helpers is allowed here and nowhere else.
+    current_module: Option<String>,
 }
 
 impl TypeChecker {
@@ -24,6 +39,21 @@ impl TypeChecker {
             functions: HashMap::new(), // STEP 46: Initialize function table
             errors: Vec::new(),
             file,
+            private_imports: HashMap::new(),
+            current_module: None,
+        }
+    }
+
+    /// Record which imported functions are private, and to which module.
+    pub fn set_private_imports(&mut self, private: HashMap<String, String>) {
+        self.private_imports = private;
+    }
+
+    /// Whether `name` may be called from the module currently being checked.
+    fn visibility_allows(&self, name: &str) -> bool {
+        match self.private_imports.get(name) {
+            Some(owner) => Some(owner.as_str()) == self.current_module.as_deref(),
+            None => true,
         }
     }
 
@@ -65,13 +95,26 @@ impl TypeChecker {
                     self.symbols.insert(param.clone(), Type::Int);
                 }
 
-                // Check function body
+                // Check function body. A function whose name is qualified
+                // belongs to a module, so its own private helpers are callable
+                // here - and only here. The previous module is restored after,
+                // because a module function may be followed by the importing
+                // program's functions in the same walk.
+                let previous_module = self.current_module.clone();
+                self.current_module = name.split_once('.').map(|(m, _)| m.to_string());
+
                 for inner_stmt in body {
                     self.check_stmt(inner_stmt);
                 }
 
-                // Infer function return type from return statements
+                // Infer function return type from return statements.
+                //
+                // This runs *before* the module context is restored. It calls
+                // `check_expr` on every `return` expression, so restoring first
+                // meant a module function's own call to a private helper was
+                // checked a second time with no module context, and rejected.
                 let returns = self.collect_return_types_in_body(body);
+                self.current_module = previous_module;
                 let inferred_return = if returns.is_empty() {
                     Type::Void
                 } else {
@@ -307,6 +350,24 @@ impl TypeChecker {
                 let sig = self.functions.get(name).cloned();
 
                 if let Some(sig) = sig {
+                    // A private helper is registered under its bare name, so this
+                    // is the check that stops an importing program reaching it.
+                    if !self.visibility_allows(name) {
+                        self.errors.push(CompileError::type_error(
+                            &format!(
+                                "'{}' is private to module '{}'. Mark it 'export fn' to make it callable from here",
+                                name,
+                                self.private_imports
+                                    .get(name)
+                                    .map(String::as_str)
+                                    .unwrap_or("?")
+                            ),
+                            self.file.clone(),
+                            0,
+                            0,
+                        ));
+                    }
+
                     // Check argument count
                     if args.len() != sig.params.len() {
                         self.errors.push(CompileError::type_error(
@@ -542,32 +603,67 @@ impl TypeChecker {
             }
 
             Expr::ModuleCall(module_name, func_name, args) => {
-                // The qualified name is what the stdlib registry is keyed by,
-                // e.g. `ai.generate`. Module calls are otherwise resolved at
-                // runtime, so the return type is assumed rather than checked.
+                // The qualified name is what both the stdlib registry and the
+                // import resolver are keyed by: `ai.generate` is a builtin, and
+                // `crypto.digest` is a function an `import crypto` brought in.
                 let qualified = format!("{}.{}", module_name, func_name);
+
+                // An imported function is registered like any other, with its
+                // return type inferred from its own `return` statements, so it
+                // resolves here exactly the way a plain call does.
+                if let Some(sig) = self.functions.get(&qualified).cloned() {
+                    if !self.visibility_allows(&qualified) {
+                        self.errors.push(CompileError::type_error(
+                            &format!(
+                                "'{}' is private to its module. Mark it 'export fn' to make it callable from here",
+                                qualified
+                            ),
+                            self.file.clone(),
+                            0,
+                            0,
+                        ));
+                    }
+
+                    if args.len() != sig.params.len() {
+                        self.errors.push(CompileError::type_error(
+                            &format!(
+                                "'{}' expects {} arguments, got {}",
+                                qualified,
+                                sig.params.len(),
+                                args.len()
+                            ),
+                            self.file.clone(),
+                            0,
+                            0,
+                        ));
+                    }
+                    for arg in args {
+                        self.check_expr(arg);
+                    }
+                    return sig.return_type;
+                }
+
                 for arg in args {
                     self.check_expr(arg);
                 }
 
-                // The name has to be one codegen can actually import.
+                // Otherwise the name has to be one codegen can actually import.
                 //
                 // Lowering emits a call for any `module.function`, but the
                 // import is only declared for names codegen knows. So
                 // `json.parse` or `net.http` type-checked, emitted
-                // `call $json_parse`, declared no import to go with it, and the
+                // `call $json_parse`, declared no matching import, and the
                 // compiler wrote a module that failed WebAssembly validation
-                // while reporting success. The `stdlib/*.ax` files describe a
-                // JSON and networking API that no host function implements, and
-                // the registry is what distinguishes those from the ones that
-                // work.
+                // while reporting success.
                 if !crate::stdlib::is_stdlib(&qualified) {
                     self.errors.push(CompileError::type_error(
                         &format!(
-                            "no stdlib function named '{}'. The stdlib modules with callable functions are: ai, web3, fs",
+                            "no function named '{}'. It is neither a stdlib function nor one brought in by an `import`; the stdlib modules are: ai, web3, fs",
                             qualified
                         ),
-                        self.file.clone(), 0, 0,
+                        self.file.clone(),
+                        0,
+                        0,
                     ));
                 }
 
@@ -714,7 +810,15 @@ pub fn infer_type(env: &TypeEnv, expr: &Expr) -> Type {
         }
         Expr::ModuleCall(module_name, func_name, _) => {
             let qualified = format!("{}.{}", module_name, func_name);
-            crate::stdlib::builtin_return_type(&qualified)
+            // An imported function is in the table under its qualified name.
+            // Without this it came back `Unknown`, and lowering read that as
+            // "might be text", chose the two-value `println_str` import, and
+            // wrote a module that failed validation with one value on the stack.
+            if let Some(sig) = env.function_returns.get(&qualified) {
+                sig.clone()
+            } else {
+                crate::stdlib::builtin_return_type(&qualified)
+            }
         }
         Expr::Add(l, r) | Expr::Sub(l, r) | Expr::Mul(l, r) | Expr::Mod(l, r) => {
             // Numeric if either side is; string concatenation is a separate

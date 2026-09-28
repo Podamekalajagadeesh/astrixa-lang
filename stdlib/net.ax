@@ -1,11 +1,8 @@
-// ============================================================================
-// ASTRIXA Standard Library - Network Module
-// Web-first, async-ready HTTP and networking
-// ============================================================================
+// NOTE: design sketch. Written in syntax the language does not have yet - typed
+// parameters, generics, `contract`, `state` - so it does not parse and cannot be
+// imported. Kept as a record of the intended API. For modules that do resolve
+// through `import`, see math.ax and risk.ax.
 
-// HTTP GET request
-// Safe: TLS by default, timeouts enforced
-// Example: let response = http.get("https://api.example.com/data")
 export fn http_get(url: string) -> Response {
     // Built-in implementation
 }

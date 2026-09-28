@@ -57,13 +57,21 @@ Use this document to understand the current state of each ASTRIXA feature. Last 
 
 ### Two caveats worth reading before trusting an example
 
-**`import` does not resolve anything.** `import crypto` parses, and the statement
-is dropped during lowering. There is no module loader on the compile path, so a
-name imported this way contributes no definitions. The registry of importable
-modules in `src/loader.rs` is not reachable from the pipeline. Several files in
-`examples/` use `import` and consequently do not compile;
-`compiler/tests/wat_validity.rs` lists them in
-`KNOWN_UNCOMPILABLE_EXAMPLES` and fails if that list goes stale.
+**`import` resolves, but only integer logic can cross a module boundary.** Both
+spellings work, `import math` and `import "math"`. A module's `export`ed
+functions are callable as `math.name(...)`; a plain `fn` stays private to the
+module that declares it, and an importing program cannot reach it. Modules may
+import other modules. Resolution searches beside the file being compiled, its
+`stdlib/`, and up to three parent directories, so it does not depend on the
+working directory.
+
+What does not cross is text. A function returns one `i32` while a string literal
+is a `(ptr, len)` pair, and a function's parameters are all typed as integers, so
+a module function cannot take or return a string. Every function in
+`stdlib/math.ax` and `stdlib/risk.ax` is therefore integer-valued. The other
+`stdlib/*.ax` files are interface sketches written in syntax the language does not
+have — typed parameters, `U256`, `map<K,V>`, `contract` — so they do not parse
+and cannot be imported yet.
 
 **String locals are not general-purpose values.** A string literal is compiled to
 a `(ptr, len)` pair of `i32`, but a local holds one slot, so the pair does not

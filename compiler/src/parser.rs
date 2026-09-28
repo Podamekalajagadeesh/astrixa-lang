@@ -59,8 +59,12 @@ impl Parser {
     fn parse_import(&mut self) -> Result<Stmt, CompileError> {
         self.advance();
 
+        // Both spellings are accepted, because both are in the examples and in
+        // the documentation: `import math` and `import "math"`. The quotes carry
+        // no meaning, so a path is taken the same way either way.
         let module_name = match &self.current {
             Token::Identifier(name) => name.clone(),
+            Token::String(name) => name.clone(),
             _ => {
                 return Err(CompileError::syntax_error(
                     "Expected module name after 'import'",
@@ -68,7 +72,7 @@ impl Parser {
                     self.lexer.line,
                     self.lexer.column,
                 )
-                .help("Example: import math"));
+                .help("Example: import math, or import \"math\""));
             }
         };
 
