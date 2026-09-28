@@ -210,6 +210,14 @@ impl Parser {
             }
             Token::While => self.parse_while(),
             Token::For => self.parse_for(),
+            Token::Break => {
+                self.advance();
+                Ok(Stmt::Break)
+            }
+            Token::Continue => {
+                self.advance();
+                Ok(Stmt::Continue)
+            }
             Token::If => {
                 self.advance();
 
@@ -515,28 +523,43 @@ impl Parser {
         }
         self.advance();
 
-        let mut block = vec![
+        // The increment goes at the *top* of the body and the bound is tested
+        // after it, with the variable starting one below `start`. That is what
+        // makes `continue` work: it branches back to the top of the loop, so an
+        // increment at the bottom would be skipped and the loop would never
+        // end. Starting from `start - 1` keeps the first iteration at `start`
+        // while putting the increment on the path `continue` takes.
+        let mut inner = vec![
+            Stmt::Assign {
+                name: name.clone(),
+                value: Expr::Add(
+                    Box::new(Expr::Identifier(name.clone())),
+                    Box::new(Expr::Number(1)),
+                ),
+            },
+            Stmt::If {
+                condition: Expr::Ge(Box::new(Expr::Identifier(name.clone())), Box::new(end)),
+                then_body: vec![Stmt::Break],
+                else_body: None,
+            },
+        ];
+        inner.extend(body);
+
+        let block = vec![
             Stmt::Let {
                 name: name.clone(),
-                value: start,
+                value: Expr::Sub(Box::new(start), Box::new(Expr::Number(1))),
             },
             Stmt::While {
-                condition: Expr::Lt(Box::new(Expr::Identifier(name.clone())), Box::new(end)),
-                body: {
-                    let mut inner = body;
-                    inner.push(Stmt::Assign {
-                        name: name.clone(),
-                        value: Expr::Add(
-                            Box::new(Expr::Identifier(name)),
-                            Box::new(Expr::Number(1)),
-                        ),
-                    });
-                    inner
-                },
+                // `true`, because leaving is the `break` above rather than a
+                // condition. A `continue` skips that test too, which is right:
+                // it should get straight to the next value.
+                condition: Expr::Bool(true),
+                body: inner,
             },
         ];
 
-        Ok(Stmt::Block(std::mem::take(&mut block)))
+        Ok(Stmt::Block(block))
     }
 
     fn parse_while(&mut self) -> Result<Stmt, CompileError> {

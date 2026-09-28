@@ -25,6 +25,11 @@ pub struct TypeChecker {
     /// its own module calls it unqualified, and rewriting that call would mean
     /// rewriting the module's whole expression tree.
     private_imports: HashMap<String, String>,
+    /// How many loops the current body is inside.
+    ///
+    /// Reset at each function, because a `break` in a function called from
+    /// inside a loop leaves that function, not the caller's loop.
+    loop_depth: usize,
     /// The module whose function body is being checked, if any.
     ///
     /// Set while walking an imported function so a call to one of its own
@@ -41,6 +46,7 @@ impl TypeChecker {
             file,
             private_imports: HashMap::new(),
             current_module: None,
+            loop_depth: 0,
         }
     }
 
@@ -71,6 +77,23 @@ impl TypeChecker {
 
     fn check_stmt(&mut self, stmt: &Stmt) {
         match stmt {
+            Stmt::Break | Stmt::Continue => {
+                // Rejected here rather than left to reach codegen, where a
+                // branch with no target would have nothing to point at.
+                if self.loop_depth == 0 {
+                    let word = if matches!(stmt, Stmt::Break) {
+                        "break"
+                    } else {
+                        "continue"
+                    };
+                    self.errors.push(CompileError::type_error(
+                        &format!("'{}' is only valid inside a loop", word),
+                        self.file.clone(),
+                        0,
+                        0,
+                    ));
+                }
+            }
             Stmt::Block(stmts) => {
                 for inner in stmts {
                     self.check_stmt(inner);
@@ -105,6 +128,10 @@ impl TypeChecker {
                 // here - and only here. The previous module is restored after,
                 // because a module function may be followed by the importing
                 // program's functions in the same walk.
+                // A `break` here belongs to a loop in this function, not to
+                // whatever loop the caller was in.
+                let caller_loop_depth = std::mem::replace(&mut self.loop_depth, 0);
+
                 let previous_module = self.current_module.clone();
                 self.current_module = name.split_once('.').map(|(m, _)| m.to_string());
 
@@ -120,6 +147,7 @@ impl TypeChecker {
                 // checked a second time with no module context, and rejected.
                 let returns = self.collect_return_types_in_body(body);
                 self.current_module = previous_module;
+                self.loop_depth = caller_loop_depth;
                 let inferred_return = if returns.is_empty() {
                     Type::Void
                 } else {
@@ -249,9 +277,11 @@ impl TypeChecker {
                 }
 
                 // Check loop body
+                self.loop_depth += 1;
                 for stmt in body {
                     self.check_stmt(stmt);
                 }
+                self.loop_depth -= 1;
             }
             Stmt::Return(expr) => {
                 // STEP 46: Check return expression type

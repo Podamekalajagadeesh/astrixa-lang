@@ -32,6 +32,15 @@ pub struct LowerCtx {
     /// is run without type information, in which case everything is treated as
     /// a string and the previous behaviour is preserved.
     types: crate::typechecker::TypeEnv,
+    /// The innermost enclosing loop: the label depth `break` and `continue`
+    /// resolve to, and the depth at which the loop was entered.
+    ///
+    /// Both are relative because a `break` inside an `if` inside a loop is two
+    /// labels further out than the loop's own back edge. Resolving against the
+    /// depth recorded at entry is what makes nesting work: an `if` opens a label
+    /// of its own, so a hard-coded `br 1` from inside it would target the loop
+    /// and jump backwards instead of leaving.
+    loop_target: Option<(usize, usize)>,
 }
 
 impl LowerCtx {
@@ -42,7 +51,20 @@ impl LowerCtx {
             depth: 0,
             next_temp: 0,
             types: crate::typechecker::TypeEnv::default(),
+            loop_target: None,
         }
+    }
+
+    /// The label a `break` should reach from here, or `None` outside a loop.
+    ///
+    /// `continue_rel` is the label depth, measured from the loop, of the place a
+    /// `continue` goes; `break_rel` likewise for `break`. A `while` opens a
+    /// `loop` inside a `block`, so inside the body `continue` is 0 and `break`
+    /// is 1.
+    fn loop_rel(&self, which: usize) -> Option<usize> {
+        let (_, entered_at) = self.loop_target?;
+        let base = self.depth.saturating_sub(entered_at);
+        Some(base + which)
     }
 
     pub fn with_types(types: crate::typechecker::TypeEnv) -> Self {
@@ -188,6 +210,23 @@ fn lower_statement(stmt: &Stmt, function: &mut IRFunction, ctx: &mut LowerCtx) {
                 lower_statement(inner, function, ctx);
             }
         }
+
+        Stmt::Break => {
+            // Resolved against the depth recorded when the loop was entered, so
+            // a `break` inside a nested `if` still leaves the loop rather than
+            // the `if`. A `break` with no enclosing loop is a type error, so
+            // there is always a target.
+            if let Some(target) = ctx.loop_rel(1) {
+                function.add_instruction(IRInstr::Br(target));
+            }
+        }
+
+        Stmt::Continue => {
+            if let Some(target) = ctx.loop_rel(0) {
+                function.add_instruction(IRInstr::Br(target));
+            }
+        }
+
         Stmt::Expression(expr) => {
             lower_expression(expr, function, ctx);
             // Don't emit Pop - let the WASM codegen decide whether to drop based on context
@@ -255,9 +294,16 @@ fn lower_statement(stmt: &Stmt, function: &mut IRFunction, ctx: &mut LowerCtx) {
             lower_expression(condition, function, ctx);
             function.add_instruction(IRInstr::BrIfFalse(1));
 
+            // A nested loop records its own target, and this one is restored
+            // after, so `break` inside the inner loop leaves the inner one.
+            let outer_loop = ctx.loop_target;
+            ctx.loop_target = Some((0, ctx.depth()));
+
             for stmt in body {
                 lower_statement(stmt, function, ctx);
             }
+
+            ctx.loop_target = outer_loop;
 
             function.add_instruction(IRInstr::Br(0));
 

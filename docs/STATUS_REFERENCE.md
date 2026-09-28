@@ -29,6 +29,8 @@ Use this document to understand the current state of each ASTRIXA feature. Last 
 - **Variables** (`let x = 10`) and assignment (`x = 2`)
 - **Control Flow** — `if`/`else`, `while`, and `for i in a..b { }`. The range is
   half-open, so `0..4` runs four times
+- **`break` and `continue`** — in any loop, including nested ones. `break` leaves
+  the innermost loop only; `continue` in a `for` still advances its variable
 - **Operators** — arithmetic (`+ - * / %`), comparison (`== != < <= > >=`), and
   logical (`&& || !`). `&&` and `||` short-circuit, so `n != 0 && 100 / n > 1`
   does not divide by zero
@@ -43,8 +45,8 @@ Use this document to understand the current state of each ASTRIXA feature. Last 
   Types are inferred; there is nowhere to write one.
 - ❌ `&&` and `||` do not return the operands as some languages do; both produce
   0 or 1
-- ❌ No `else if` chain sugar, and no `break` or `continue` — a loop body cannot
-  be left early except with `return`
+- ❌ No `else if` chain sugar, and no labelled `break`/`continue` — there is no
+  way to leave two loops at once
 - ❌ Array literals — `[1, 2, 3]` is a syntax error
 - ❌ Functions as values. `twice(inc, 5)` is now **rejected at compile time** with
   a message saying so. It used to pass the type check and then produce a module

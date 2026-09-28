@@ -7,6 +7,8 @@ pub enum Token {
     Else,
     While,
     For,
+    Break,
+    Continue,
     Panic,
     Try,
     Catch,

@@ -68,6 +68,13 @@ pub enum Stmt {
     /// statements where the source had one. Rather than teach every pass about
     /// a loop form, the parser rewrites it and wraps the result here.
     Block(Vec<Stmt>),
+
+    /// Leave the innermost loop, or skip to its next iteration.
+    ///
+    /// The type checker rejects either outside a loop, so a stray `break` is an
+    /// error rather than a branch to a label that is not there.
+    Break,
+    Continue,
     Function {
         name: String,
         params: Vec<String>, // STEP 46: Function parameters

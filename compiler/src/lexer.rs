@@ -146,6 +146,8 @@ impl Lexer {
             "else" => Token::Else,
             "while" => Token::While,
             "for" => Token::For,
+            "break" => Token::Break,
+            "continue" => Token::Continue,
             "panic" => Token::Panic, // STEP 48: Panic keyword
             "try" => Token::Try,
             "catch" => Token::Catch,

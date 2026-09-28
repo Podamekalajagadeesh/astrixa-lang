@@ -1253,3 +1253,153 @@ fn a_for_loop_needs_a_range() {
         "the error should mention the range operator, got: {message}"
     );
 }
+
+// --------------------------------------------------------- break and continue
+
+#[test]
+fn break_leaves_a_while_loop() {
+    let output = run(r#"
+        fn main {
+            let i = 0
+            while true {
+                i = i + 1
+                if i == 3 {
+                    break
+                }
+            }
+            println(i)
+        }
+        "#);
+
+    assert_eq!(output, "3\n");
+}
+
+#[test]
+fn continue_skips_the_rest_of_a_while_body() {
+    let output = run(r#"
+        fn main {
+            let i = 0
+            while i < 4 {
+                i = i + 1
+                if i == 2 {
+                    continue
+                }
+                println(i)
+            }
+        }
+        "#);
+
+    assert_eq!(output, "1\n3\n4\n");
+}
+
+#[test]
+fn break_in_a_for_loop_stops_it() {
+    let output = run(r#"
+        fn main {
+            for i in 0..10 {
+                if i == 3 {
+                    break
+                }
+                println(i)
+            }
+            println("done")
+        }
+        "#);
+
+    assert_eq!(output, "0\n1\n2\ndone\n");
+}
+
+#[test]
+fn continue_in_a_for_loop_still_advances_the_variable() {
+    // The part that is easy to get wrong. `continue` branches back to the top
+    // of the loop, so with the increment at the bottom of the body it would be
+    // skipped every time and the loop would never end. The desugaring puts the
+    // increment before the test for exactly this reason.
+    let output = run(r#"
+        fn main {
+            for i in 0..5 {
+                if i == 0 {
+                    continue
+                }
+                println(i)
+            }
+            println("done")
+        }
+        "#);
+
+    assert_eq!(output, "1\n2\n3\n4\ndone\n");
+}
+
+#[test]
+fn break_leaves_only_the_innermost_of_two_nested_loops() {
+    // A `br` to a hard-coded depth would leave the wrong one. The target is
+    // resolved against the depth recorded when each loop was entered.
+    let output = run(r#"
+        fn main {
+            for i in 0..3 {
+                for j in 0..3 {
+                    if j == 1 {
+                        break
+                    }
+                    println(i * 10 + j)
+                }
+            }
+            println("done")
+        }
+        "#);
+
+    assert_eq!(output, "0\n10\n20\ndone\n");
+}
+
+#[test]
+fn continue_in_an_inner_loop_does_not_skip_the_outer_one() {
+    let output = run(r#"
+        fn main {
+            for i in 0..2 {
+                for j in 0..3 {
+                    if j == 1 {
+                        continue
+                    }
+                    println(i * 10 + j)
+                }
+            }
+        }
+        "#);
+
+    assert_eq!(output, "0\n2\n10\n12\n");
+}
+
+#[test]
+fn a_break_outside_a_loop_is_rejected() {
+    // Left to codegen it would be a branch with no label to point at.
+    let err = astrixa::pipeline::compile_to_wat("fn main { break }", None)
+        .expect_err("break outside a loop");
+
+    let message = err.to_string();
+    assert!(
+        message.contains("break") && message.contains("inside a loop"),
+        "the error should say what is wrong, got: {message}"
+    );
+}
+
+#[test]
+fn a_break_in_a_function_does_not_borrow_the_callers_loop() {
+    // A `break` leaves the function it is written in. The function is not a
+    // loop, so this is an error rather than a jump out of the caller's `for`.
+    let err = astrixa::pipeline::compile_to_wat(
+        r#"
+        fn helper() {
+            break
+        }
+        fn main {
+            for i in 0..3 {
+                helper()
+            }
+        }
+        "#,
+        None,
+    )
+    .expect_err("a function body is not a loop");
+
+    assert!(err.to_string().contains("inside a loop"), "got: {err}");
+}
