@@ -118,14 +118,18 @@ impl CompletionProvider {
                 label: "id".to_string(),
                 kind: Some(CompletionItemKind::PROPERTY),
                 detail: Some("chain.id -> number".to_string()),
-                documentation: Some(Documentation::String("Current blockchain chain ID (e.g., 1 for Ethereum mainnet)".to_string())),
+                documentation: Some(Documentation::String(
+                    "Current blockchain chain ID (e.g., 1 for Ethereum mainnet)".to_string(),
+                )),
                 ..Default::default()
             },
             CompletionItem {
                 label: "name".to_string(),
                 kind: Some(CompletionItemKind::PROPERTY),
                 detail: Some("chain.name -> string".to_string()),
-                documentation: Some(Documentation::String("Current blockchain name (e.g., 'ethereum', 'polygon')".to_string())),
+                documentation: Some(Documentation::String(
+                    "Current blockchain name (e.g., 'ethereum', 'polygon')".to_string(),
+                )),
                 ..Default::default()
             },
         ]
@@ -138,14 +142,18 @@ impl CompletionProvider {
                 label: "sender".to_string(),
                 kind: Some(CompletionItemKind::PROPERTY),
                 detail: Some("msg.sender -> address".to_string()),
-                documentation: Some(Documentation::String("Address of the caller/sender".to_string())),
+                documentation: Some(Documentation::String(
+                    "Address of the caller/sender".to_string(),
+                )),
                 ..Default::default()
             },
             CompletionItem {
                 label: "value".to_string(),
                 kind: Some(CompletionItemKind::PROPERTY),
                 detail: Some("msg.value -> U256".to_string()),
-                documentation: Some(Documentation::String("Amount of ETH/token sent with transaction".to_string())),
+                documentation: Some(Documentation::String(
+                    "Amount of ETH/token sent with transaction".to_string(),
+                )),
                 ..Default::default()
             },
             CompletionItem {
@@ -165,14 +173,18 @@ impl CompletionProvider {
                 label: "hash".to_string(),
                 kind: Some(CompletionItemKind::PROPERTY),
                 detail: Some("tx.hash -> string".to_string()),
-                documentation: Some(Documentation::String("Current transaction hash".to_string())),
+                documentation: Some(Documentation::String(
+                    "Current transaction hash".to_string(),
+                )),
                 ..Default::default()
             },
             CompletionItem {
                 label: "timestamp".to_string(),
                 kind: Some(CompletionItemKind::PROPERTY),
                 detail: Some("tx.timestamp -> number".to_string()),
-                documentation: Some(Documentation::String("Block timestamp (Unix time)".to_string())),
+                documentation: Some(Documentation::String(
+                    "Block timestamp (Unix time)".to_string(),
+                )),
                 ..Default::default()
             },
         ]
@@ -191,15 +203,13 @@ impl CompletionProvider {
             ("web", "Web server framework"),
         ]
         .into_iter()
-        .map(|(module, description)| {
-            CompletionItem {
-                label: module.to_string(),
-                kind: Some(CompletionItemKind::MODULE),
-                detail: Some(format!("std::{}", module)),
-                documentation: Some(Documentation::String(description.to_string())),
-                insert_text: Some(module.to_string()),
-                ..Default::default()
-            }
+        .map(|(module, description)| CompletionItem {
+            label: module.to_string(),
+            kind: Some(CompletionItemKind::MODULE),
+            detail: Some(format!("std::{}", module)),
+            documentation: Some(Documentation::String(description.to_string())),
+            insert_text: Some(module.to_string()),
+            ..Default::default()
         })
         .collect()
     }
@@ -229,14 +239,12 @@ impl CompletionProvider {
             ("false", "Boolean false"),
         ]
         .into_iter()
-        .map(|(kw, snippet)| {
-            CompletionItem {
-                label: kw.to_string(),
-                kind: Some(CompletionItemKind::KEYWORD),
-                detail: Some(snippet.to_string()),
-                insert_text: Some(kw.to_string()),
-                ..Default::default()
-            }
+        .map(|(kw, snippet)| CompletionItem {
+            label: kw.to_string(),
+            kind: Some(CompletionItemKind::KEYWORD),
+            detail: Some(snippet.to_string()),
+            insert_text: Some(kw.to_string()),
+            ..Default::default()
         })
         .collect()
     }
@@ -251,7 +259,12 @@ impl CompletionProvider {
             ("http_get", "http_get(url)", "HTTP GET request", "std::net"),
             ("http_post", "http_post(url, body)", "HTTP POST", "std::net"),
             ("parse", "parse(json)", "Parse JSON", "std::json"),
-            ("stringify", "stringify(obj)", "Convert to JSON", "std::json"),
+            (
+                "stringify",
+                "stringify(obj)",
+                "Convert to JSON",
+                "std::json",
+            ),
             ("sha256", "sha256(data)", "SHA-256 hash", "std::crypto"),
             ("sign", "sign(key, message)", "Sign data", "std::crypto"),
             ("sleep", "sleep(ms)", "Async sleep", "std::async"),
@@ -262,16 +275,14 @@ impl CompletionProvider {
             ("emit", "emit(event, data)", "Emit event", "builtin"),
         ]
         .into_iter()
-        .map(|(func, usage, desc, module)| {
-            CompletionItem {
-                label: func.to_string(),
-                kind: Some(CompletionItemKind::FUNCTION),
-                detail: Some(format!("{} - {}", module, usage)),
-                documentation: Some(Documentation::String(desc.to_string())),
-                insert_text: Some(format!("{}($1)", func)),
-                insert_text_format: Some(InsertTextFormat::SNIPPET),
-                ..Default::default()
-            }
+        .map(|(func, usage, desc, module)| CompletionItem {
+            label: func.to_string(),
+            kind: Some(CompletionItemKind::FUNCTION),
+            detail: Some(format!("{} - {}", module, usage)),
+            documentation: Some(Documentation::String(desc.to_string())),
+            insert_text: Some(format!("{}($1)", func)),
+            insert_text_format: Some(InsertTextFormat::SNIPPET),
+            ..Default::default()
         })
         .collect()
     }
@@ -300,7 +311,9 @@ impl CompletionProvider {
                 label: "chain".to_string(),
                 kind: Some(CompletionItemKind::MODULE),
                 detail: Some("Blockchain context".to_string()),
-                documentation: Some(Documentation::String("Access chain.id and chain.name".to_string())),
+                documentation: Some(Documentation::String(
+                    "Access chain.id and chain.name".to_string(),
+                )),
                 insert_text: Some("chain.".to_string()),
                 ..Default::default()
             },
@@ -308,7 +321,9 @@ impl CompletionProvider {
                 label: "msg".to_string(),
                 kind: Some(CompletionItemKind::MODULE),
                 detail: Some("Message context".to_string()),
-                documentation: Some(Documentation::String("Access msg.sender, msg.value, msg.data".to_string())),
+                documentation: Some(Documentation::String(
+                    "Access msg.sender, msg.value, msg.data".to_string(),
+                )),
                 insert_text: Some("msg.".to_string()),
                 ..Default::default()
             },
@@ -316,7 +331,9 @@ impl CompletionProvider {
                 label: "tx".to_string(),
                 kind: Some(CompletionItemKind::MODULE),
                 detail: Some("Transaction context".to_string()),
-                documentation: Some(Documentation::String("Access tx.hash and tx.timestamp".to_string())),
+                documentation: Some(Documentation::String(
+                    "Access tx.hash and tx.timestamp".to_string(),
+                )),
                 insert_text: Some("tx.".to_string()),
                 ..Default::default()
             },
@@ -334,16 +351,13 @@ impl CompletionProvider {
             ("U256", "256-bit unsigned integer"),
         ]
         .into_iter()
-        .map(|(typ, desc)| {
-            CompletionItem {
-                label: typ.to_string(),
-                kind: Some(CompletionItemKind::TYPE_PARAMETER),
-                detail: Some(desc.to_string()),
-                insert_text: Some(typ.to_string()),
-                ..Default::default()
-            }
+        .map(|(typ, desc)| CompletionItem {
+            label: typ.to_string(),
+            kind: Some(CompletionItemKind::TYPE_PARAMETER),
+            detail: Some(desc.to_string()),
+            insert_text: Some(typ.to_string()),
+            ..Default::default()
         })
         .collect()
     }
 }
-

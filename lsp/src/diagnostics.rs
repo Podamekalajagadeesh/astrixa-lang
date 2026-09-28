@@ -1,6 +1,6 @@
+use std::collections::HashSet;
 use tower_lsp::lsp_types::*;
 use tower_lsp::Client;
-use std::collections::HashSet;
 
 /// DiagnosticsEngine provides human-friendly, actionable error messages
 /// Philosophy: Errors should be calm, clear, and helpful
@@ -31,22 +31,24 @@ impl DiagnosticsEngine {
         }
 
         // Send diagnostics to client
-        let uri_parsed: Url = uri.parse().unwrap_or_else(|_| {
-            Url::from_file_path("/dev/null").unwrap()
-        });
-        
-        client.publish_diagnostics(uri_parsed, diagnostics, None).await;
+        let uri_parsed: Url = uri
+            .parse()
+            .unwrap_or_else(|_| Url::from_file_path("/dev/null").unwrap());
+
+        client
+            .publish_diagnostics(uri_parsed, diagnostics, None)
+            .await;
     }
 
     /// Check for syntax errors with helpful messages
     fn check_syntax(&self, text: &str) -> Option<Vec<Diagnostic>> {
         let mut errors = Vec::new();
         let lines: Vec<&str> = text.lines().collect();
-        
+
         for (line_idx, line) in lines.iter().enumerate() {
             let line_num = line_idx as u32;
             let trimmed = line.trim();
-            
+
             // Malformed function definitions
             if trimmed.starts_with("fn ") {
                 if !trimmed.contains('(') {
@@ -58,7 +60,8 @@ impl DiagnosticsEngine {
                         "Function needs parentheses. Try: fn name(...) { }".to_string(),
                         DiagnosticSeverity::ERROR,
                     ));
-                } else if trimmed.contains('(') && !trimmed.contains(')') && !trimmed.ends_with(',') {
+                } else if trimmed.contains('(') && !trimmed.contains(')') && !trimmed.ends_with(',')
+                {
                     let col = line.find('(').unwrap_or(0) as u32;
                     errors.push(self.create_diagnostic(
                         line_num,
@@ -71,7 +74,8 @@ impl DiagnosticsEngine {
             }
 
             // Incomplete let statements
-            if trimmed.starts_with("let ") && !trimmed.contains('=') && !line_idx + 1 < lines.len() {
+            if trimmed.starts_with("let ") && !trimmed.contains('=') && !line_idx + 1 < lines.len()
+            {
                 let col = line.find("let ").unwrap_or(0) as u32;
                 errors.push(self.create_diagnostic(
                     line_num,
@@ -100,11 +104,12 @@ impl DiagnosticsEngine {
             }
 
             // Missing semicolons in certain contexts
-            if (trimmed.starts_with("let ") || trimmed.starts_with("return ")) 
-                && !trimmed.ends_with(';') 
-                && !trimmed.ends_with('{') 
-                && !trimmed.ends_with('}') 
-                && !trimmed.is_empty() {
+            if (trimmed.starts_with("let ") || trimmed.starts_with("return "))
+                && !trimmed.ends_with(';')
+                && !trimmed.ends_with('{')
+                && !trimmed.ends_with('}')
+                && !trimmed.is_empty()
+            {
                 // This is a warning, not an error (ASTRIXA may allow optional semicolons)
                 errors.push(self.create_diagnostic(
                     line_num,
@@ -153,24 +158,28 @@ impl DiagnosticsEngine {
             }
         }
 
-        if errors.is_empty() { None } else { Some(errors) }
+        if errors.is_empty() {
+            None
+        } else {
+            Some(errors)
+        }
     }
 
     /// Check for semantic errors (types, undefined variables)
     fn check_semantics(&self, text: &str) -> Option<Vec<Diagnostic>> {
         let mut errors = Vec::new();
         let lines: Vec<&str> = text.lines().collect();
-        
+
         // Track defined variables
         let mut defined_vars: HashSet<String> = HashSet::new();
         defined_vars.insert("chain".to_string());
         defined_vars.insert("msg".to_string());
         defined_vars.insert("tx".to_string());
-        
+
         for (line_idx, line) in lines.iter().enumerate() {
             let line_num = line_idx as u32;
             let trimmed = line.trim();
-            
+
             // Track let bindings
             if trimmed.starts_with("let ") {
                 if let Some(name_part) = trimmed.strip_prefix("let ") {
@@ -202,7 +211,7 @@ impl DiagnosticsEngine {
                 if parts.len() >= 2 {
                     let left_has_quote = parts[0].contains('"');
                     let right_has_quote = parts[1].contains('"');
-                    
+
                     if left_has_quote != right_has_quote {
                         if let Some(col) = line.find(" + ") {
                             errors.push(self.create_diagnostic(
@@ -233,29 +242,36 @@ impl DiagnosticsEngine {
             // AI operations validation
             if trimmed.contains("ai.infer") && !trimmed.contains("ai.model(") {
                 if let Some(col) = line.find("ai.infer") {
-                    errors.push(self.create_diagnostic(
-                        line_num,
-                        col as u32,
-                        (col + 8) as u32,
-                        "ai.infer() needs a model. Use ai.infer(ai.model(\"name\"), text)".to_string(),
-                        DiagnosticSeverity::ERROR,
-                    ));
+                    errors.push(
+                        self.create_diagnostic(
+                            line_num,
+                            col as u32,
+                            (col + 8) as u32,
+                            "ai.infer() needs a model. Use ai.infer(ai.model(\"name\"), text)"
+                                .to_string(),
+                            DiagnosticSeverity::ERROR,
+                        ),
+                    );
                 }
             }
         }
 
-        if errors.is_empty() { None } else { Some(errors) }
+        if errors.is_empty() {
+            None
+        } else {
+            Some(errors)
+        }
     }
 
     /// Check for best practices and provide helpful hints
     fn check_best_practices(&self, text: &str) -> Option<Vec<Diagnostic>> {
         let mut warnings = Vec::new();
         let lines: Vec<&str> = text.lines().collect();
-        
+
         for (line_idx, line) in lines.iter().enumerate() {
             let line_num = line_idx as u32;
             let trimmed = line.trim();
-            
+
             // Unused imports
             if trimmed.starts_with("import ") {
                 // Future enhancement: track import usage for unused import hints
@@ -263,13 +279,12 @@ impl DiagnosticsEngine {
 
             // Long function detection
             if trimmed.starts_with("fn ") {
-                let mut fn_lines = 0;
-                for i in line_idx..lines.len() {
-                    fn_lines += 1;
-                    if lines[i].trim() == "}" {
-                        break;
-                    }
-                }
+                // Count through to the closing brace, including it, and fall
+                // back to the rest of the file when the brace never arrives.
+                let fn_lines = match lines[line_idx..].iter().position(|line| line.trim() == "}") {
+                    Some(offset) => offset + 1,
+                    None => lines.len() - line_idx,
+                };
                 if fn_lines > 50 {
                     warnings.push(self.create_diagnostic(
                         line_num,
@@ -286,7 +301,12 @@ impl DiagnosticsEngine {
                 if let Some(name_start) = trimmed.find("fn ") {
                     if let Some(name_end) = trimmed.find('(') {
                         let fn_name = &trimmed[name_start + 3..name_end].trim();
-                        if fn_name.chars().next().map(|c| c.is_uppercase()).unwrap_or(false) {
+                        if fn_name
+                            .chars()
+                            .next()
+                            .map(|c| c.is_uppercase())
+                            .unwrap_or(false)
+                        {
                             warnings.push(self.create_diagnostic(
                                 line_num,
                                 (name_start + 3) as u32,
@@ -300,7 +320,11 @@ impl DiagnosticsEngine {
             }
         }
 
-        if warnings.is_empty() { None } else { Some(warnings) }
+        if warnings.is_empty() {
+            None
+        } else {
+            Some(warnings)
+        }
     }
 
     /// Create a diagnostic with proper range
@@ -327,23 +351,6 @@ impl DiagnosticsEngine {
             message,
             source: Some("astrixa".to_string()),
             ..Default::default()
-        }
-    }
-}
-                },
-                end: Position {
-                    line,
-                    character: column,
-                },
-            },
-            severity: Some(severity),
-            code: None,
-            code_description: None,
-            source: Some("astrixa".to_string()),
-            message,
-            related_information: None,
-            tags: None,
-            data: None,
         }
     }
 }

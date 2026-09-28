@@ -1,5 +1,4 @@
 use tower_lsp::lsp_types::*;
-use std::collections::HashMap;
 
 pub struct SymbolProvider;
 
@@ -8,9 +7,21 @@ impl SymbolProvider {
         SymbolProvider
     }
 
-    pub async fn get_definition_location(&self, text: &str, position: Position) -> Option<Location> {
+    /// Locate where `word` is defined in the same document.
+    ///
+    /// `uri` is the document being searched, not a path: a `Location` has to
+    /// name the file it points into, and the provider only ever searches the one
+    /// document the editor has open. It used to fabricate `file:///dev/null`
+    /// here, so "go to definition" reported a range and then sent the editor to
+    /// the wrong file.
+    pub async fn get_definition_location(
+        &self,
+        text: &str,
+        position: Position,
+        uri: &Url,
+    ) -> Option<Location> {
         let lines: Vec<&str> = text.lines().collect();
-        
+
         if position.line as usize >= lines.len() {
             return None;
         }
@@ -21,13 +32,20 @@ impl SymbolProvider {
         // Find word at cursor
         if let Some(word) = self.get_word_at_position(line, character) {
             // Find definition of this word in the document
-            self.find_definition(&word, &lines)
+            self.find_definition(&word, &lines, uri)
         } else {
             None
         }
     }
 
-    pub async fn get_document_symbols(&self, text: &str) -> Vec<SymbolInformation> {
+    // `SymbolInformation::deprecated` is superseded by `tags`, but it is not
+    // optional at the type level in this version of `lsp-types`: the struct
+    // derives neither `Default` nor `Deserialize` with a default, so a literal
+    // that omits it does not compile. `None` is the accurate value here - none
+    // of these symbols is deprecated - so the field is named deliberately
+    // rather than papered over with a crate-wide allow.
+    #[allow(deprecated)]
+    pub async fn get_document_symbols(&self, text: &str, uri: &Url) -> Vec<SymbolInformation> {
         let mut symbols = Vec::new();
         let lines: Vec<&str> = text.lines().collect();
 
@@ -41,7 +59,7 @@ impl SymbolProvider {
                         name,
                         kind: SymbolKind::FUNCTION,
                         location: Location {
-                            uri: Url::from_file_path("/dev/null").unwrap(),
+                            uri: uri.clone(),
                             range: Range {
                                 start: Position {
                                     line: line_idx as u32,
@@ -67,7 +85,7 @@ impl SymbolProvider {
                         name,
                         kind: SymbolKind::VARIABLE,
                         location: Location {
-                            uri: Url::from_file_path("/dev/null").unwrap(),
+                            uri: uri.clone(),
                             range: Range {
                                 start: Position {
                                     line: line_idx as u32,
@@ -93,7 +111,7 @@ impl SymbolProvider {
                         name,
                         kind: SymbolKind::CLASS,
                         location: Location {
-                            uri: Url::from_file_path("/dev/null").unwrap(),
+                            uri: uri.clone(),
                             range: Range {
                                 start: Position {
                                     line: line_idx as u32,
@@ -125,14 +143,18 @@ impl SymbolProvider {
         let mut end = pos;
 
         // Expand left
-        while start > 0 && (line.chars().nth(start - 1).unwrap().is_alphanumeric() || 
-                           line.chars().nth(start - 1).unwrap() == '_') {
+        while start > 0
+            && (line.chars().nth(start - 1).unwrap().is_alphanumeric()
+                || line.chars().nth(start - 1).unwrap() == '_')
+        {
             start -= 1;
         }
 
         // Expand right
-        while end < line.len() && (line.chars().nth(end).unwrap().is_alphanumeric() || 
-                                   line.chars().nth(end).unwrap() == '_') {
+        while end < line.len()
+            && (line.chars().nth(end).unwrap().is_alphanumeric()
+                || line.chars().nth(end).unwrap() == '_')
+        {
             end += 1;
         }
 
@@ -143,14 +165,14 @@ impl SymbolProvider {
         }
     }
 
-    fn find_definition(&self, word: &str, lines: &[&str]) -> Option<Location> {
+    fn find_definition(&self, word: &str, lines: &[&str], uri: &Url) -> Option<Location> {
         for (line_idx, line) in lines.iter().enumerate() {
             // Check function definitions
             if line.trim().starts_with("fn ") && line.contains(word) {
                 if let Some(fn_name) = self.extract_function_name(line.trim()) {
                     if fn_name == word {
                         return Some(Location {
-                            uri: Url::from_file_path("/dev/null").unwrap(),
+                            uri: uri.clone(),
                             range: Range {
                                 start: Position {
                                     line: line_idx as u32,
@@ -171,7 +193,7 @@ impl SymbolProvider {
                 if let Some(var_name) = self.extract_variable_name(line.trim()) {
                     if var_name == word {
                         return Some(Location {
-                            uri: Url::from_file_path("/dev/null").unwrap(),
+                            uri: uri.clone(),
                             range: Range {
                                 start: Position {
                                     line: line_idx as u32,
@@ -211,7 +233,7 @@ impl SymbolProvider {
             let before_eq = after_type.split('=').next()?;
             return Some(before_eq.trim().to_string());
         }
-        
+
         if let Some(after_struct) = line.strip_prefix("struct ") {
             let before_brace = after_struct.split('{').next()?;
             return Some(before_brace.trim().to_string());
