@@ -36,13 +36,18 @@ For a guided first run, use:
 
 ## Features
 
-✅ **AI-native** — Built-in sentiment analysis, embeddings, classification (deterministic & safe)  
-✅ **Web3-native** — Smart contracts, gas metering, blockchain primitives included  
+✅ **AI-native** — Built-in sentiment analysis, embeddings, classification, with a runtime that names the provider that answered  
 ✅ **WASM-based** — Compiles to WebAssembly, runs anywhere (browsers, servers, edge)  
 ✅ **Capability-secured** — Fine-grained permissions for filesystem, network, AI operations  
-✅ **Memory-safe** — Type safety at compile time, no runtime errors  
-✅ **Fast compilation** — Rust-powered compiler with optimized output  
+✅ **Fast compilation** — Rust-powered compiler  
 ✅ **Validated workflow** — Primary AI approval example covered by regression tests
+
+🚧 **Web3-native** — *not yet.* The language has no `U256`, no `Address` type, and
+no way to read a field such as `msg.sender` or a string-keyed `state` map, so no
+contract example compiles. The ones that come closest are in
+[`examples/wip/`](examples/wip/README.md), each with the reason it does not build
+yet. There is no gas metering: the code for it was removed, because it measured
+the interpreter that was also removed.
 
 ---
 
@@ -50,14 +55,17 @@ For a guided first run, use:
 
 | Component | Status |
 |--------|--------|
-| Language core | ✅ Alpha |
+| Language core | ✅ Alpha — loops, `break`/`continue`, arrays, type annotations, `import` |
 | WASM backend | ✅ Alpha |
 | Standard library | 🧪 Experimental |
-| CLI | 🧪 Experimental |
+| CLI | 🧪 Experimental — exercised end to end in CI |
+| LSP | ✅ Working — protocol tests drive the real binary over its pipes |
+| Browser playground | ✅ Working — runs the compiler in the page, driven in CI by headless Chrome |
+| Module imports | ✅ Working — `import`/`export`, with two real stdlib modules |
+| Contract language | 🚧 Not implemented |
 | VS Code extension | 🚧 Planned |
-| LSP | 🚧 Planned |
 | Package manager | 🚧 Planned |
-| Playground | 🚧 Planned |
+| Freeing array memory | 🚧 Not implemented — the allocator only grows |
 
 ---
 
@@ -70,7 +78,9 @@ For a guided first run, use:
 3. Read the introduction and examples guide for the broader context.
 
 ### Prerequisites
-- **Rust 1.70+** — [Install Rust](https://rustup.rs/)
+- **Rust stable** — [Install Rust](https://rustup.rs/). CI builds with `stable`,
+  and the formatting and lint gates both move with the toolchain, so a pinned old
+  version is not the same thing as a known-good build
 - **Node.js 16+** — [Install Node.js](https://nodejs.org/)
 - **Git** — [Install Git](https://git-scm.com/)
 
@@ -185,29 +195,52 @@ fn main {
 }
 ```
 
-### Smart Contract with AI
+### What the contract language will look like
+
+Not yet implemented, and shown here so the intended shape is on the record
+rather than implied. This program does **not** compile: there is no `U256`, no
+`Address`, no `msg.sender`, and no string-keyed `state` map. Five examples that
+get this far are in [`examples/wip/`](examples/wip/README.md), each with the
+specific thing it is waiting on.
+
 ```astrixa
+// Intended syntax - not implemented
 contract SmartTransfer {
-  state balances: map<Address, U256>
-  
-  fn transfer(to: Address, amount: U256, reason: string) {
-    // AI: Analyze transaction reason
-    let sentiment = ai.sentiment(reason)
-    
-    // Smart contract: Check balance
-    if balances[tx.sender] < amount {
-      panic("Insufficient balance")
+    state balances: map<Address, U256>
+
+    fn transfer(to: Address, amount: U256, reason: string) {
+        let sentiment = ai.sentiment(reason)
+        if balances[tx.sender] < amount {
+            panic("Insufficient balance")
+        }
+        balances[tx.sender] -= amount
+        balances[to] += amount
     }
-    
-    // Only proceed if reason has positive sentiment
-    if sentiment == "positive" {
-      balances[tx.sender] -= amount
-      balances[to] += amount
-      print("Transfer approved and recorded!")
-    }
-  }
 }
 ```
+
+### Arrays and loops
+
+This one compiles, and runs:
+
+```astrixa
+fn main {
+    let xs = [0, 0, 0, 0, 0]
+    for i in 0..5 {
+        xs[i] = i * i
+    }
+    for i in 0..5 {
+        if i == 3 {
+            continue
+        }
+        println(xs[i])
+    }
+}
+```
+
+Arrays hold integers and do not nest. Indexing is not bounds-checked, and the
+allocator never frees — see [STATUS_REFERENCE.md](docs/STATUS_REFERENCE.md) for
+the full list of what the language does and does not do.
 
 ---
 
@@ -217,7 +250,7 @@ contract SmartTransfer {
 - [Syntax Guide](design/syntax.md) — Language syntax
 - [Type System](docs/TYPE_SYSTEM.md) — Type safety
 - [Standard Library](docs/STDLIB_QUICKSTART.md) — Built-in functions
-- [Examples](EXAMPLES.md) — More examples
+- [Examples](docs/EXAMPLES.md) — More examples
 - [Documentation Index](docs/DOCUMENTATION_INDEX.md) — All documentation
 
 ---
@@ -234,5 +267,5 @@ Licensed under the MIT License. See [LICENSE](LICENSE) for details.
 
 ---
 
-*ASTRIXA: One language for Web, Web3, and AI* | v0.1.0 | [GitHub](https://github.com/Podamekalajagadeesh/astrixa-lang)
+*ASTRIXA: An experimental language for secure, auditable AI-assisted workflows* | v0.2.0-dev | [GitHub](https://github.com/Podamekalajagadeesh/astrixa-lang)
 
