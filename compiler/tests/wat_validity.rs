@@ -1,0 +1,252 @@
+//! WebAssembly validity oracle.
+//!
+//! The other integration tests assert that generated WAT *contains* certain
+//! substrings. That is satisfied by string literals appearing in comments, so
+//! it cannot distinguish a valid module from garbage.
+//!
+//! These tests instead run each program through the real pipeline
+//! (lexer -> parser -> typechecker -> lowering -> optimizer -> codegen) and
+//! assert the result is a *valid* WebAssembly module. A wrong branch depth, an
+//! unbalanced operand stack, or a call to an undefined function all fail here.
+//!
+//! Note: `wat::parse_str` only encodes text to binary; it does not validate.
+//! Validation requires `wasmparser::Validator`, which is what actually checks
+//! label depths and operand stack types.
+
+use astrixa::pipeline::compile_to_wat;
+use wasmparser::{Validator, WasmFeatures};
+
+/// Compile ASTRIXA source all the way to WAT, panicking with a useful message
+/// if any stage rejects the input.
+fn compile(source: &str) -> String {
+    compile_to_wat(source, None)
+        .unwrap_or_else(|e| panic!("compilation failed: {e}\n--- source ---\n{source}"))
+}
+
+/// The oracle: the WAT must encode to a module that passes full WebAssembly
+/// validation.
+#[track_caller]
+fn assert_valid(source: &str) {
+    let wat = compile(source);
+    validate_wat("<inline>", &wat);
+}
+
+/// Validate an already-generated module, labelling failures with `label`.
+#[track_caller]
+fn validate_wat(label: &str, wat: &str) {
+    let wasm = wat::parse_str(wat).unwrap_or_else(|e| {
+        panic!("[{label}] WAT failed to encode: {e}\n--- generated wat ---\n{wat}")
+    });
+
+    if let Err(err) = Validator::new_with_features(WasmFeatures::all()).validate_all(&wasm) {
+        panic!("[{label}] generated WAT is invalid: {err}\n--- generated wat ---\n{wat}");
+    }
+}
+
+#[test]
+fn arithmetic_produces_valid_module() {
+    assert_valid(
+        r#"
+        fn add(a, b) {
+            return a + b
+        }
+        fn main {
+            let x = add(20, 22)
+        }
+        "#,
+    );
+}
+
+#[test]
+fn string_print_produces_valid_module() {
+    assert_valid(
+        r#"
+        fn main {
+            print("hello astrixa")
+        }
+        "#,
+    );
+}
+
+#[test]
+fn early_return_produces_valid_module() {
+    assert_valid(
+        r#"
+        fn classify(n) {
+            if n == 1 {
+                return 90
+            }
+            return 40
+        }
+        fn main {
+            let score = classify(1)
+        }
+        "#,
+    );
+}
+
+#[test]
+fn if_else_produces_valid_module() {
+    assert_valid(
+        r#"
+        fn main {
+            let approved = true
+            if approved {
+                print("Decision: APPROVE")
+            } else {
+                print("Decision: REJECT")
+            }
+        }
+        "#,
+    );
+}
+
+#[test]
+fn while_loop_produces_valid_module() {
+    assert_valid(
+        r#"
+        fn main {
+            let i = 0
+            while i < 10 {
+                i = i + 1
+            }
+        }
+        "#,
+    );
+}
+
+#[test]
+fn nested_if_inside_while_produces_valid_module() {
+    assert_valid(
+        r#"
+        fn main {
+            let i = 0
+            while i < 10 {
+                if i == 5 {
+                    print("five")
+                }
+                i = i + 1
+            }
+        }
+        "#,
+    );
+}
+
+#[test]
+fn multiple_functions_with_strings_produce_valid_module() {
+    // Regression guard: the data section and the per-function string
+    // allocator must agree on offsets, otherwise this module would decode
+    // garbage even though it validates.
+    assert_valid(
+        r#"
+        fn greet {
+            print("first function body")
+        }
+        fn farewell {
+            print("second function body")
+        }
+        fn main {
+            greet()
+            farewell()
+        }
+        "#,
+    );
+}
+
+/// Every example the compiler accepts must produce a module that validates.
+///
+/// Examples that fail to compile are reported as skipped rather than silently
+/// ignored, so that a newly broken example is visible in the test output.
+/// The examples the compiler cannot compile yet, with the reason.
+///
+/// `contract` and `state` declarations are accepted, but a method may not yet
+/// take typed parameters, and a `state` declaration is dropped rather than
+/// lowered to storage. The contract examples below all hit one of those. The
+/// rest need `use`/package resolution, which the loader does not yet feed into
+/// the pipeline.
+///
+/// They are listed rather than silently skipped: an unlisted example that fails
+/// to compile fails this test, so a broken example cannot be added unnoticed. An
+/// entry should be deleted from this list as soon as its example compiles, and
+/// that deletion is the point at which the example becomes covered.
+const KNOWN_UNCOMPILABLE_EXAMPLES: &[(&str, &str)] = &[
+    (
+        "contract_with_ai_advanced.ax",
+        "contract methods take typed parameters",
+    ),
+    (
+        "defi_portfolio_demo.ax",
+        "contract methods take typed parameters",
+    ),
+    ("main.ax", "not a standalone program; needs checking"),
+    ("package_usage_example.ax", "no `use`/package resolution"),
+    (
+        "smart_contract_token.ax",
+        "contract methods take typed parameters",
+    ),
+    (
+        "wallet_contract.ax",
+        "contract methods take typed parameters",
+    ),
+];
+
+#[test]
+fn all_compilable_examples_produce_valid_modules() {
+    use std::collections::HashSet;
+
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples");
+    let mut checked = 0usize;
+    // Which allowlist entries were actually hit, keyed by the 'static name so
+    // it can be compared against the list afterwards.
+    let mut still_broken: HashSet<&'static str> = HashSet::new();
+    let mut regressions: Vec<String> = Vec::new();
+
+    let mut entries: Vec<_> = std::fs::read_dir(&dir)
+        .expect("examples directory should exist")
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.extension().map(|e| e == "ax").unwrap_or(false))
+        .collect();
+    entries.sort();
+
+    for path in entries {
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        let source = std::fs::read_to_string(&path).expect("example should be readable");
+
+        match compile_to_wat(&source, Some(&name)) {
+            Ok(wat) => {
+                validate_wat(&name, &wat);
+                checked += 1;
+            }
+            Err(e) => match KNOWN_UNCOMPILABLE_EXAMPLES.iter().find(|(n, _)| *n == name) {
+                Some((listed, _)) => {
+                    still_broken.insert(listed);
+                }
+                None => regressions.push(format!("{name}: {e}")),
+            },
+        }
+    }
+
+    assert!(
+        checked > 0,
+        "no example compiled, so this test proved nothing"
+    );
+
+    // An example that starts compiling should leave the list, so a stale entry
+    // is reported rather than tolerated: it means the example is now covered
+    // and the comment justifying its absence is out of date.
+    for (name, reason) in KNOWN_UNCOMPILABLE_EXAMPLES {
+        assert!(
+            still_broken.contains(name),
+            "[{name}] is listed as uncompilable ({reason}) but it now compiles; \
+             remove it from KNOWN_UNCOMPILABLE_EXAMPLES so it is validated"
+        );
+    }
+
+    assert!(
+        regressions.is_empty(),
+        "these examples do not compile and are not listed in \
+         KNOWN_UNCOMPILABLE_EXAMPLES:\n  {}",
+        regressions.join("\n  ")
+    );
+}

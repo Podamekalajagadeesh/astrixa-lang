@@ -4,8 +4,8 @@ use std::process::Command;
 
 #[test]
 fn e2e_ai_transaction_approval_workflow() {
-    let example_src = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../examples/ai_transaction_approval.ax");
+    let example_src =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../examples/ai_transaction_approval.ax");
 
     let mut temp_src = std::env::temp_dir();
     temp_src.push("astrixa_e2e_example.ax");
@@ -14,7 +14,11 @@ fn e2e_ai_transaction_approval_workflow() {
     let mut bin_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     bin_path.push("target");
     bin_path.push("debug");
-    bin_path.push(if cfg!(windows) { "astrixa.exe" } else { "astrixa" });
+    bin_path.push(if cfg!(windows) {
+        "astrixa.exe"
+    } else {
+        "astrixa"
+    });
 
     if !bin_path.exists() {
         let build_status = Command::new("cargo")

@@ -1,9 +1,9 @@
 // Minimal TypeChecker demo for assignment mismatch
 
+use astrixa::diagnostics::display_error;
 use astrixa::lexer::Lexer;
 use astrixa::parser::Parser;
 use astrixa::typechecker::TypeChecker;
-use astrixa::diagnostics::display_error;
 
 fn main() {
     let source = r#"

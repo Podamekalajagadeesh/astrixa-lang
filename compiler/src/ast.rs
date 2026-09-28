@@ -15,16 +15,16 @@ pub enum Expr {
     Bool(bool),
     String(String),
     Identifier(String),
-    Call(String, Vec<Expr>), // Function call: name, arguments
+    Call(String, Vec<Expr>),               // Function call: name, arguments
     ModuleCall(String, String, Vec<Expr>), // STEP 49: module.function(args)
-    
+
     // Binary operators (STEP 43)
     Add(Box<Expr>, Box<Expr>),
     Sub(Box<Expr>, Box<Expr>),
     Mul(Box<Expr>, Box<Expr>),
     Div(Box<Expr>, Box<Expr>),
     Mod(Box<Expr>, Box<Expr>),
-    
+
     // Comparison operators (STEP 43)
     Eq(Box<Expr>, Box<Expr>),
     Ne(Box<Expr>, Box<Expr>),
@@ -32,7 +32,7 @@ pub enum Expr {
     Le(Box<Expr>, Box<Expr>),
     Gt(Box<Expr>, Box<Expr>),
     Ge(Box<Expr>, Box<Expr>),
-    Match(Box<Expr>, Vec<MatchArm>),  // match scrutinee { arms }
+    Match(Box<Expr>, Vec<MatchArm>), // match scrutinee { arms }
 }
 
 /// Match arm: pattern => body
@@ -52,37 +52,42 @@ pub enum Pattern {
 
 #[derive(Debug, Clone)]
 pub enum Stmt {
-    Import(String),    // STEP 49: import module_name
+    Import(String), // STEP 49: import module_name
     Function {
         name: String,
-        params: Vec<String>,  // STEP 46: Function parameters
+        params: Vec<String>, // STEP 46: Function parameters
         return_type: Type,
         body: Vec<Stmt>,
-        exported: bool,      // STEP 49: export fn
+        exported: bool, // STEP 49: export fn
     },
-    Expression(Expr),  // Expression statement
-    Let {              // Variable declaration
+    Expression(Expr), // Expression statement
+    Let {
+        // Variable declaration
         name: String,
         value: Expr,
     },
-    Assign {           // Variable assignment (NEW)
+    Assign {
+        // Variable assignment (NEW)
         name: String,
         value: Expr,
     },
-    If {               // If/Else statement
+    If {
+        // If/Else statement
         condition: Expr,
         then_body: Vec<Stmt>,
         else_body: Option<Vec<Stmt>>,
     },
-    While {            // While loop (NEW)
+    While {
+        // While loop (NEW)
         condition: Expr,
         body: Vec<Stmt>,
     },
-    Return(Expr),      // STEP 46: Return statement
-    Panic(Expr),       // STEP 48: Panic statement - explicit failure
-    TryCatch {         // try/catch error handling
+    Return(Expr), // STEP 46: Return statement
+    Panic(Expr),  // STEP 48: Panic statement - explicit failure
+    TryCatch {
+        // try/catch error handling
         try_body: Vec<Stmt>,
-        catch_var: Option<String>,  // Optional variable binding for caught error
+        catch_var: Option<String>, // Optional variable binding for caught error
         catch_body: Vec<Stmt>,
     },
 }

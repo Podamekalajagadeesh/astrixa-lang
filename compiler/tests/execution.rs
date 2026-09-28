@@ -1,0 +1,1029 @@
+//! Execution oracle.
+//!
+//! `wat_validity.rs` proves the generated module *validates*. That is not the
+//! same as proving it *behaves*: a module can be perfectly valid and still
+//! print the wrong thing, or read a string from the wrong offset.
+//!
+//! These tests instantiate the module in `wasmi`, wire up the same host
+//! functions the Node runtime in `runtime/run.js` provides, run `main`, and
+//! assert on the captured output. Nothing here depends on `wat2wasm` or any
+//! other external tool, so the check is hermetic.
+
+use wasmi::{Caller, Engine, Extern, Linker, Module, Store};
+
+/// Register one host import under `"env"`, failing the test if `wasmi` rejects
+/// the signature.
+///
+/// `func_wrap` returns a `Result` that the previous version of this harness
+/// discarded, which meant a mistyped or duplicated registration left the module
+/// quietly missing a host function. The symptom then appeared far from the
+/// cause: an "unknown import" at instantiation, or - worse - an import that did
+/// resolve but pointed at the wrong closure, so a test asserted against output
+/// the program never asked for.
+macro_rules! wrap {
+    ($linker:expr, $name:literal, $f:expr $(,)?) => {
+        $linker
+            .func_wrap("env", $name, $f)
+            .unwrap_or_else(|e| panic!("host import {} was rejected: {e}", $name));
+    };
+}
+
+/// What the host is pretending to be: the answers the AI builtins give back.
+///
+/// The Node runtimes return fixed mock text. A test can override these so a
+/// program can be shown to *follow* the answer it is given, rather than merely
+/// agreeing with whichever answer happens to be hardcoded in the mock.
+#[derive(Clone)]
+struct HostAnswers {
+    generation: String,
+    classification: String,
+}
+
+impl Default for HostAnswers {
+    fn default() -> Self {
+        Self {
+            generation: "a generated answer".to_string(),
+            classification: "positive".to_string(),
+        }
+    }
+}
+
+/// The host's side of the call: captured output plus the answers it gives.
+struct HostState {
+    output: String,
+    answers: HostAnswers,
+    /// Where the next host-written string goes.
+    ///
+    /// A bump cursor rather than a fixed address, matching the Node runtimes. A
+    /// single fixed offset means a second builtin call overwrites the first
+    /// call's result, so a test holding two host strings at once would compare
+    /// one against the other and quietly pass or fail for the wrong reason.
+    host_cursor: usize,
+}
+
+/// Read a NUL-terminated string the host wrote into the module's memory.
+///
+/// This is the shape `ai.generate` and the other builtins return: one address,
+/// no length, text terminated by a zero byte.
+fn decode_c_string(caller: &Caller<'_, HostState>, ptr: i32) -> String {
+    let memory = match caller.get_export("memory") {
+        Some(Extern::Memory(memory)) => memory,
+        _ => panic!("module did not export its memory"),
+    };
+    let bytes = memory.data(caller);
+    let start = (ptr as usize).min(bytes.len());
+    let end = bytes[start..]
+        .iter()
+        .position(|b| *b == 0)
+        .map(|offset| start + offset)
+        .unwrap_or(bytes.len());
+    String::from_utf8_lossy(&bytes[start..end]).into_owned()
+}
+
+fn print_cstr(mut caller: Caller<'_, HostState>, ptr: i32) {
+    let text = decode_c_string(&caller, ptr);
+    caller.data_mut().output.push_str(&text);
+}
+
+fn println_cstr(mut caller: Caller<'_, HostState>, ptr: i32) {
+    let text = decode_c_string(&caller, ptr);
+    caller.data_mut().output.push_str(&text);
+    caller.data_mut().output.push('\n');
+}
+
+/// Where host-written strings start, and the first address handed out.
+///
+/// A bump cursor starting here matches the Node runtimes. A single fixed offset
+/// means a second builtin call overwrites the first call's result, so a test
+/// holding two host strings at once would compare one against the other and pass
+/// or fail for the wrong reason. The module starts with a single 64KiB page, so
+/// the first allocation grows memory, exactly as the runtimes do.
+const HOST_STRING_OFFSET: usize = 65536;
+
+/// Write `text` plus a terminator into the module's memory and return its
+/// address, the way the AI and Web3 builtins hand strings back.
+fn write_host_string(caller: &mut Caller<'_, HostState>, text: &str) -> i32 {
+    let memory = match caller.get_export("memory") {
+        Some(Extern::Memory(memory)) => memory,
+        _ => panic!("module did not export its memory"),
+    };
+
+    let payload = text.as_bytes();
+    let needed = payload.len() + 1;
+    let start = caller.data().host_cursor;
+
+    // Sized before taking the mutable view, since growing reallocates the
+    // buffer and any outstanding borrow of it would dangle.
+    let available = memory.data(&*caller).len();
+    if start + needed > available {
+        let shortfall = start + needed - available;
+        let pages = shortfall.div_ceil(65536) as u64;
+        memory
+            .grow(&mut *caller, pages)
+            .expect("memory should grow to hold the host string");
+    }
+
+    {
+        let bytes = memory.data_mut(&mut *caller);
+        // Terminator first, so an empty result is still a valid empty string.
+        bytes[start] = 0;
+        bytes[start + 1..start + 1 + payload.len()].copy_from_slice(payload);
+        bytes[start + 1 + payload.len()] = 0;
+    }
+    caller.data_mut().host_cursor = start + needed;
+    (start + 1) as i32
+}
+
+/// Run an ASTRIXA program end to end and return everything it printed.
+fn run(source: &str) -> String {
+    run_with_answers(source, HostAnswers::default())
+}
+
+/// As [`run`], but with the host's AI answers under the test's control.
+///
+/// A mock that always says the same thing cannot show that a program's decision
+/// depends on what it was told. Overriding the answer is what turns "this
+/// output matches a transcript" into "this output follows the input".
+fn run_with_answers(source: &str, answers: HostAnswers) -> String {
+    let wat = astrixa::pipeline::compile_to_wat(source, None)
+        .unwrap_or_else(|e| panic!("compilation failed: {e}\n--- source ---\n{source}"));
+    let wasm = wat::parse_str(&wat).unwrap_or_else(|e| {
+        panic!("generated WAT failed to encode: {e}\n--- generated wat ---\n{wat}")
+    });
+
+    let engine = Engine::default();
+    let module = Module::new(&engine, &wasm[..]).expect("module should compile");
+
+    let mut store = Store::new(
+        &engine,
+        HostState {
+            output: String::new(),
+            answers,
+            host_cursor: HOST_STRING_OFFSET,
+        },
+    );
+    let mut linker = <Linker<HostState>>::new(&engine);
+
+    // Mirrors the signature codegen emits for `print_str`: (ptr, len).
+    wrap!(
+        linker,
+        "print_str",
+        |mut caller: Caller<'_, HostState>, ptr: i32, len: i32| {
+            let memory = match caller.get_export("memory") {
+                Some(Extern::Memory(memory)) => memory,
+                _ => panic!("module did not export its memory"),
+            };
+            let bytes = memory.data(&caller);
+            let start = (ptr as usize).min(bytes.len());
+            let end = start.saturating_add(len as usize).min(bytes.len());
+            let text = String::from_utf8_lossy(&bytes[start..end]).into_owned();
+            caller.data_mut().output.push_str(&text);
+        },
+    );
+
+    wrap!(
+        linker,
+        "println_str",
+        |mut caller: Caller<'_, HostState>, ptr: i32, len: i32| {
+            let memory = match caller.get_export("memory") {
+                Some(Extern::Memory(memory)) => memory,
+                _ => panic!("module did not export its memory"),
+            };
+            let bytes = memory.data(&caller);
+            let start = (ptr as usize).min(bytes.len());
+            let end = start.saturating_add(len as usize).min(bytes.len());
+            let text = String::from_utf8_lossy(&bytes[start..end]).into_owned();
+            caller.data_mut().output.push_str(&text);
+            caller.data_mut().output.push('\n');
+        },
+    );
+
+    // The integer forms take a single value, not a (ptr, len) pair.
+    wrap!(
+        linker,
+        "print_int",
+        |mut caller: Caller<'_, HostState>, value: i32| {
+            caller.data_mut().output.push_str(&value.to_string());
+        }
+    );
+    wrap!(
+        linker,
+        "println_int",
+        |mut caller: Caller<'_, HostState>, value: i32| {
+            caller.data_mut().output.push_str(&value.to_string());
+            caller.data_mut().output.push('\n');
+        }
+    );
+
+    // A string the host produced is passed as a bare pointer to a
+    // NUL-terminated buffer, so these read to the terminator.
+    wrap!(linker, "print_cstr", print_cstr);
+    wrap!(linker, "println_cstr", println_cstr);
+
+    // The AI builtins return a host string. Registering them here lets the
+    // tests below drive a program that uses them without depending on the
+    // Node runtime.
+    wrap!(
+        linker,
+        "ai_generate",
+        |mut caller: Caller<'_, HostState>, _ptr: i32, _len: i32| {
+            let text = caller.data().answers.generation.clone();
+            write_host_string(&mut caller, &text)
+        },
+    );
+    wrap!(
+        linker,
+        "ai_classify",
+        |mut caller: Caller<'_, HostState>, _ptr: i32, _len: i32| {
+            let text = caller.data().answers.classification.clone();
+            write_host_string(&mut caller, &text)
+        },
+    );
+
+    // Two int builtins, so the tests can show that `print` of a builtin call
+    // result lowers to the single-value import. The runtime implementations
+    // stand in for the real ones.
+    wrap!(linker, "abs", |n: i32| n.abs());
+    wrap!(linker, "len", |caller: Caller<'_, HostState>,
+                          ptr: i32|
+     -> i32 {
+        let memory = match caller.get_export("memory") {
+            Some(Extern::Memory(memory)) => memory,
+            _ => panic!("module did not export its memory"),
+        };
+        let bytes = memory.data(&caller);
+        let mut end = (ptr as usize).min(bytes.len());
+        while end < bytes.len() && bytes[end] != 0 {
+            end += 1;
+        }
+        (end - ptr as usize) as i32
+    },);
+
+    // Text equality, as codegen declares it: two (ptr, len) pairs.
+    wrap!(linker, "string_eq", |caller: Caller<'_, HostState>,
+                                a_ptr: i32,
+                                a_len: i32,
+                                b_ptr: i32,
+                                b_len: i32|
+     -> i32 {
+        if a_len != b_len {
+            return 0;
+        }
+        let memory = match caller.get_export("memory") {
+            Some(Extern::Memory(memory)) => memory,
+            _ => panic!("module did not export its memory"),
+        };
+        let bytes = memory.data(&caller);
+        let read = |ptr: i32, len: i32| -> Option<&[u8]> {
+            let start = (ptr.max(0) as usize).min(bytes.len());
+            let end = start.saturating_add(len.max(0) as usize);
+            bytes.get(start..end.min(bytes.len()))
+        };
+        match (read(a_ptr, a_len), read(b_ptr, b_len)) {
+            (Some(a), Some(b)) => i32::from(a == b),
+            _ => 0,
+        }
+    },);
+
+    let instance = linker
+        .instantiate_and_start(&mut store, &module)
+        .expect("module should instantiate against the provided imports");
+
+    instance
+        .get_typed_func::<(), i32>(&store, "main")
+        .expect("module should export main")
+        .call(&mut store, ())
+        .expect("main should run to completion");
+
+    let captured = store.data().output.clone();
+    captured
+}
+
+#[test]
+fn prints_string_literals() {
+    let output = run(r#"
+        fn main {
+            print("hello")
+        }
+        "#);
+    assert_eq!(output, "hello");
+}
+
+#[test]
+fn calling_a_callable_works_end_to_end() {
+    // `score` is stored, passed to `add`, and returned, so this exercises call,
+    // arithmetic, locals and the return path rather than a constant-folded no-op.
+    let output = run(r#"
+        fn add(a, b) {
+            return a + b
+        }
+        fn main {
+            let score = add(20, 22)
+            if score == 42 {
+                println("sum correct")
+            } else {
+                println("sum wrong")
+            }
+        }
+        "#);
+    assert_eq!(output, "sum correct\n");
+}
+
+#[test]
+fn print_of_a_non_string_is_rejected_with_a_clear_error() {
+    // Regression guard: `print` reaches the host as a (ptr, len) pair, so
+    // `print(score)` used to emit a module that failed WebAssembly validation
+    // with "expected i32 but nothing on stack". Unsupported types must be
+    // caught by the type checker instead of miscompiled.
+    let err = astrixa::pipeline::compile_to_wat(
+        r#"
+        fn main {
+            print(true)
+        }
+        "#,
+        None,
+    )
+    .expect_err("print of a bool should not compile");
+
+    let message = err.to_string();
+    assert!(
+        message.contains("'print' expects a string or int argument"),
+        "expected a readable diagnostic, got: {message}"
+    );
+}
+
+#[test]
+fn prints_integers() {
+    let output = run(r#"
+        fn main {
+            print(42)
+            println(7)
+        }
+        "#);
+    assert_eq!(output, "427\n");
+}
+
+#[test]
+fn prints_integers_from_variables_and_expressions() {
+    // The import is chosen from the argument's inferred type, so these have to
+    // resolve to the integer form as well.
+    let output = run(r#"
+        fn double(n) {
+            return n + n
+        }
+        fn main {
+            let score = 90
+            println(score)
+            println(double(21))
+        }
+        "#);
+    assert_eq!(output, "90\n42\n");
+}
+
+#[test]
+fn integers_and_strings_use_different_imports_in_one_module() {
+    // Both forms in a single function: the per-call decision has to hold when
+    // strings and integers are interleaved.
+    let output = run(r#"
+        fn main {
+            print("n=")
+            println(1)
+            print("s=")
+            println("one")
+        }
+        "#);
+    assert_eq!(output, "n=1\ns=one\n");
+}
+
+#[test]
+fn if_else_selects_the_correct_branch() {
+    let output = run(r#"
+        fn should_approve(score) {
+            if score > 75 {
+                return 1
+            }
+            return 0
+        }
+        fn main {
+            if should_approve(90) == 1 {
+                println("Decision: APPROVE")
+            } else {
+                println("Decision: REJECT")
+            }
+        }
+        "#);
+    assert_eq!(output, "Decision: APPROVE\n");
+}
+
+#[test]
+fn if_else_takes_the_else_branch() {
+    let output = run(r#"
+        fn should_approve(score) {
+            if score > 75 {
+                return 1
+            }
+            return 0
+        }
+        fn main {
+            if should_approve(40) == 1 {
+                println("Decision: APPROVE")
+            } else {
+                println("Decision: REJECT")
+            }
+        }
+        "#);
+    assert_eq!(output, "Decision: REJECT\n");
+}
+
+#[test]
+fn while_loop_runs_to_completion_and_mutates_state() {
+    let output = run(r#"
+        fn main {
+            let i = 0
+            while i < 5 {
+                i = i + 1
+            }
+            if i == 5 {
+                println("counted to five")
+            } else {
+                println("wrong count")
+            }
+        }
+        "#);
+    assert_eq!(output, "counted to five\n");
+}
+
+#[test]
+fn nested_loops_terminate() {
+    // Guards the `br` depth bookkeeping: the inner loop's back edge is
+    // `br 0` and its exit is `br_if 1`, both relative to a `block`+`loop`
+    // pair nested inside another `block`+`loop` pair.
+    let output = run(r#"
+        fn main {
+            let i = 0
+            let total = 0
+            while i < 3 {
+                let j = 0
+                while j < 2 {
+                    j = j + 1
+                }
+                i = i + 1
+            }
+            if i == 3 {
+                println("outer done")
+            } else {
+                println("outer stuck")
+            }
+        }
+        "#);
+    assert_eq!(output, "outer done\n");
+}
+
+#[test]
+fn strings_in_separate_functions_decode_correctly() {
+    // Regression guard for the string allocator: the data section and each
+    // function's constant pointers must agree, or this prints garbage.
+    let output = run(r#"
+        fn greet {
+            print("first")
+        }
+        fn farewell {
+            print("second")
+        }
+        fn main {
+            greet()
+            farewell()
+        }
+        "#);
+    assert_eq!(output, "firstsecond");
+}
+
+/// The flagship example, read from disk.
+fn primary_example() -> String {
+    std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../examples/ai_transaction_approval.ax"
+    ))
+    .expect("primary example should be readable")
+}
+
+#[test]
+fn a_host_string_is_printed_as_text_not_as_an_address() {
+    // `ai.generate` returns one pointer to a buffer the host wrote. Typing that
+    // as Int made `print(response)` lower to `print_int`, so the program
+    // printed the memory address - 2048 - instead of the generated text.
+    let output = run(r#"
+        fn main {
+            let response = ai.generate("Explain ASTRIXA in one sentence")
+            print(response)
+        }
+        "#);
+    assert_eq!(output, "a generated answer");
+}
+
+#[test]
+fn a_host_string_works_with_println_and_in_a_variable() {
+    // Same path through `println`, and through a `let` binding, so the decision
+    // holds once the value has been stored rather than used inline.
+    let output = run(r#"
+        fn main {
+            let sentiment = ai.classify("This is a positive review!")
+            println(sentiment)
+        }
+        "#);
+    assert_eq!(output, "positive\n");
+}
+
+#[test]
+fn a_host_string_and_a_literal_string_use_different_imports() {
+    // Interleaved in one function: a literal is a (ptr, len) pair and a host
+    // string is a bare pointer, so the two must not be confused.
+    let output = run(r#"
+        fn main {
+            print("sentiment: ")
+            println(ai.classify("great"))
+        }
+        "#);
+    assert_eq!(output, "sentiment: positive\n");
+}
+
+#[test]
+fn a_host_string_cannot_be_concatenated() {
+    // There is no length to concatenate with, so this has to be a diagnostic
+    // rather than a module that reads past the end of the buffer.
+    let err = astrixa::pipeline::compile_to_wat(
+        r#"
+        fn main {
+            let answer = "prefix: " + ai.generate("hello")
+            print(answer)
+        }
+        "#,
+        None,
+    )
+    .expect_err("concatenating a host string should not compile");
+
+    let message = err.to_string();
+    assert!(
+        message.contains("no length known at compile time"),
+        "expected a readable diagnostic, got: {message}"
+    );
+}
+
+#[test]
+fn primary_example_prints_the_approval_decision() {
+    // The workflow the README documents as the project's flagship.
+    let output = run(&primary_example());
+    assert!(
+        output.contains("Workflow: AI-assisted transaction approval"),
+        "unexpected output: {output}"
+    );
+    assert!(
+        output.contains("Transaction reason code: 1"),
+        "unexpected output: {output}"
+    );
+    assert!(
+        output.contains("Approval score: 90"),
+        "unexpected output: {output}"
+    );
+    assert!(
+        output.contains("Decision: APPROVE"),
+        "unexpected output: {output}"
+    );
+    assert!(
+        !output.contains("Decision: REJECT"),
+        "approved workflow should not print REJECT: {output}"
+    );
+}
+
+#[test]
+fn primary_example_reports_computed_values_not_hardcoded_ones() {
+    // The example used to `print("Approval score: 90")` and
+    // `print("Transaction reason code: 1")`, printing literals that merely
+    // matched what the code happened to compute. Every test that asserted on
+    // that output - here and in CI - passed even with the entire computation
+    // deleted, because the assertions were comparing literals to literals. The
+    // example claims to demonstrate a decision pipeline, so it has to actually
+    // run one.
+    //
+    // Asserting the expected output is not enough on its own: the same literal
+    // is also what a hardcoded example would print. So this test re-runs the
+    // unmodified example with a different input and requires the output to
+    // follow. A hardcoded transcript cannot pass both.
+    let original = primary_example();
+
+    let approved = run(&original);
+    assert!(
+        approved.contains("Transaction reason code: 1"),
+        "baseline run should report reason code 1: {approved}"
+    );
+    assert!(
+        approved.contains("Approval score: 90"),
+        "baseline run should report score 90: {approved}"
+    );
+
+    // Reason code 2 is not the one `analyze_reason` special-cases, so it scores
+    // 40 and falls below the approval threshold.
+    let rejected_source = original.replace("let reason_code = 1", "let reason_code = 2");
+    assert_ne!(
+        rejected_source, original,
+        "the example should bind `reason_code` in main, so the test can vary it"
+    );
+
+    let rejected = run(&rejected_source);
+    assert!(
+        rejected.contains("Transaction reason code: 2"),
+        "reported reason code should follow the input, not a literal: {rejected}"
+    );
+    assert!(
+        rejected.contains("Approval score: 40"),
+        "reported score should follow the computation, not a literal: {rejected}"
+    );
+    assert!(
+        rejected.contains("Decision: REJECT"),
+        "score 40 is below the threshold, so the decision should flip: {rejected}"
+    );
+    assert!(
+        !rejected.contains("Decision: APPROVE"),
+        "the rejected run should not approve: {rejected}"
+    );
+}
+
+#[test]
+fn the_primary_example_decision_follows_the_classifier_verdict() {
+    // The example is called "AI-assisted" and its header says the score is only
+    // left alone while the classifier says "positive". Until the classifier was
+    // on the decision path that was untrue: the program never asked the host
+    // anything, so every run of it - whatever a real classifier answered -
+    // produced the same transcript.
+    //
+    // The test runs the file unchanged and varies only the host's answer, so a
+    // version that ignored the verdict, or compared the wrong buffer, cannot
+    // pass both halves. The reason code is held at 1 the whole time, which is
+    // the case that would otherwise approve.
+    let source = primary_example();
+    assert!(
+        source.contains("ai.classify"),
+        "the flagship is meant to consult the classifier: {source}"
+    );
+
+    let cleared = run_with_answers(
+        &source,
+        HostAnswers {
+            classification: "positive".to_string(),
+            ..HostAnswers::default()
+        },
+    );
+    assert!(
+        cleared.contains("AI risk assessment: positive"),
+        "the run should report the verdict it was given: {cleared}"
+    );
+    assert!(
+        cleared.contains("Approval score: 90"),
+        "a cleared verdict should leave the reason-code score alone: {cleared}"
+    );
+    assert!(
+        cleared.contains("Decision: APPROVE"),
+        "score 90 is above the threshold, so it should approve: {cleared}"
+    );
+
+    let flagged = run_with_answers(
+        &source,
+        HostAnswers {
+            classification: "suspicious".to_string(),
+            ..HostAnswers::default()
+        },
+    );
+    assert!(
+        flagged.contains("AI risk assessment: suspicious"),
+        "the run should report the verdict it was given: {flagged}"
+    );
+    assert!(
+        flagged.contains("Approval score: 60"),
+        "a flagged verdict should cost 30 points, not be ignored: {flagged}"
+    );
+    assert!(
+        flagged.contains("Decision: REJECT"),
+        "score 60 is below the threshold, so the same reason code should now be \
+         rejected: {flagged}"
+    );
+    assert!(
+        !flagged.contains("Decision: APPROVE"),
+        "the flagged run should not approve: {flagged}"
+    );
+}
+
+#[test]
+fn printing_an_int_builtin_result_uses_the_int_import() {
+    // `abs` is declared as returning an int. Lowering did not consult the stdlib
+    // registry, so the type of `abs(x)` was unknown and `print` fell back to the
+    // two-value string import. The module then failed to encode with a bare
+    // "type mismatch in call, expected [i32, i32] but got [i32]" - a much worse
+    // way to learn that a number was being printed.
+    let output = run(r#"
+        fn main {
+            println(abs(0 - 42))
+        }
+        "#);
+    assert_eq!(output, "42\n");
+}
+
+#[test]
+fn printing_a_len_result_uses_the_int_import() {
+    // Same decision, one layer deeper: `len` of a host string returns a number,
+    // so `println` of it must also pick the single-value import.
+    let output = run(r#"
+        fn main {
+            let generated = ai.generate("a prompt")
+            println(len(generated))
+        }
+        "#);
+    assert_eq!(
+        output, "18\n",
+        "\"a generated answer\" is 18 bytes, so `len` should report 18"
+    );
+}
+
+#[test]
+fn string_concatenation_is_rejected() {
+    // A literal string reaches the host as a (ptr, len) pair while a local holds
+    // one slot, so the pair does not survive being stored and no concatenation
+    // is emitted. This used to compile: `println("hello" + "world")` printed
+    // `world` followed by uninitialised memory. Silently wrong output is worse
+    // than a refused program.
+    let err = astrixa::pipeline::compile_to_wat(
+        r#"
+        fn main {
+            println("hello" + "world")
+        }
+        "#,
+        None,
+    )
+    .expect_err("string concatenation should not compile");
+
+    let message = err.to_string();
+    assert!(
+        message.contains("string concatenation is not implemented"),
+        "expected a readable diagnostic, got: {message}"
+    );
+}
+
+#[test]
+fn len_of_a_string_literal_is_rejected() {
+    // `len` takes a single pointer and reads to the NUL terminator, but a
+    // literal arrives as a (ptr, len) pair with no terminator. This used to
+    // compile to a module that printed an empty line where the length belonged.
+    let err = astrixa::pipeline::compile_to_wat(
+        r#"
+        fn main {
+            println(len("hello"))
+        }
+        "#,
+        None,
+    )
+    .expect_err("len of a string literal should not compile");
+
+    let message = err.to_string();
+    assert!(
+        message.contains("does not accept a string literal"),
+        "expected a readable diagnostic, got: {message}"
+    );
+}
+
+#[test]
+fn a_rejected_comparison_names_the_operator_that_was_written() {
+    // The `==` and `!=` arms used to be one combined arm, so the diagnostic
+    // could only see the two operands. An operand is never itself a comparison,
+    // which meant every message said `==` - someone writing `!=` was told they
+    // had written `==`, pointing them at the wrong line.
+    for (source, expected) in [
+        (r#"fn main { if 1 == "a" { println(1) } }"#, "'==' requires"),
+        (r#"fn main { if 1 != "a" { println(1) } }"#, "'!=' requires"),
+    ] {
+        let err = astrixa::pipeline::compile_to_wat(source, None)
+            .expect_err("comparing a number to text should not compile");
+        let message = err.to_string();
+        assert!(
+            message.contains(expected),
+            "expected {expected:?} in the diagnostic, got: {message}"
+        );
+    }
+}
+
+#[test]
+fn len_of_a_host_string_is_allowed() {
+    // The counterpart to the rejection above: a host string is a single
+    // NUL-terminated pointer, so `len` is meaningful there and must keep
+    // working.
+    let output = run(r#"
+        fn main {
+            println(len(ai.classify("a positive review")))
+        }
+        "#);
+    assert_eq!(output, "8\n", "\"positive\" is 8 bytes");
+}
+
+#[test]
+fn two_literals_can_be_compared() {
+    let output = run(r#"
+        fn main {
+            if "approve" == "approve" {
+                println("same")
+            } else {
+                println("different")
+            }
+        }
+        "#);
+    assert_eq!(output, "same\n");
+}
+
+#[test]
+fn two_different_literals_are_not_equal() {
+    let output = run(r#"
+        fn main {
+            if "approve" == "reject" {
+                println("same")
+            } else {
+                println("different")
+            }
+        }
+        "#);
+    assert_eq!(output, "different\n");
+}
+
+#[test]
+fn equal_length_literals_with_different_bytes_are_not_equal() {
+    // "positive" and "negative" are both 8 bytes, so a comparison that only
+    // checked the lengths - or that compared nothing at all - would call them
+    // equal and print "same". Every other test here compares strings of
+    // different lengths, so none of them would notice that.
+    let output = run(r#"
+        fn main {
+            if "positive" == "negative" {
+                println("same")
+            } else {
+                println("different")
+            }
+        }
+        "#);
+    assert_eq!(output, "different\n");
+}
+
+#[test]
+fn a_host_string_of_equal_length_but_different_bytes_is_not_a_literal_match() {
+    // The same distinction on the path that has to materialise a length: the
+    // answer below is exactly as long as the literal it is compared against.
+    let answers = HostAnswers {
+        classification: "negative".to_string(),
+        ..HostAnswers::default()
+    };
+    let output = run_with_answers(
+        r#"
+        fn main {
+            let risk = ai.classify("a transaction description")
+            if risk == "positive" {
+                println("low risk")
+            } else {
+                println("needs review")
+            }
+        }
+        "#,
+        answers,
+    );
+    assert_eq!(output, "needs review\n");
+}
+
+#[test]
+fn not_equal_is_the_negation_of_equal() {
+    // `string_eq` reports 1 for equal, so `!=` is built on `i32.eqz` over that
+    // flag. If the negation were dropped, this would take the wrong branch.
+    let output = run(r#"
+        fn main {
+            if "approve" != "reject" {
+                println("different")
+            } else {
+                println("same")
+            }
+        }
+        "#);
+    assert_eq!(output, "different\n");
+}
+
+#[test]
+fn a_host_string_can_be_compared_against_a_literal() {
+    // The case that has no way to work without materialising the length: the
+    // host string is one bare pointer, the literal is a (ptr, len) pair, so the
+    // compiler has to ask the host how long the string is before it can compare.
+    let output = run(r#"
+        fn main {
+            let risk = ai.classify("a transaction description")
+            if risk == "positive" {
+                println("low risk")
+            } else {
+                println("needs review")
+            }
+        }
+        "#);
+    assert_eq!(output, "low risk\n");
+}
+
+#[test]
+fn a_host_string_comparison_follows_the_answer_the_host_gives() {
+    // The mock always says "positive", so asserting that one transcript matches
+    // proves nothing about whether the comparison is real. Changing only the
+    // host's answer has to change the branch: an implementation that ignored the
+    // result, or compared the wrong buffer, could not pass both halves.
+    let program = r#"
+        fn main {
+            let risk = ai.classify("a transaction description")
+            if risk == "positive" {
+                println("low risk")
+            } else {
+                println("needs review")
+            }
+        }
+        "#;
+
+    let matching = HostAnswers {
+        classification: "positive".to_string(),
+        ..HostAnswers::default()
+    };
+    assert_eq!(run_with_answers(program, matching), "low risk\n");
+
+    let differing = HostAnswers {
+        classification: "suspicious".to_string(),
+        ..HostAnswers::default()
+    };
+    assert_eq!(run_with_answers(program, differing), "needs review\n");
+}
+
+#[test]
+fn two_host_strings_can_be_compared() {
+    // Two separately allocated host strings, not a host string against a
+    // literal. The harness hands out each answer from its own region, so this
+    // fails if either read came from the other's buffer.
+    let answers = HostAnswers {
+        generation: "a generated answer".to_string(),
+        classification: "a generated answer".to_string(),
+    };
+    let output = run_with_answers(
+        r#"
+        fn main {
+            let generated = ai.generate("a prompt")
+            let classified = ai.classify("a prompt")
+            if generated == classified {
+                println("identical")
+            } else {
+                println("different")
+            }
+        }
+        "#,
+        answers.clone(),
+    );
+    assert_eq!(output, "identical\n");
+
+    // And with the second answer changed, the same program must disagree.
+    let answers = HostAnswers {
+        generation: "a generated answer".to_string(),
+        classification: "positive".to_string(),
+    };
+    let output = run_with_answers(
+        r#"
+        fn main {
+            let generated = ai.generate("a prompt")
+            let classified = ai.classify("a prompt")
+            if generated == classified {
+                println("identical")
+            } else {
+                println("different")
+            }
+        }
+        "#,
+        answers,
+    );
+    assert_eq!(output, "different\n");
+}
+
+#[test]
+fn a_prefix_of_a_longer_string_is_not_equal_to_it() {
+    // "positive" is a prefix of the response for a "positive" prompt. A
+    // comparison that stopped at the shorter length, or that ignored the length
+    // entirely, would call these equal.
+    let answers = HostAnswers {
+        classification: "positive but quite long".to_string(),
+        ..HostAnswers::default()
+    };
+    let output = run_with_answers(
+        r#"
+        fn main {
+            let risk = ai.classify("a transaction description")
+            if risk == "positive" {
+                println("low risk")
+            } else {
+                println("needs review")
+            }
+        }
+        "#,
+        answers,
+    );
+    assert_eq!(output, "needs review\n");
+}

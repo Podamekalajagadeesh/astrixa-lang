@@ -75,7 +75,7 @@ mod tests {
 
     #[test]
     fn inlines_small_function_body() {
-        let mut module = IRModule {
+        let module = IRModule {
             functions: vec![
                 IRFunction {
                     name: "add".to_string(),
@@ -103,9 +103,16 @@ mod tests {
         };
 
         let optimized = optimize_module(&module);
-        let main = optimized.functions.iter().find(|f| f.name == "main").unwrap();
+        let main = optimized
+            .functions
+            .iter()
+            .find(|f| f.name == "main")
+            .unwrap();
 
-        assert!(main.instructions.iter().all(|i| !matches!(i, IRInstr::Call(_, _))));
+        assert!(main
+            .instructions
+            .iter()
+            .all(|i| !matches!(i, IRInstr::Call(_, _))));
         assert_eq!(main.local_count, 2);
         assert!(matches!(main.instructions.last(), Some(IRInstr::Return)));
     }

@@ -4,19 +4,25 @@ pub enum Type {
     Float,
     Bool,
     String,
+    /// A string that already lives in the host's linear memory, referenced by a
+    /// single pointer to a NUL-terminated byte sequence.
+    ///
+    /// `String` and this are both "text" to a reader, but they are not
+    /// interchangeable at the machine level. A `String` literal is materialised
+    /// by the compiler as a `(ptr, len)` pair, so it is passed to the host as
+    /// two `i32`s. A host function such as `ai.generate` returns one `i32`
+    /// address and nothing else, so passing that value to a `(ptr, len)` import
+    /// would leave the operand stack one value short and produce a module that
+    /// fails WebAssembly validation. Keeping them apart lets lowering choose an
+    /// import that matches the representation.
+    HostString,
     Void,
     Unknown,
 }
 
 impl Type {
-    pub fn to_string(&self) -> String {
-        match self {
-            Type::Int => "Int".to_string(),
-            Type::Float => "Float".to_string(),
-            Type::Bool => "Bool".to_string(),
-            Type::String => "String".to_string(),
-            Type::Void => "Void".to_string(),
-            Type::Unknown => "Unknown".to_string(),
-        }
+    /// Whether this is a string type in any of the two representations.
+    pub fn is_text(&self) -> bool {
+        matches!(self, Type::String | Type::HostString)
     }
 }

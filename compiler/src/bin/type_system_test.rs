@@ -1,5 +1,3 @@
-use std::path::Path;
-
 fn main() {
     // Test 1: Basic type inference and checking
     test_type_system();
@@ -7,16 +5,16 @@ fn main() {
 
 fn test_type_system() {
     println!("🧪 Type System Tests\n");
-    
+
     // Test case 1: Basic int type
     test_basic_int();
-    
-    // Test case 2: String concatenation  
+
+    // Test case 2: String concatenation
     test_string_concat();
-    
+
     // Test case 3: Type mismatch detection
     test_type_mismatch();
-    
+
     // Test case 4: Function return types
     test_function_return_types();
 }
@@ -29,7 +27,7 @@ fn test_basic_int() {
             print(x)
         }
     "#;
-    
+
     match compile_and_check(code) {
         Ok(()) => println!("✅ PASS\n"),
         Err(e) => println!("❌ FAIL: {}\n", e),
@@ -46,7 +44,7 @@ fn test_string_concat() {
             print(result)
         }
     "#;
-    
+
     match compile_and_check(code) {
         Ok(()) => println!("✅ PASS\n"),
         Err(e) => println!("❌ FAIL: {}\n", e),
@@ -61,7 +59,7 @@ fn test_type_mismatch() {
             x = "hello"
         }
     "#;
-    
+
     match compile_and_check(code) {
         Ok(()) => println!("❌ FAIL: Should have detected type mismatch\n"),
         Err(e) => {
@@ -80,13 +78,13 @@ fn test_function_return_types() {
         fn get_int {
             return 42
         }
-        
+
         fn test {
             let x = get_int()
             print(x)
         }
     "#;
-    
+
     match compile_and_check(code) {
         Ok(()) => println!("✅ PASS\n"),
         Err(e) => println!("❌ FAIL: {}\n", e),

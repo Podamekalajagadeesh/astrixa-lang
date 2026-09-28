@@ -13,15 +13,29 @@ name = "compile_modules"
 path = "src/bin/compile_modules.rs"
 
 [dependencies]
-wasm-bindgen = "0.2"
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
-toml = "0.5"
-sha2 = "0.10"
-dirs = "5.0"
-walkdir = "2.4"
+# Nothing outside the compiler itself is needed. `toml`, `sha256`, `dirs` and
+# `walkdir` were only used by `package_manager.rs` and `loader.rs`, and
+# `package_manager.rs` was removed as a duplicate of the CLI's implementation;
+# they were still being compiled into every binary.
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+# For the browser playground: the compiler runs in the page and hands back a
+# WebAssembly binary, so `wat` does the assembling in-browser and the page needs
+# no copy of wabt.
 wasm-bindgen = "0.2"
+wat = "1"
 console_error_panic_hook = "0.1"
 wee_alloc = "0.4"
+
+[dev-dependencies]
+wasmi = "2.0.0"
+wasmparser = "0.259.0"
+# `wat` parses and validates WebAssembly text format. It is the oracle that
+# proves generated modules are actually valid, rather than merely containing
+# the expected substrings.
+wat = "1"
+
+[lib]
+# `cdylib` is what the browser playground loads; `rlib` is what the binary, the
+# CLI and the tests link against.
+crate-type = ["cdylib", "rlib"]

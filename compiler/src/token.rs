@@ -36,7 +36,7 @@ pub enum Token {
     Slash,
     Percent,
     Assign,
-    
+
     Greater,
     Less,
     GreaterEqual,
@@ -44,5 +44,13 @@ pub enum Token {
     EqualEqual,
     NotEqual,
 
-    EOF,
+    /// A character the lexer does not recognise.
+    ///
+    /// This variant exists so `next_token` can always make progress. The
+    /// previous fallback returned an empty `Identifier` without advancing,
+    /// which produced an endless token stream and hung the parser on any input
+    /// containing an unsupported character.
+    Unknown(char),
+
+    Eof,
 }

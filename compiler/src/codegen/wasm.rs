@@ -1,23 +1,23 @@
-/// ASTRIXA WASM Code Generator
-/// 
-/// Converts optimized IR to WebAssembly Text (WAT) format.
-/// 
-/// Design principles:
-/// - Simple and correct (not optimized for size/speed yet)
-/// - Stack-based (natural fit with WASM)
-/// - Type-neutral (all values as i32 for now)
-/// - Produces valid, verifiable WAT
-/// 
-/// IR → WASM Mapping:
-/// LoadConstInt(n)  → i32.const n
-/// LoadConstFloat(f)→ f32.const f
-/// Add              → i32.add / f32.add
-/// Sub              → i32.sub / f32.sub
-/// Mul              → i32.mul / f32.mul
-/// Div              → i32.div_s / f32.div
-/// Mod              → i32.rem_s
-/// Return           → return
-/// etc.
+//! ASTRIXA WASM Code Generator
+//!
+//! Converts optimized IR to WebAssembly Text (WAT) format.
+//!
+//! Design principles:
+//! - Simple and correct (not optimized for size/speed yet)
+//! - Stack-based (natural fit with WASM)
+//! - Type-neutral (all values as i32 for now)
+//! - Produces valid, verifiable WAT
+//!
+//! IR → WASM Mapping:
+//! LoadConstInt(n)  → i32.const n
+//! LoadConstFloat(f)→ f32.const f
+//! Add              → i32.add / f32.add
+//! Sub              → i32.sub / f32.sub
+//! Mul              → i32.mul / f32.mul
+//! Div              → i32.div_s / f32.div
+//! Mod              → i32.rem_s
+//! Return           → return
+//! etc.
 
 use crate::ir::{IRInstr, IRModule};
 use std::collections::{HashMap, HashSet};
@@ -26,6 +26,10 @@ use std::collections::{HashMap, HashSet};
 pub struct MemoryAllocator {
     offset: usize,
     strings: HashMap<String, (usize, usize)>, // string -> (ptr, len)
+    /// Insertion order, so the data section and generated code are byte-for-byte
+    /// reproducible. Iterating `strings` directly would emit segments in hash
+    /// order, which changes between runs and makes output diffs useless.
+    order: Vec<String>,
 }
 
 impl MemoryAllocator {
@@ -33,6 +37,7 @@ impl MemoryAllocator {
         Self {
             offset: 0,
             strings: HashMap::new(),
+            order: Vec::new(),
         }
     }
 
@@ -44,6 +49,7 @@ impl MemoryAllocator {
         let ptr = self.offset;
         let len = s.len();
         self.strings.insert(s.to_string(), (ptr, len));
+        self.order.push(s.to_string());
         self.offset += len;
         (ptr, len)
     }
@@ -51,7 +57,10 @@ impl MemoryAllocator {
     fn get_data_section(&self) -> String {
         let mut data = String::new();
 
-        for (s, (ptr, _len)) in &self.strings {
+        for s in &self.order {
+            let Some(&(ptr, _len)) = self.strings.get(s) else {
+                continue;
+            };
             // Escape string for WAT data section
             let escaped = escape_wat_string(s);
             data.push_str(&format!("  (data (i32.const {}) \"{}\")\n", ptr, escaped));
@@ -65,7 +74,7 @@ impl MemoryAllocator {
 pub fn generate_wasm_module(module: &IRModule) -> String {
     let mut wasm = String::new();
     let mut allocator = MemoryAllocator::new();
-    
+
     // First pass: collect all strings
     for func in &module.functions {
         for instr in &func.instructions {
@@ -74,63 +83,57 @@ pub fn generate_wasm_module(module: &IRModule) -> String {
             }
         }
     }
-    
+
     // Module header
     wasm.push_str("(module\n");
-    
+
     // Collect all stdlib imports needed (MUST come before memory and data)
     let imports = collect_stdlib_imports(module);
-    
+
     // Generate imports first (WASM requires imports to come first)
     for import in &imports {
         wasm.push_str(&generate_import(import));
     }
-    
+
     if !imports.is_empty() {
-        wasm.push_str("\n");
+        wasm.push('\n');
     }
-    
+
     // Export memory (1 page = 64KB, should be enough for now)
     wasm.push_str("  (memory (export \"memory\") 1)\n\n");
-    
+
     // Add data section if there are strings (comes after memory definition)
     let data_section = allocator.get_data_section();
     if !data_section.is_empty() {
         wasm.push_str(&data_section);
-        wasm.push_str("\n");
+        wasm.push('\n');
     }
-    
-    // Generate each function with string allocator
+
+    // Generate each function. Every function shares the module-level
+    // allocator: the data section above was emitted from that one layout, so a
+    // per-function allocator would restart at offset 0 and hand functions
+    // pointers into the wrong string.
     for func in &module.functions {
-        let mut func_allocator = MemoryAllocator::new();
-        
-        // Collect strings for this function
-        for instr in &func.instructions {
-            if let IRInstr::LoadConstString(s) = instr {
-                func_allocator.allocate_string(s);
-            }
-        }
-        
         wasm.push_str(&generate_function(
             func.name.as_str(),
             &func.instructions,
-            &func_allocator,
-            func.param_count,  // STEP 46: Pass param count
+            &allocator,
+            func.param_count, // STEP 46: Pass param count
             func.local_count,
         ));
-        wasm.push_str("\n");
+        wasm.push('\n');
     }
-    
+
     // Module footer
     wasm.push_str(")\n");
-    
+
     wasm
 }
 
 /// Collect all stdlib function calls from the module
 fn collect_stdlib_imports(module: &IRModule) -> HashSet<String> {
     let mut imports = HashSet::new();
-    
+
     for func in &module.functions {
         for instr in &func.instructions {
             match instr {
@@ -157,7 +160,7 @@ fn collect_stdlib_imports(module: &IRModule) -> HashSet<String> {
             }
         }
     }
-    
+
     imports
 }
 
@@ -172,11 +175,32 @@ fn generate_import(func_name: &str) -> String {
         "println" => {
             "  (import \"env\" \"println_str\" (func $println (param i32 i32)))\n".to_string()
         }
+        "print_int" => {
+            "  (import \"env\" \"print_int\" (func $print_int (param i32)))\n".to_string()
+        }
+        "println_int" => {
+            "  (import \"env\" \"println_int\" (func $println_int (param i32)))\n".to_string()
+        }
+        // A string the host already wrote into linear memory arrives as a
+        // single pointer to a NUL-terminated buffer, so these take one value
+        // rather than the (ptr, len) pair the literal form needs.
+        "print_cstr" => {
+            "  (import \"env\" \"print_cstr\" (func $print_cstr (param i32)))\n".to_string()
+        }
+        "println_cstr" => {
+            "  (import \"env\" \"println_cstr\" (func $println_cstr (param i32)))\n".to_string()
+        }
         "input" => {
             "  (import \"env\" \"input\" (func $input (result i32)))\n".to_string()
         }
         "len" => {
             "  (import \"env\" \"len\" (func $len (param i32) (result i32)))\n".to_string()
+        }
+        // Text equality takes two (ptr, len) pairs. Lowering materialises the
+        // length of a host string with `len` before calling this, so every
+        // operand arrives in the same shape.
+        "string_eq" => {
+            "  (import \"env\" \"string_eq\" (func $string_eq (param i32 i32 i32 i32) (result i32)))\n".to_string()
         }
         "exit" => {
             "  (import \"env\" \"exit\" (func $exit (param i32)))\n".to_string()
@@ -185,7 +209,7 @@ fn generate_import(func_name: &str) -> String {
             // STEP 48: Panic import - takes ptr and len for error message
             "  (import \"env\" \"panic\" (func $panic (param i32 i32)))\n".to_string()
         }
-        
+
         // Math functions
         "abs" => {
             "  (import \"env\" \"abs\" (func $abs (param i32) (result i32)))\n".to_string()
@@ -205,7 +229,7 @@ fn generate_import(func_name: &str) -> String {
         "rand" => {
             "  (import \"env\" \"rand\" (func $rand (param i32) (result i32)))\n".to_string()
         }
-        
+
         // Time functions
         "time" => {
             "  (import \"env\" \"time\" (func $time (result i32)))\n".to_string()
@@ -213,7 +237,7 @@ fn generate_import(func_name: &str) -> String {
         "sleep" => {
             "  (import \"env\" \"sleep\" (func $sleep (param i32)))\n".to_string()
         }
-        
+
         // Crypto functions
         "hash" => {
             "  (import \"env\" \"hash\" (func $hash (param i32 i32) (result i32)))\n".to_string()
@@ -224,7 +248,7 @@ fn generate_import(func_name: &str) -> String {
         "sha256" => {
             "  (import \"env\" \"sha256\" (func $sha256 (param i32 i32) (result i32)))\n".to_string()
         }
-        
+
         // STEP 52: AI functions
         "ai.generate" => {
             "  (import \"env\" \"ai_generate\" (func $ai_generate (param i32 i32) (result i32)))\n".to_string()
@@ -235,7 +259,7 @@ fn generate_import(func_name: &str) -> String {
         "ai.classify" => {
             "  (import \"env\" \"ai_classify\" (func $ai_classify (param i32 i32) (result i32)))\n".to_string()
         }
-        
+
         // STEP 53: Web3 functions
         "web3.wallet" => {
             "  (import \"env\" \"web3_wallet\" (func $web3_wallet (result i32)))\n".to_string()
@@ -255,7 +279,7 @@ fn generate_import(func_name: &str) -> String {
         "web3.send" => {
             "  (import \"env\" \"web3_send\" (func $web3_send (param i32 i32) (result i32)))\n".to_string()
         }
-        
+
         // STEP 54: File system functions
         "fs.read" => {
             "  (import \"env\" \"fs_read\" (func $fs_read (param i32 i32) (result i32)))\n".to_string()
@@ -266,7 +290,7 @@ fn generate_import(func_name: &str) -> String {
         "fs.delete" => {
             "  (import \"env\" \"fs_delete\" (func $fs_delete (param i32 i32) (result i32)))\n".to_string()
         }
-        
+
         _ => {
             // Default: function with one i32 parameter
             format!("  (import \"env\" \"{}\" (func ${} (param i32)))\n", func_name, func_name)
@@ -279,35 +303,31 @@ pub fn generate_function(
     name: &str,
     instrs: &[IRInstr],
     allocator: &MemoryAllocator,
-    param_count: usize,   // STEP 46: Number of parameters
+    param_count: usize, // STEP 46: Number of parameters
     local_count: usize,
 ) -> String {
     let mut func_def = String::new();
-    
+
     // STEP 49: Sanitize function names for WASM (replace dots with underscores)
     let wasm_func_name = name.replace('.', "_");
-    
+
     // STEP 46: Function definition with parameters and result
     // Parameters are the first `param_count` locals
     func_def.push_str(&format!("  (func ${}", wasm_func_name));
-    
+
     // Add parameters (all as i32 for V1)
     for _ in 0..param_count {
         func_def.push_str(" (param i32)");
     }
-    
+
     // Add result type
     func_def.push_str(" (result i32)\n");
-    
+
     // STEP 46: Declare non-parameter local variables
     // In WASM, parameters are already declared, so we only need to declare
     // locals that are NOT parameters
-    let non_param_locals = if local_count > param_count {
-        local_count - param_count
-    } else {
-        0
-    };
-    
+    let non_param_locals = local_count.saturating_sub(param_count);
+
     if non_param_locals > 0 {
         func_def.push_str("    (local");
         for _ in 0..non_param_locals {
@@ -315,24 +335,27 @@ pub fn generate_function(
         }
         func_def.push_str(")\n");
     }
-    
+
     // Generate function body
     let body = generate_body(instrs, allocator);
     func_def.push_str(&body);
-    
+
     // Function close
     func_def.push_str("  )\n");
-    
+
     // Export function (use original name for export)
-    func_def.push_str(&format!("  (export \"{}\" (func ${}))\n", name, wasm_func_name));
-    
+    func_def.push_str(&format!(
+        "  (export \"{}\" (func ${}))\n",
+        name, wasm_func_name
+    ));
+
     func_def
 }
 
 /// Generate function body from IR instructions
 fn generate_body(instrs: &[IRInstr], allocator: &MemoryAllocator) -> String {
     let mut body = String::new();
-    
+
     for instr in instrs {
         match instr {
             // Constants
@@ -349,15 +372,22 @@ fn generate_body(instrs: &[IRInstr], allocator: &MemoryAllocator) -> String {
             IRInstr::LoadConstString(s) => {
                 // Load string as (ptr, len) for print_str
                 if let Some(&(ptr, len)) = allocator.strings.get(s) {
-                    body.push_str(&format!("    i32.const {}  ;; ptr to \"{}\"\n", ptr, escape_string(s)));
+                    body.push_str(&format!(
+                        "    i32.const {}  ;; ptr to \"{}\"\n",
+                        ptr,
+                        escape_string(s)
+                    ));
                     body.push_str(&format!("    i32.const {}  ;; len\n", len));
                 } else {
                     // Fallback: string not in allocator (shouldn't happen)
-                    body.push_str(&format!("    i32.const 0  ;; string not found: {}\n", escape_string(s)));
+                    body.push_str(&format!(
+                        "    i32.const 0  ;; string not found: {}\n",
+                        escape_string(s)
+                    ));
                     body.push_str("    i32.const 0\n");
                 }
             }
-            
+
             // Variables
             IRInstr::LoadVar(name) => {
                 body.push_str(&format!("    local.get ${}\n", name));
@@ -366,12 +396,18 @@ fn generate_body(instrs: &[IRInstr], allocator: &MemoryAllocator) -> String {
                 body.push_str(&format!("    local.set ${}\n", name));
             }
             IRInstr::LoadLocal(slot) => {
-                body.push_str(&format!("    local.get {}  ;; load from slot {}\n", slot, slot));
+                body.push_str(&format!(
+                    "    local.get {}  ;; load from slot {}\n",
+                    slot, slot
+                ));
             }
             IRInstr::StoreLocal(slot) => {
-                body.push_str(&format!("    local.set {}  ;; store to slot {}\n", slot, slot));
+                body.push_str(&format!(
+                    "    local.set {}  ;; store to slot {}\n",
+                    slot, slot
+                ));
             }
-            
+
             // Arithmetic (i32)
             IRInstr::Add => {
                 body.push_str("    i32.add\n");
@@ -388,13 +424,16 @@ fn generate_body(instrs: &[IRInstr], allocator: &MemoryAllocator) -> String {
             IRInstr::Mod => {
                 body.push_str("    i32.rem_s\n");
             }
-            
+
             // Comparison (i32)
             IRInstr::Eq => {
                 body.push_str("    i32.eq\n");
             }
             IRInstr::Ne => {
                 body.push_str("    i32.ne\n");
+            }
+            IRInstr::EqZero => {
+                body.push_str("    i32.eqz\n");
             }
             IRInstr::Lt => {
                 body.push_str("    i32.lt_s\n");
@@ -408,7 +447,7 @@ fn generate_body(instrs: &[IRInstr], allocator: &MemoryAllocator) -> String {
             IRInstr::Ge => {
                 body.push_str("    i32.ge_s\n");
             }
-            
+
             // Logical
             IRInstr::And => {
                 body.push_str("    i32.and\n");
@@ -421,54 +460,96 @@ fn generate_body(instrs: &[IRInstr], allocator: &MemoryAllocator) -> String {
                 body.push_str("    i32.const 1\n");
                 body.push_str("    i32.xor\n");
             }
-            
-            // Control flow
+
+            // Structured control flow. Lowering emits the same constructs and
+            // records branch depths relative to the innermost open construct,
+            // which is exactly what WASM `br` expects, so these map directly.
+            IRInstr::BlockStart => {
+                body.push_str("    block\n");
+            }
+            IRInstr::BlockEnd => {
+                body.push_str("    end\n");
+            }
+            IRInstr::IfStart => {
+                body.push_str("    if\n");
+            }
+            IRInstr::ElseStart => {
+                body.push_str("    else\n");
+            }
+            IRInstr::IfEnd => {
+                body.push_str("    end\n");
+            }
+            IRInstr::LoopStart => {
+                // A `loop` needs a surrounding `block` to branch out of:
+                // `br` to a `loop` jumps back to its start, never past it.
+                body.push_str("    block\n");
+                body.push_str("    loop\n");
+            }
+            IRInstr::LoopEnd => {
+                body.push_str("    end\n");
+                body.push_str("    end\n");
+            }
+            IRInstr::Br(depth) => {
+                body.push_str(&format!("    br {}\n", depth));
+            }
+            IRInstr::BrIfFalse(depth) => {
+                body.push_str("    i32.eqz\n");
+                body.push_str(&format!("    br_if {}\n", depth));
+            }
+
+            // Absolute-index control flow. Lowering no longer emits these;
+            // see the note in ir.rs. Treating an index as a relative depth is
+            // wrong, so refuse rather than emit a module that silently
+            // misbehaves.
             IRInstr::Jump(target) => {
-                body.push_str(&format!("    br {}\n", target));
+                body.push_str(&format!(
+                    "    unreachable  ;; internal error: Jump({target}) has no structured lowering\n"
+                ));
             }
             IRInstr::JumpIfFalse(target) => {
-                body.push_str("    i32.eqz\n");
-                body.push_str(&format!("    br_if {}\n", target));
+                body.push_str(&format!(
+                    "    unreachable  ;; internal error: JumpIfFalse({target}) has no structured lowering\n"
+                ));
             }
-            
+
             // Function calls
             IRInstr::Call(func_name, _arg_count) => {
                 // STEP 49: Sanitize function names for WASM (replace dots with underscores)
                 let wasm_func_name = func_name.replace('.', "_");
                 body.push_str(&format!("    call ${}\n", wasm_func_name));
             }
-            
+
             // Stdlib calls
             IRInstr::CallStd(func_name) => {
                 body.push_str(&format!("    call ${}\n", func_name));
             }
-            
+
             // STEP 52: AI calls
             IRInstr::CallAI(func_name) => {
                 // Sanitize AI function names (ai.generate -> ai_generate)
                 let wasm_func_name = func_name.replace('.', "_");
                 body.push_str(&format!("    call ${}\n", wasm_func_name));
             }
-            
+
             // STEP 53: Web3 calls
             IRInstr::CallWeb3(func_name) => {
                 // Sanitize Web3 function names (web3.wallet -> web3_wallet)
                 let wasm_func_name = func_name.replace('.', "_");
                 body.push_str(&format!("    call ${}\n", wasm_func_name));
             }
-            
+
             // STEP 54: File system calls
             IRInstr::CallFS(func_name) => {
                 // Sanitize FS function names (fs.read -> fs_read)
                 let wasm_func_name = func_name.replace('.', "_");
                 body.push_str(&format!("    call ${}\n", wasm_func_name));
             }
-            
+
             // Return
             IRInstr::Return => {
                 body.push_str("    return\n");
             }
-            
+
             // STEP 48: Panic
             IRInstr::Panic => {
                 // Stack has (ptr, len) from LoadConstString
@@ -477,7 +558,7 @@ fn generate_body(instrs: &[IRInstr], allocator: &MemoryAllocator) -> String {
                 // Panic never returns, but WASM requires unreachable after a call that doesn't return
                 body.push_str("    unreachable\n");
             }
-            
+
             // Stack manipulation
             IRInstr::Pop => {
                 body.push_str("    drop\n");
@@ -486,14 +567,14 @@ fn generate_body(instrs: &[IRInstr], allocator: &MemoryAllocator) -> String {
                 body.push_str("    local.tee $__dup_temp\n");
                 body.push_str("    local.get $__dup_temp\n");
             }
-            
+
             // Special
             IRInstr::Nop => {
                 body.push_str("    nop\n");
             }
         }
     }
-    
+
     body
 }
 
@@ -508,7 +589,7 @@ fn escape_string(s: &str) -> String {
 /// Escape strings for WAT data section
 fn escape_wat_string(s: &str) -> String {
     let mut result = String::new();
-    
+
     for byte in s.bytes() {
         match byte {
             b'\"' => result.push_str("\\\""),
@@ -520,17 +601,17 @@ fn escape_wat_string(s: &str) -> String {
             _ => result.push_str(&format!("\\{:02x}", byte)),
         }
     }
-    
+
     result
 }
 
 /// Generate standalone WAT function (for testing)
 pub fn generate_wat(function_name: &str, instrs: &[IRInstr]) -> String {
     let mut wat = String::new();
-    
+
     wat.push_str("(module\n");
     wat.push_str(&format!("  (func ${} (result i32)\n", function_name));
-    
+
     for instr in instrs {
         match instr {
             IRInstr::LoadConstInt(n) => {
@@ -557,6 +638,9 @@ pub fn generate_wat(function_name: &str, instrs: &[IRInstr]) -> String {
             IRInstr::Ne => {
                 wat.push_str("    i32.ne\n");
             }
+            IRInstr::EqZero => {
+                wat.push_str("    i32.eqz\n");
+            }
             IRInstr::Lt => {
                 wat.push_str("    i32.lt_s\n");
             }
@@ -575,11 +659,14 @@ pub fn generate_wat(function_name: &str, instrs: &[IRInstr]) -> String {
             _ => {}
         }
     }
-    
+
     wat.push_str("  )\n");
-    wat.push_str(&format!("  (export \"{}\" (func ${}))\n", function_name, function_name));
+    wat.push_str(&format!(
+        "  (export \"{}\" (func ${}))\n",
+        function_name, function_name
+    ));
     wat.push_str(")\n");
-    
+
     wat
 }
 
@@ -598,7 +685,7 @@ mod tests {
         ];
 
         let wat = generate_wat("add_test", &instrs);
-        
+
         // Verify it contains expected WASM instructions
         assert!(wat.contains("i32.const 5"));
         assert!(wat.contains("i32.const 3"));
@@ -617,7 +704,7 @@ mod tests {
         ];
 
         let wat = generate_wat("mul_test", &instrs);
-        
+
         assert!(wat.contains("i32.const 4"));
         assert!(wat.contains("i32.const 5"));
         assert!(wat.contains("i32.mul"));
@@ -634,7 +721,7 @@ mod tests {
         ];
 
         let wat = generate_wat("cmp_test", &instrs);
-        
+
         assert!(wat.contains("i32.lt_s"));
         assert!(wat.contains("(export \"cmp_test\""));
     }
@@ -642,15 +729,15 @@ mod tests {
     #[test]
     fn test_generate_wasm_module() {
         use crate::ir::{IRFunction, IRModule};
-        
+
         let mut module = IRModule::new();
         let mut func = IRFunction::new("test".to_string());
         func.add_instruction(IRInstr::LoadConstInt(42));
         func.add_instruction(IRInstr::Return);
         module.add_function(func);
-        
+
         let wasm = generate_wasm_module(&module);
-        
+
         assert!(wasm.contains("(module"));
         assert!(wasm.contains("(memory (export \"memory\")"));
         assert!(wasm.contains("(func $test"));
@@ -658,47 +745,47 @@ mod tests {
         assert!(wasm.contains("(export \"test\""));
         assert!(wasm.contains(")"));
     }
-    
+
     #[test]
     fn test_stdlib_call() {
         use crate::ir::{IRFunction, IRModule};
-        
+
         let mut module = IRModule::new();
         let mut func = IRFunction::new("main".to_string());
-        
+
         // print(42)
         func.add_instruction(IRInstr::LoadConstInt(42));
         func.add_instruction(IRInstr::CallStd("print".to_string()));
         func.add_instruction(IRInstr::LoadConstInt(0));
         func.add_instruction(IRInstr::Return);
-        
+
         module.add_function(func);
-        
+
         let wasm = generate_wasm_module(&module);
-        
+
         // Should have import for print_str (not print anymore)
         assert!(wasm.contains("(import \"env\" \"print_str\""));
         assert!(wasm.contains("call $print"));
         assert!(wasm.contains("(memory (export \"memory\")"));
     }
-    
+
     #[test]
     fn test_string_constant() {
         use crate::ir::{IRFunction, IRModule};
-        
+
         let mut module = IRModule::new();
         let mut func = IRFunction::new("main".to_string());
-        
+
         // print("Hello ASTRIXA")
         func.add_instruction(IRInstr::LoadConstString("Hello ASTRIXA".to_string()));
         func.add_instruction(IRInstr::CallStd("print".to_string()));
         func.add_instruction(IRInstr::LoadConstInt(0));
         func.add_instruction(IRInstr::Return);
-        
+
         module.add_function(func);
-        
+
         let wasm = generate_wasm_module(&module);
-        
+
         // Should have data section with the string
         assert!(wasm.contains("(data"));
         assert!(wasm.contains("Hello ASTRIXA"));
@@ -707,14 +794,14 @@ mod tests {
         // Should have print_str import
         assert!(wasm.contains("(import \"env\" \"print_str\""));
     }
-    
+
     #[test]
     fn test_multiple_stdlib_calls() {
         use crate::ir::{IRFunction, IRModule};
-        
+
         let mut module = IRModule::new();
         let mut func = IRFunction::new("main".to_string());
-        
+
         // print("Hello") print("World")
         func.add_instruction(IRInstr::LoadConstString("Hello".to_string()));
         func.add_instruction(IRInstr::CallStd("print".to_string()));
@@ -722,11 +809,11 @@ mod tests {
         func.add_instruction(IRInstr::CallStd("print".to_string()));
         func.add_instruction(IRInstr::LoadConstInt(0));
         func.add_instruction(IRInstr::Return);
-        
+
         module.add_function(func);
-        
+
         let wasm = generate_wasm_module(&module);
-        
+
         // Should have imports for print_str
         assert!(wasm.contains("(import \"env\" \"print_str\""));
         // Should have data for both strings
@@ -738,16 +825,16 @@ mod tests {
     fn test_escape_string() {
         let s = "Hello \"world\" with \\ backslash";
         let escaped = escape_string(s);
-        
+
         assert!(escaped.contains("\\\""));
         assert!(escaped.contains("\\\\"));
     }
-    
+
     #[test]
     fn test_escape_wat_string() {
         let s = "Hello\nWorld";
         let escaped = escape_wat_string(s);
-        
+
         assert!(escaped.contains("\\n"));
     }
 }

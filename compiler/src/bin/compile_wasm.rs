@@ -1,16 +1,15 @@
-/// ASTRIXA WASM Compiler - Compiles Astrixa source to WebAssembly
-
+//! ASTRIXA WASM Compiler - Compiles Astrixa source to WebAssembly
 use std::env;
 use std::fs;
 use std::process;
 
 // We'll include these modules to build a standalone compiler
+use astrixa::codegen::wasm;
 use astrixa::lexer::Lexer;
-use astrixa::parser::Parser;
-use astrixa::typechecker::TypeChecker;
 use astrixa::lowering::lower;
 use astrixa::opt::optimize_module;
-use astrixa::codegen::wasm;
+use astrixa::parser::Parser;
+use astrixa::typechecker::TypeChecker;
 
 fn main() {
     let args: Vec<String> = env::args().collect();
@@ -75,8 +74,13 @@ fn main() {
     let ir = lower(&ast);
     println!("✅ Lowering successful ({} functions)", ir.functions.len());
     for func in &ir.functions {
-        println!("  - {} ({} instructions, {} params, {} locals)", 
-                 func.name, func.instructions.len(), func.param_count, func.local_count);
+        println!(
+            "  - {} ({} instructions, {} params, {} locals)",
+            func.name,
+            func.instructions.len(),
+            func.param_count,
+            func.local_count
+        );
     }
 
     // Optimization
@@ -84,7 +88,11 @@ fn main() {
     let optimized_ir = optimize_module(&ir);
     println!("✅ Optimization complete");
     for func in &optimized_ir.functions {
-        println!("  - {} ({} instructions)", func.name, func.instructions.len());
+        println!(
+            "  - {} ({} instructions)",
+            func.name,
+            func.instructions.len()
+        );
     }
 
     // Code generation (IR → WASM)
@@ -109,6 +117,10 @@ fn main() {
     println!("  Size: {} bytes", wasm_module.len());
     println!("  Functions: {}", optimized_ir.functions.len());
     for func in &optimized_ir.functions {
-        println!("    - {}: {} instructions", func.name, func.instructions.len());
+        println!(
+            "    - {}: {} instructions",
+            func.name,
+            func.instructions.len()
+        );
     }
 }

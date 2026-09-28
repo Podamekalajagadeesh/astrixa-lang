@@ -1,7 +1,7 @@
-use std::collections::HashMap;
-use crate::types::Type;
-use crate::ast::{Stmt, Expr, Pattern};
+use crate::ast::{Expr, Pattern, Stmt};
 use crate::error::CompileError;
+pub use crate::types::Type;
+use std::collections::HashMap;
 
 // STEP 46: Function signature for type checking
 #[derive(Debug, Clone)]
@@ -12,7 +12,7 @@ pub struct FunctionSignature {
 
 pub struct TypeChecker {
     symbols: HashMap<String, Type>,
-    functions: HashMap<String, FunctionSignature>,  // STEP 46: Function signatures
+    functions: HashMap<String, FunctionSignature>, // STEP 46: Function signatures
     errors: Vec<CompileError>,
     file: Option<String>,
 }
@@ -21,7 +21,7 @@ impl TypeChecker {
     pub fn new(file: Option<String>) -> Self {
         Self {
             symbols: HashMap::new(),
-            functions: HashMap::new(),  // STEP 46: Initialize function table
+            functions: HashMap::new(), // STEP 46: Initialize function table
             errors: Vec::new(),
             file,
         }
@@ -44,7 +44,13 @@ impl TypeChecker {
             Stmt::Import(_) => {
                 // Imports are handled at module level, not type-checked here
             }
-            Stmt::Function { name, params, return_type, body, .. } => {
+            Stmt::Function {
+                name,
+                params,
+                return_type,
+                body,
+                ..
+            } => {
                 // Register function signature with provisional return type (may be inferred)
                 let param_types = vec![Type::Int; params.len()]; // For V1, all params are Int
                 let provisional_sig = FunctionSignature {
@@ -78,10 +84,17 @@ impl TypeChecker {
                             break;
                         }
                     }
-                    if consistent { first } else {
+                    if consistent {
+                        first
+                    } else {
                         self.errors.push(CompileError::type_error(
-                            &format!("inconsistent return types in function '{}' (found {:?})", name, returns),
-                            self.file.clone(), 0, 0,
+                            &format!(
+                                "inconsistent return types in function '{}' (found {:?})",
+                                name, returns
+                            ),
+                            self.file.clone(),
+                            0,
+                            0,
                         ));
                         Type::Unknown
                     }
@@ -98,30 +111,42 @@ impl TypeChecker {
                     self.symbols.remove(param);
                 }
             }
-            Stmt::Expression(_expr) => {
-                // Check expression statement
-                // For now, just validate the expression exists
+            Stmt::Expression(expr) => {
+                // The value is discarded, but the expression still has to
+                // type-check. Skipping this let `print(42)` compile, even
+                // though a string builtin given an int emits a module that
+                // fails WebAssembly validation.
+                self.check_expr(expr);
             }
             Stmt::Let { name, value } => {
                 // Infer the variable's type from the initializer expression
                 let value_type = self.check_expr(value);
                 self.symbols.insert(name.clone(), value_type);
             }
-            Stmt::If { condition, then_body, else_body } => {
+            Stmt::If {
+                condition,
+                then_body,
+                else_body,
+            } => {
                 // Check condition expression must be Bool or Int
                 let cond_type = self.check_expr(condition);
                 if cond_type != Type::Int && cond_type != Type::Bool && cond_type != Type::Unknown {
                     self.errors.push(CompileError::type_error(
-                        &format!("if condition must be Bool, got {}", Self::type_to_readable_name(&cond_type)),
-                        self.file.clone(), 0, 0,
+                        &format!(
+                            "if condition must be Bool, got {}",
+                            Self::type_to_readable_name(&cond_type)
+                        ),
+                        self.file.clone(),
+                        0,
+                        0,
                     ));
                 }
-                
+
                 // Check then body
                 for stmt in then_body {
                     self.check_stmt(stmt);
                 }
-                
+
                 // Check else body if present
                 if let Some(body) = else_body {
                     for stmt in body {
@@ -134,20 +159,29 @@ impl TypeChecker {
                 if !self.symbols.contains_key(name) {
                     self.errors.push(CompileError::type_error(
                         &format!("variable '{}' not defined", name),
-                        self.file.clone(), 0, 0,
+                        self.file.clone(),
+                        0,
+                        0,
                     ));
                 }
-                
+
                 // Check the value expression type is compatible
                 let value_type = self.check_expr(value);
                 let var_type = self.symbols.get(name).cloned().unwrap_or(Type::Unknown);
-                
-                if var_type != Type::Unknown && value_type != Type::Unknown && var_type != value_type {
+
+                if var_type != Type::Unknown
+                    && value_type != Type::Unknown
+                    && var_type != value_type
+                {
                     self.errors.push(CompileError::type_error(
-                        &format!("cannot assign {} to variable of type {}",
+                        &format!(
+                            "cannot assign {} to variable of type {}",
                             Self::type_to_readable_name(&value_type),
-                            Self::type_to_readable_name(&var_type)),
-                        self.file.clone(), 0, 0,
+                            Self::type_to_readable_name(&var_type)
+                        ),
+                        self.file.clone(),
+                        0,
+                        0,
                     ));
                 }
             }
@@ -156,11 +190,16 @@ impl TypeChecker {
                 let cond_type = self.check_expr(condition);
                 if cond_type != Type::Int && cond_type != Type::Bool && cond_type != Type::Unknown {
                     self.errors.push(CompileError::type_error(
-                        &format!("while condition must be Bool, got {}", Self::type_to_readable_name(&cond_type)),
-                        self.file.clone(), 0, 0,
+                        &format!(
+                            "while condition must be Bool, got {}",
+                            Self::type_to_readable_name(&cond_type)
+                        ),
+                        self.file.clone(),
+                        0,
+                        0,
                     ));
                 }
-                
+
                 // Check loop body
                 for stmt in body {
                     self.check_stmt(stmt);
@@ -176,12 +215,21 @@ impl TypeChecker {
                 let expr_type = self.check_expr(expr);
                 if expr_type != Type::String && expr_type != Type::Unknown {
                     self.errors.push(CompileError::type_error(
-                        &format!("panic() requires a string message, got {}", Self::type_to_readable_name(&expr_type)),
-                        self.file.clone(), 0, 0,
+                        &format!(
+                            "panic() requires a string message, got {}",
+                            Self::type_to_readable_name(&expr_type)
+                        ),
+                        self.file.clone(),
+                        0,
+                        0,
                     ));
                 }
             }
-            Stmt::TryCatch { try_body, catch_var, catch_body } => {
+            Stmt::TryCatch {
+                try_body,
+                catch_var,
+                catch_body,
+            } => {
                 // Check try body
                 for stmt in try_body {
                     self.check_stmt(stmt);
@@ -213,16 +261,26 @@ impl TypeChecker {
                 Stmt::Return(expr) => {
                     returns.push(self.check_expr(expr));
                 }
-                Stmt::If { then_body, else_body, .. } => {
+                Stmt::If {
+                    then_body,
+                    else_body,
+                    ..
+                } => {
                     returns.extend(self.collect_return_types_in_body(then_body));
                     if let Some(else_b) = else_body {
                         returns.extend(self.collect_return_types_in_body(else_b));
                     }
                 }
-                Stmt::While { body: loop_body, .. } => {
+                Stmt::While {
+                    body: loop_body, ..
+                } => {
                     returns.extend(self.collect_return_types_in_body(loop_body));
                 }
-                Stmt::TryCatch { try_body, catch_body, .. } => {
+                Stmt::TryCatch {
+                    try_body,
+                    catch_body,
+                    ..
+                } => {
                     returns.extend(self.collect_return_types_in_body(try_body));
                     returns.extend(self.collect_return_types_in_body(catch_body));
                 }
@@ -242,23 +300,28 @@ impl TypeChecker {
             Expr::Float(_) => Type::Float,
             Expr::Bool(_) => Type::Bool,
             Expr::String(_) => Type::String,
-            Expr::Identifier(name) => {
-                self.symbols.get(name).cloned().unwrap_or(Type::Unknown)
-            }
+            Expr::Identifier(name) => self.symbols.get(name).cloned().unwrap_or(Type::Unknown),
             Expr::Call(name, args) => {
                 // STEP 46: Check function call arguments
                 // Clone the signature to avoid borrowing issues
                 let sig = self.functions.get(name).cloned();
-                
+
                 if let Some(sig) = sig {
                     // Check argument count
                     if args.len() != sig.params.len() {
                         self.errors.push(CompileError::type_error(
-                            &format!("function '{}' expects {} arguments, got {}", name, sig.params.len(), args.len()),
-                            self.file.clone(), 0, 0,
+                            &format!(
+                                "function '{}' expects {} arguments, got {}",
+                                name,
+                                sig.params.len(),
+                                args.len()
+                            ),
+                            self.file.clone(),
+                            0,
+                            0,
                         ));
                     }
-                    
+
                     // Check argument types
                     for (i, arg) in args.iter().enumerate() {
                         let arg_type = self.check_expr(arg);
@@ -266,33 +329,135 @@ impl TypeChecker {
                             let expected_type = &sig.params[i];
                             if arg_type != *expected_type && arg_type != Type::Unknown {
                                 self.errors.push(CompileError::type_error(
-                                    &format!("argument {} of function '{}' expects {}, got {}",
-                                        i, name,
+                                    &format!(
+                                        "argument {} of function '{}' expects {}, got {}",
+                                        i,
+                                        name,
                                         Self::type_to_readable_name(expected_type),
-                                        Self::type_to_readable_name(&arg_type)),
+                                        Self::type_to_readable_name(&arg_type)
+                                    ),
+                                    self.file.clone(),
+                                    0,
+                                    0,
+                                ));
+                            }
+                        }
+                    }
+
+                    sig.return_type.clone()
+                } else if crate::stdlib::is_string_param_builtin(name) {
+                    // A string reaches the host as a (ptr, len) pair, while an
+                    // integer reaches `print_int` as a single value; lowering
+                    // picks the import from the argument type. Reject only the
+                    // types neither import can represent, rather than letting
+                    // them produce a module that fails validation. A host string
+                    // is accepted here too: it is a pointer, so it goes out
+                    // through the single-value import.
+                    for (i, arg) in args.iter().enumerate() {
+                        let arg_type = self.check_expr(arg);
+                        if !arg_type.is_text() && !matches!(arg_type, Type::Int | Type::Unknown) {
+                            self.errors.push(CompileError::type_error(
+                                &format!(
+                                    "'{}' expects a string or int argument, got {} (argument {})",
+                                    name,
+                                    Self::type_to_readable_name(&arg_type),
+                                    i
+                                ),
+                                self.file.clone(),
+                                0,
+                                0,
+                            ));
+                        }
+                    }
+                    Type::Int
+                } else if crate::stdlib::returns_host_string(name) {
+                    // `ai.generate` and friends return an address into host
+                    // memory, not a number and not a (ptr, len) pair. Typing
+                    // this as Int made `print(ai.generate(...))` print the
+                    // address.
+                    Type::HostString
+                } else {
+                    // A name that is neither a declared function nor a registered
+                    // builtin cannot be called. This used to fall through to
+                    // "assume Int" and say nothing, so a mistyped callee passed
+                    // the type check and then produced a module that failed
+                    // WebAssembly validation - `undefined function variable` -
+                    // long after the point where the mistake was visible.
+                    //
+                    // The case that matters most is a function-typed parameter.
+                    // `f(x)` where `f` is a parameter type-checks as a call to a
+                    // function nobody declared, because the checker has no
+                    // function type to compare against. Rejecting the unknown
+                    // name is what stops that from reaching codegen.
+                    if !crate::stdlib::is_stdlib(name) {
+                        self.errors.push(CompileError::type_error(
+                            &format!(
+                                "no function named '{}' is declared. A name that is not a parameter is resolved as a top-level function, and functions cannot be passed as values in this language yet",
+                                name
+                            ),
+                            self.file.clone(), 0, 0,
+                        ));
+                    }
+
+                    // For stdlib or unknown functions, assume Int return type
+                    if name == "len" {
+                        for (i, arg) in args.iter().enumerate() {
+                            if self.check_expr(arg) == Type::String {
+                                // `len` takes one pointer and reads to the NUL
+                                // terminator, but a literal arrives as a
+                                // `(ptr, len)` pair, so the two do not line up
+                                // and the result was meaningless. A host string
+                                // is a single NUL-terminated pointer, so
+                                // `len(ai.generate(..))` is fine and stays
+                                // allowed.
+                                self.errors.push(CompileError::type_error(
+                                    &format!(
+                                        "'len' does not accept a string literal (argument {}): a literal is a (ptr, len) pair but 'len' takes a single pointer. The length is already known at compile time; use 'len' on a string returned by the host",
+                                        i
+                                    ),
                                     self.file.clone(), 0, 0,
                                 ));
                             }
                         }
                     }
-                    
-                    sig.return_type.clone()
-                } else {
-                    // For stdlib or unknown functions, assume Int return type
                     Type::Int
                 }
             }
-            
+
             // Add operator: can work with Int (addition) or String (concatenation)
             Expr::Add(left, right) => {
                 let left_type = self.check_expr(left);
                 let right_type = self.check_expr(right);
-                
+
                 if left_type == Type::Int && right_type == Type::Int {
                     Type::Int
                 } else if left_type == Type::String && right_type == Type::String {
-                    Type::String
+                    // A literal string reaches the host as a `(ptr, len)` pair
+                    // but a local holds one slot, so the pair is not something
+                    // that survives being stored, and no concatenation is
+                    // emitted. Accepting it produced a module that printed the
+                    // right operand followed by uninitialised memory, so refuse
+                    // it here and let the compile fail where it is fixable.
+                    self.errors.push(CompileError::type_error(
+                        "string concatenation is not implemented: \"a\" + \"b\" compiles but does not concatenate. Print the values on separate lines instead",
+                        self.file.clone(), 0, 0,
+                    ));
+                    Type::Unknown
                 } else if left_type == Type::Unknown || right_type == Type::Unknown {
+                    Type::Unknown
+                } else if left_type == Type::HostString || right_type == Type::HostString {
+                    // A host string is a bare pointer: the compiler has no
+                    // length to concatenate with, so the addition cannot be
+                    // given a representation. Say so rather than emitting code
+                    // that would read whatever bytes follow the buffer.
+                    self.errors.push(CompileError::type_error(
+                        &format!(
+                            "cannot add {} to {}: a string returned by the host has no length known at compile time, so it cannot be concatenated; print it instead",
+                            Self::type_to_readable_name(&right_type),
+                            Self::type_to_readable_name(&left_type)
+                        ),
+                        self.file.clone(), 0, 0,
+                    ));
                     Type::Unknown
                 } else {
                     self.errors.push(CompileError::type_error(
@@ -304,53 +469,113 @@ impl TypeChecker {
                     Type::Unknown
                 }
             }
-            
+
             // Other arithmetic operators: require both operands to be Int
-            Expr::Sub(left, right) | Expr::Mul(left, right) | 
-            Expr::Div(left, right) | Expr::Mod(left, right) => {
+            Expr::Sub(left, right)
+            | Expr::Mul(left, right)
+            | Expr::Div(left, right)
+            | Expr::Mod(left, right) => {
                 let left_type = self.check_expr(left);
                 let right_type = self.check_expr(right);
-                
+
                 if left_type == Type::Int && right_type == Type::Int {
                     Type::Int
                 } else if left_type == Type::Unknown || right_type == Type::Unknown {
                     Type::Unknown
                 } else {
                     self.errors.push(CompileError::type_error(
-                        &format!("arithmetic operator requires Int operands, got {} and {}",
+                        &format!(
+                            "arithmetic operator requires Int operands, got {} and {}",
                             Self::type_to_readable_name(&left_type),
-                            Self::type_to_readable_name(&right_type)),
-                        self.file.clone(), 0, 0,
+                            Self::type_to_readable_name(&right_type)
+                        ),
+                        self.file.clone(),
+                        0,
+                        0,
                     ));
                     Type::Unknown
                 }
             }
-            
-            // Comparison operators: require Int operands, return Bool
-            Expr::Eq(left, right) | Expr::Ne(left, right) |
-            Expr::Lt(left, right) | Expr::Le(left, right) |
-            Expr::Gt(left, right) | Expr::Ge(left, right) => {
+
+            // Comparison operators: `Int` operands for the ordering operators,
+            // text operands for `==` and `!=`. Returns Bool.
+            //
+            // `==` and `!=` are separate arms rather than one `|` arm so that
+            // the diagnostic can name the operator the programmer wrote. In a
+            // combined arm the only thing in scope is the pair of operands, and
+            // an operand is never itself a comparison - so a helper reading the
+            // operator off the left operand always reports `==`, even for `!=`.
+            Expr::Eq(left, right) => self.check_equality(left, right, "=="),
+            Expr::Ne(left, right) => self.check_equality(left, right, "!="),
+
+            // Ordering operators: Int operands only. There is no defined order
+            // on text, so `<` on strings is rejected rather than given a
+            // meaning.
+            Expr::Lt(left, right)
+            | Expr::Le(left, right)
+            | Expr::Gt(left, right)
+            | Expr::Ge(left, right) => {
                 let left_type = self.check_expr(left);
                 let right_type = self.check_expr(right);
-                
-                if left_type == Type::Int && right_type == Type::Int {
-                    Type::Bool
-                } else if left_type == Type::Unknown || right_type == Type::Unknown {
+
+                // An unknown operand is tolerated so a type error is reported
+                // once, by the sub-expression that produced it, rather than
+                // twice: once there and again here as a bad comparison.
+                if (left_type == Type::Int && right_type == Type::Int)
+                    || left_type == Type::Unknown
+                    || right_type == Type::Unknown
+                {
                     Type::Bool
                 } else {
                     self.errors.push(CompileError::type_error(
-                        &format!("comparison operator requires Int operands, got {} and {}",
+                        &format!(
+                            "comparison operator requires Int operands, got {} and {}",
                             Self::type_to_readable_name(&left_type),
-                            Self::type_to_readable_name(&right_type)),
-                        self.file.clone(), 0, 0,
+                            Self::type_to_readable_name(&right_type)
+                        ),
+                        self.file.clone(),
+                        0,
+                        0,
                     ));
                     Type::Bool
                 }
             }
-            
-            Expr::ModuleCall(..) => {
-                // Module calls are handled at runtime, assume Int for now
-                Type::Int
+
+            Expr::ModuleCall(module_name, func_name, args) => {
+                // The qualified name is what the stdlib registry is keyed by,
+                // e.g. `ai.generate`. Module calls are otherwise resolved at
+                // runtime, so the return type is assumed rather than checked.
+                let qualified = format!("{}.{}", module_name, func_name);
+                for arg in args {
+                    self.check_expr(arg);
+                }
+
+                // The name has to be one codegen can actually import.
+                //
+                // Lowering emits a call for any `module.function`, but the
+                // import is only declared for names codegen knows. So
+                // `json.parse` or `net.http` type-checked, emitted
+                // `call $json_parse`, declared no import to go with it, and the
+                // compiler wrote a module that failed WebAssembly validation
+                // while reporting success. The `stdlib/*.ax` files describe a
+                // JSON and networking API that no host function implements, and
+                // the registry is what distinguishes those from the ones that
+                // work.
+                if !crate::stdlib::is_stdlib(&qualified) {
+                    self.errors.push(CompileError::type_error(
+                        &format!(
+                            "no stdlib function named '{}'. The stdlib modules with callable functions are: ai, web3, fs",
+                            qualified
+                        ),
+                        self.file.clone(), 0, 0,
+                    ));
+                }
+
+                if crate::stdlib::returns_host_string(&qualified) {
+                    Type::HostString
+                } else {
+                    Type::Int
+                }
             }
             Expr::Match(scrutinee, arms) => {
                 let scrutinee_type = self.check_expr(scrutinee);
@@ -379,8 +604,10 @@ impl TypeChecker {
                     first
                 } else {
                     self.errors.push(CompileError::type_error(
-                        &format!("inconsistent types in match arms"),
-                        self.file.clone(), 0, 0,
+                        "inconsistent types in match arms",
+                        self.file.clone(),
+                        0,
+                        0,
                     ));
                     Type::Unknown
                 }
@@ -394,12 +621,114 @@ impl TypeChecker {
             Type::Float => "Float",
             Type::Bool => "Bool",
             Type::String => "String",
+            Type::HostString => "a string returned by the host",
             Type::Void => "Void",
             Type::Unknown => "Unknown",
         }
     }
 
+    /// Type-check an equality comparison, where `operator` is the spelling the
+    /// programmer used.
+    ///
+    /// The two string representations are both accepted on either side, so a
+    /// literal can be compared against a string the host returned. That mix is
+    /// the point: it is what lets a program's decision depend on what an AI
+    /// builtins answered.
+    fn check_equality(&mut self, left: &Expr, right: &Expr, operator: &str) -> Type {
+        let left_type = self.check_expr(left);
+        let right_type = self.check_expr(right);
+
+        // Same tolerance for an unknown operand as the ordering operators use.
+        if (left_type == Type::Int && right_type == Type::Int)
+            || (left_type.is_text() && right_type.is_text())
+            || left_type == Type::Unknown
+            || right_type == Type::Unknown
+        {
+            Type::Bool
+        } else {
+            self.errors.push(CompileError::type_error(
+                &format!(
+                    "'{}' requires two Int operands or two text operands, got {} and {}",
+                    operator,
+                    Self::type_to_readable_name(&left_type),
+                    Self::type_to_readable_name(&right_type)
+                ),
+                self.file.clone(),
+                0,
+                0,
+            ));
+            Type::Bool
+        }
+    }
+
     pub fn get_errors(&self) -> Vec<CompileError> {
         self.errors.clone()
+    }
+
+    /// A snapshot of the types gathered during checking, for consumers that
+    /// run afterwards.
+    ///
+    /// Lowering needs to know whether a `print` argument is an integer or a
+    /// string in order to pick the host import, but it runs after this checker
+    /// has already finished and must not record a second set of diagnostics.
+    pub fn type_env(&self) -> TypeEnv {
+        let function_returns = self
+            .functions
+            .iter()
+            .map(|(name, sig)| (name.clone(), sig.return_type.clone()))
+            .collect();
+        TypeEnv {
+            symbols: self.symbols.clone(),
+            function_returns,
+        }
+    }
+}
+
+/// Types known after checking, used for read-only queries during lowering.
+#[derive(Debug, Clone, Default)]
+pub struct TypeEnv {
+    /// Type of each in-scope name.
+    pub symbols: HashMap<String, Type>,
+    /// Declared or inferred return type of each function.
+    pub function_returns: HashMap<String, Type>,
+}
+
+/// Best-effort, side-effect-free type of an expression.
+///
+/// This deliberately does not mirror every rule in `check_expr`: it exists so
+/// lowering can pick a host import, and it never records diagnostics. Anything
+/// it cannot determine is `Unknown`, which callers treat as "not an integer".
+pub fn infer_type(env: &TypeEnv, expr: &Expr) -> Type {
+    match expr {
+        Expr::Number(_) => Type::Int,
+        Expr::Float(_) => Type::Float,
+        Expr::Bool(_) => Type::Bool,
+        Expr::String(_) => Type::String,
+        Expr::Identifier(name) => env.symbols.get(name).cloned().unwrap_or(Type::Unknown),
+        Expr::Call(name, _) => {
+            if let Some(sig) = env.function_returns.get(name) {
+                sig.clone()
+            } else {
+                crate::stdlib::builtin_return_type(name)
+            }
+        }
+        Expr::ModuleCall(module_name, func_name, _) => {
+            let qualified = format!("{}.{}", module_name, func_name);
+            crate::stdlib::builtin_return_type(&qualified)
+        }
+        Expr::Add(l, r) | Expr::Sub(l, r) | Expr::Mul(l, r) | Expr::Mod(l, r) => {
+            // Numeric if either side is; string concatenation is a separate
+            // case that the type checker already validates.
+            let lt = infer_type(env, l);
+            let rt = infer_type(env, r);
+            if lt == Type::String || rt == Type::String {
+                Type::String
+            } else if lt == Type::Int || rt == Type::Int {
+                Type::Int
+            } else {
+                Type::Unknown
+            }
+        }
+        _ => Type::Unknown,
     }
 }

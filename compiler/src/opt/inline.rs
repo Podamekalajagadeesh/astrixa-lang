@@ -49,14 +49,34 @@ fn is_inline_candidate(func: &IRFunction) -> bool {
     let mut return_count = 0;
     for instr in &func.instructions {
         match instr {
-            IRInstr::Jump(_) | IRInstr::JumpIfFalse(_) => return false,
+            // Control flow of any kind disqualifies a candidate. The inliner
+            // strips the single trailing `Return` and splices the body
+            // verbatim, which is only sound for a straight-line body: a
+            // structured construct could lose its closing `end`, and `br`
+            // depths are relative to the construct nesting around them.
+            IRInstr::Jump(_)
+            | IRInstr::JumpIfFalse(_)
+            | IRInstr::BlockStart
+            | IRInstr::BlockEnd
+            | IRInstr::IfStart
+            | IRInstr::ElseStart
+            | IRInstr::IfEnd
+            | IRInstr::LoopStart
+            | IRInstr::LoopEnd
+            | IRInstr::Br(_)
+            | IRInstr::BrIfFalse(_) => return false,
             IRInstr::Call(_, _) | IRInstr::CallStd(_) | IRInstr::CallAI(_) => return false,
             IRInstr::Return => return_count += 1,
             _ => {}
         }
     }
 
-    return_count == 1 && func.instructions.last().map(|i| matches!(i, IRInstr::Return)).unwrap_or(false)
+    return_count == 1
+        && func
+            .instructions
+            .last()
+            .map(|i| matches!(i, IRInstr::Return))
+            .unwrap_or(false)
 }
 
 fn inline_in_function(function: &mut IRFunction, candidates: &HashMap<String, InlineCandidate>) {

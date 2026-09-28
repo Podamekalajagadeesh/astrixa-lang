@@ -1,14 +1,9 @@
 // STEP 36 ERROR DIAGNOSTICS DEMO
 // This file demonstrates the human-friendly error system
 
-<<<<<<< HEAD
-use std::io::Write;
-
-=======
->>>>>>> b74b969 (lis)
+use astrixa::diagnostics::display_error;
 use astrixa::lexer::Lexer;
 use astrixa::parser::Parser;
-use astrixa::diagnostics::display_error;
 
 fn main() {
     println!("🎯 STEP 36: Error Diagnostics Demo");
@@ -17,32 +12,38 @@ fn main() {
     // Test Case 1: Valid code
     println!("Test 1: Valid Function");
     println!("----------------------");
-    test_code(r#"
+    test_code(
+        r#"
         fn greet {
         }
-    "#);
+    "#,
+    );
 
     println!("\n");
 
     // Test Case 2: Missing function name
     println!("Test 2: Missing Function Name (Error)");
     println!("---------------------------------------");
-    test_code(r#"
+    test_code(
+        r#"
         fn {
         }
-    "#);
+    "#,
+    );
 
     println!("\n");
 
     // Test Case 3: Multiple functions (one valid, one invalid)
     println!("Test 3: Mixed Valid/Invalid");
     println!("----------------------------");
-    test_code(r#"
+    test_code(
+        r#"
         fn hello {
         }
         fn {
         }
-    "#);
+    "#,
+    );
 
     println!("\n🎉 Demo Complete!");
     println!("\n✅ Key Achievements:");

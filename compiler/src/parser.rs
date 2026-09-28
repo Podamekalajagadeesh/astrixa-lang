@@ -1,4 +1,4 @@
-use crate::ast::{Expr, Stmt, Pattern, MatchArm};
+use crate::ast::{Expr, MatchArm, Pattern, Stmt};
 use crate::error::CompileError;
 use crate::lexer::Lexer;
 use crate::token::Token;
@@ -13,7 +13,11 @@ pub struct Parser {
 impl Parser {
     pub fn new(mut lexer: Lexer, file: Option<String>) -> Self {
         let current = lexer.next_token();
-        Self { lexer, current, file }
+        Self {
+            lexer,
+            current,
+            file,
+        }
     }
 
     fn advance(&mut self) {
@@ -23,7 +27,7 @@ impl Parser {
     pub fn parse(&mut self) -> Result<Vec<Stmt>, CompileError> {
         let mut stmts = Vec::new();
 
-        while self.current != Token::EOF {
+        while self.current != Token::Eof {
             match &self.current {
                 Token::Import => {
                     stmts.push(self.parse_import()?);
@@ -34,6 +38,15 @@ impl Parser {
                 Token::Fn => {
                     stmts.push(self.parse_function(false)?);
                 }
+                Token::Unknown(ch) => {
+                    return Err(CompileError::syntax_error(
+                        &format!("Unexpected character '{}'", ch),
+                        self.file.clone(),
+                        self.lexer.line,
+                        self.lexer.column,
+                    )
+                    .help("If this is inside a /* ... */ comment, the comment is supported"));
+                }
                 _ => {
                     self.advance();
                 }
@@ -42,39 +55,41 @@ impl Parser {
 
         Ok(stmts)
     }
-    
+
     fn parse_import(&mut self) -> Result<Stmt, CompileError> {
         self.advance();
-        
+
         let module_name = match &self.current {
             Token::Identifier(name) => name.clone(),
             _ => {
                 return Err(CompileError::syntax_error(
-"Expected module name after 'import'",
-self.file.clone(),
-self.lexer.line,
-self.lexer.column,
-).help("Example: import math"));
+                    "Expected module name after 'import'",
+                    self.file.clone(),
+                    self.lexer.line,
+                    self.lexer.column,
+                )
+                .help("Example: import math"));
             }
         };
-        
+
         self.advance();
-        
+
         Ok(Stmt::Import(module_name))
     }
-    
+
     fn parse_export_function(&mut self) -> Result<Stmt, CompileError> {
         self.advance();
-        
+
         if self.current != Token::Fn {
             return Err(CompileError::syntax_error(
-"Expected 'fn' after 'export'",
-self.file.clone(),
-self.lexer.line,
-self.lexer.column,
-).help("Only functions can be exported. Example: export fn add(a, b) { }"));
+                "Expected 'fn' after 'export'",
+                self.file.clone(),
+                self.lexer.line,
+                self.lexer.column,
+            )
+            .help("Only functions can be exported. Example: export fn add(a, b) { }"));
         }
-        
+
         self.parse_function(true)
     }
 
@@ -84,15 +99,13 @@ self.lexer.column,
         let name = match &self.current {
             Token::Identifier(name) => name.clone(),
             _ => {
-                return Err(
-                    CompileError::syntax_error(
-"Expected function name",
-self.file.clone(),
-self.lexer.line,
-self.lexer.column,
-)
-                    .help("Function names must be valid identifiers"),
-                );
+                return Err(CompileError::syntax_error(
+                    "Expected function name",
+                    self.file.clone(),
+                    self.lexer.line,
+                    self.lexer.column,
+                )
+                .help("Function names must be valid identifiers"));
             }
         };
 
@@ -101,32 +114,32 @@ self.lexer.column,
         let mut params = Vec::new();
         if let Token::LParen = self.current {
             self.advance();
-            
-            while self.current != Token::RParen && self.current != Token::EOF {
+
+            while self.current != Token::RParen && self.current != Token::Eof {
                 if let Token::Identifier(param) = &self.current {
                     params.push(param.clone());
                     self.advance();
-                    
+
                     if let Token::Comma = self.current {
                         self.advance();
                     }
                 } else {
                     return Err(CompileError::syntax_error(
-"Expected parameter name",
-self.file.clone(),
-self.lexer.line,
-self.lexer.column,
-));
+                        "Expected parameter name",
+                        self.file.clone(),
+                        self.lexer.line,
+                        self.lexer.column,
+                    ));
                 }
             }
-            
+
             if let Token::RParen = self.current {
                 self.advance();
             }
         }
 
         let return_type = Type::Void;
-        
+
         let body = if let Token::LBrace = self.current {
             self.advance();
             let body = self.parse_block()?;
@@ -146,112 +159,114 @@ self.lexer.column,
             exported,
         })
     }
-    
+
     fn parse_block(&mut self) -> Result<Vec<Stmt>, CompileError> {
         let mut stmts = Vec::new();
-        
-        while self.current != Token::RBrace && self.current != Token::EOF {
+
+        while self.current != Token::RBrace && self.current != Token::Eof {
             stmts.push(self.parse_statement()?);
         }
-        
+
         Ok(stmts)
     }
-    
+
     fn parse_statement(&mut self) -> Result<Stmt, CompileError> {
         match &self.current {
             Token::Let => {
                 self.advance();
-                
+
                 let name = match &self.current {
                     Token::Identifier(n) => n.clone(),
                     _ => {
                         return Err(CompileError::syntax_error(
-"Expected variable name after 'let'",
-self.file.clone(),
-self.lexer.line,
-self.lexer.column,
-));
+                            "Expected variable name after 'let'",
+                            self.file.clone(),
+                            self.lexer.line,
+                            self.lexer.column,
+                        ));
                     }
                 };
-                
+
                 self.advance();
-                
+
                 if let Token::Assign = self.current {
                     self.advance();
                 } else {
                     return Err(CompileError::syntax_error(
-"Expected '=' after variable name",
-self.file.clone(),
-self.lexer.line,
-self.lexer.column,
-));
+                        "Expected '=' after variable name",
+                        self.file.clone(),
+                        self.lexer.line,
+                        self.lexer.column,
+                    ));
                 }
-                
+
                 let value = self.parse_expression()?;
-                
+
                 Ok(Stmt::Let { name, value })
             }
-            Token::While => {
-                self.parse_while()
-            }
+            Token::While => self.parse_while(),
             Token::If => {
                 self.advance();
-                
+
                 let condition = self.parse_expression()?;
-                
+
                 if self.current != Token::LBrace {
                     return Err(CompileError::syntax_error(
-"Expected '{' after if condition",
-self.file.clone(),
-self.lexer.line,
-self.lexer.column,
-));
+                        "Expected '{' after if condition",
+                        self.file.clone(),
+                        self.lexer.line,
+                        self.lexer.column,
+                    ));
                 }
                 self.advance();
-                
+
                 let then_body = self.parse_block()?;
-                
+
                 if self.current != Token::RBrace {
                     return Err(CompileError::syntax_error(
-"Expected '}' after if body",
-self.file.clone(),
-self.lexer.line,
-self.lexer.column,
-));
+                        "Expected '}' after if body",
+                        self.file.clone(),
+                        self.lexer.line,
+                        self.lexer.column,
+                    ));
                 }
                 self.advance();
-                
+
                 let else_body = if self.current == Token::Else {
                     self.advance();
-                    
+
                     if self.current != Token::LBrace {
                         return Err(CompileError::syntax_error(
-"Expected '{' after else",
-self.file.clone(),
-self.lexer.line,
-self.lexer.column,
-));
+                            "Expected '{' after else",
+                            self.file.clone(),
+                            self.lexer.line,
+                            self.lexer.column,
+                        ));
                     }
                     self.advance();
-                    
+
                     let body = self.parse_block()?;
-                    
+
                     if self.current != Token::RBrace {
                         return Err(CompileError::syntax_error(
-"Expected '}' after else body",
-self.file.clone(),
-self.lexer.line,
-self.lexer.column,
-));
+                            "Expected '}' after else body",
+                            self.file.clone(),
+                            self.lexer.line,
+                            self.lexer.column,
+                        ));
                     }
                     self.advance();
-                    
+
                     Some(body)
                 } else {
                     None
                 };
-                
-                Ok(Stmt::If { condition, then_body, else_body })
+
+                Ok(Stmt::If {
+                    condition,
+                    then_body,
+                    else_body,
+                })
             }
             Token::Return => {
                 self.advance();
@@ -261,32 +276,32 @@ self.lexer.column,
             Token::Panic => {
                 // STEP 48: Parse panic statement: panic("message")
                 self.advance(); // consume 'panic'
-                
+
                 // Expect (
                 if self.current != Token::LParen {
                     return Err(CompileError::syntax_error(
-"Expected '(' after 'panic'",
-self.file.clone(),
-self.lexer.line,
-self.lexer.column,
-));
+                        "Expected '(' after 'panic'",
+                        self.file.clone(),
+                        self.lexer.line,
+                        self.lexer.column,
+                    ));
                 }
                 self.advance(); // consume '('
-                
+
                 // Parse the error message expression
                 let expr = self.parse_expression()?;
-                
+
                 // Expect )
                 if self.current != Token::RParen {
                     return Err(CompileError::syntax_error(
-"Expected ')' after panic message",
-self.file.clone(),
-self.lexer.line,
-self.lexer.column,
-));
+                        "Expected ')' after panic message",
+                        self.file.clone(),
+                        self.lexer.line,
+                        self.lexer.column,
+                    ));
                 }
                 self.advance(); // consume ')'
-                
+
                 Ok(Stmt::Panic(expr))
             }
             Token::Try => {
@@ -295,11 +310,11 @@ self.lexer.column,
                 // Expect {
                 if self.current != Token::LBrace {
                     return Err(CompileError::syntax_error(
-"Expected '{' after try",
-self.file.clone(),
-self.lexer.line,
-self.lexer.column,
-));
+                        "Expected '{' after try",
+                        self.file.clone(),
+                        self.lexer.line,
+                        self.lexer.column,
+                    ));
                 }
                 self.advance(); // consume '{'
 
@@ -308,22 +323,22 @@ self.lexer.column,
                 // Expect }
                 if self.current != Token::RBrace {
                     return Err(CompileError::syntax_error(
-"Expected '}' after try body",
-self.file.clone(),
-self.lexer.line,
-self.lexer.column,
-));
+                        "Expected '}' after try body",
+                        self.file.clone(),
+                        self.lexer.line,
+                        self.lexer.column,
+                    ));
                 }
                 self.advance(); // consume '}'
 
                 // Expect 'catch'
                 if self.current != Token::Catch {
                     return Err(CompileError::syntax_error(
-"Expected 'catch' after try block",
-self.file.clone(),
-self.lexer.line,
-self.lexer.column,
-));
+                        "Expected 'catch' after try block",
+                        self.file.clone(),
+                        self.lexer.line,
+                        self.lexer.column,
+                    ));
                 }
                 self.advance(); // consume 'catch'
 
@@ -334,21 +349,21 @@ self.lexer.column,
                         Token::Identifier(name) => name.clone(),
                         _ => {
                             return Err(CompileError::syntax_error(
-"Expected variable name after '(' in catch",
-self.file.clone(),
-self.lexer.line,
-self.lexer.column,
-));
+                                "Expected variable name after '(' in catch",
+                                self.file.clone(),
+                                self.lexer.line,
+                                self.lexer.column,
+                            ));
                         }
                     };
                     self.advance(); // consume variable name
                     if self.current != Token::RParen {
                         return Err(CompileError::syntax_error(
-"Expected ')' after catch variable",
-self.file.clone(),
-self.lexer.line,
-self.lexer.column,
-));
+                            "Expected ')' after catch variable",
+                            self.file.clone(),
+                            self.lexer.line,
+                            self.lexer.column,
+                        ));
                     }
                     self.advance(); // consume ')'
                     Some(var_name)
@@ -359,11 +374,11 @@ self.lexer.column,
                 // Expect {
                 if self.current != Token::LBrace {
                     return Err(CompileError::syntax_error(
-"Expected '{' after catch",
-self.file.clone(),
-self.lexer.line,
-self.lexer.column,
-));
+                        "Expected '{' after catch",
+                        self.file.clone(),
+                        self.lexer.line,
+                        self.lexer.column,
+                    ));
                 }
                 self.advance(); // consume '{'
 
@@ -372,31 +387,38 @@ self.lexer.column,
                 // Expect }
                 if self.current != Token::RBrace {
                     return Err(CompileError::syntax_error(
-"Expected '}' after catch body",
-self.file.clone(),
-self.lexer.line,
-self.lexer.column,
-));
+                        "Expected '}' after catch body",
+                        self.file.clone(),
+                        self.lexer.line,
+                        self.lexer.column,
+                    ));
                 }
                 self.advance(); // consume '}'
 
-                Ok(Stmt::TryCatch { try_body, catch_var, catch_body })
+                Ok(Stmt::TryCatch {
+                    try_body,
+                    catch_var,
+                    catch_body,
+                })
             }
             Token::Identifier(_) => {
                 // Could be assignment: name = value, or just an expression (function call, etc.)
                 // We need to peek ahead to distinguish
                 // For now, parse as expression and it will handle function calls
                 let expr = self.parse_expression()?;
-                
+
                 // Check if it's an assignment we just parsed
                 if let Expr::Identifier(name) = &expr {
                     if let Token::Assign = self.current {
                         self.advance(); // consume '='
                         let value = self.parse_expression()?;
-                        return Ok(Stmt::Assign { name: name.clone(), value });
+                        return Ok(Stmt::Assign {
+                            name: name.clone(),
+                            value,
+                        });
                     }
                 }
-                
+
                 Ok(Stmt::Expression(expr))
             }
             _ => {
@@ -405,52 +427,58 @@ self.lexer.column,
             }
         }
     }
-    
+
     fn parse_while(&mut self) -> Result<Stmt, CompileError> {
         self.advance(); // consume 'while'
-        
+
         let condition = self.parse_expression()?;
-        
+
         if self.current != Token::LBrace {
             return Err(CompileError::syntax_error(
-"Expected '{' after while condition",
-self.file.clone(),
-self.lexer.line,
-self.lexer.column,
-));
+                "Expected '{' after while condition",
+                self.file.clone(),
+                self.lexer.line,
+                self.lexer.column,
+            ));
         }
         self.advance(); // consume '{'
-        
+
         let body = self.parse_block()?;
-        
+
         if self.current != Token::RBrace {
             return Err(CompileError::syntax_error(
-"Expected '}' after while body",
-self.file.clone(),
-self.lexer.line,
-self.lexer.column,
-));
+                "Expected '}' after while body",
+                self.file.clone(),
+                self.lexer.line,
+                self.lexer.column,
+            ));
         }
         self.advance(); // consume '}'
-        
+
         Ok(Stmt::While { condition, body })
     }
-    
+
     fn parse_expression(&mut self) -> Result<Expr, CompileError> {
         self.parse_comparison()
     }
-    
+
     /// Parse comparison expressions: a > b, a < b, etc.
     fn parse_comparison(&mut self) -> Result<Expr, CompileError> {
         let mut left = self.parse_additive()?;
-        
-        while matches!(self.current, 
-            Token::Greater | Token::Less | Token::GreaterEqual | Token::LessEqual | 
-            Token::EqualEqual | Token::NotEqual) {
+
+        while matches!(
+            self.current,
+            Token::Greater
+                | Token::Less
+                | Token::GreaterEqual
+                | Token::LessEqual
+                | Token::EqualEqual
+                | Token::NotEqual
+        ) {
             let op = self.current.clone();
             self.advance();
             let right = self.parse_additive()?;
-            
+
             left = match op {
                 Token::Greater => Expr::Gt(Box::new(left), Box::new(right)),
                 Token::Less => Expr::Lt(Box::new(left), Box::new(right)),
@@ -461,38 +489,38 @@ self.lexer.column,
                 _ => unreachable!(),
             };
         }
-        
+
         Ok(left)
     }
-    
+
     /// Parse additive expressions (lowest precedence): a + b - c
     fn parse_additive(&mut self) -> Result<Expr, CompileError> {
         let mut left = self.parse_multiplicative()?;
-        
+
         while matches!(self.current, Token::Plus | Token::Minus) {
             let op = self.current.clone();
             self.advance();
             let right = self.parse_multiplicative()?;
-            
+
             left = match op {
                 Token::Plus => Expr::Add(Box::new(left), Box::new(right)),
                 Token::Minus => Expr::Sub(Box::new(left), Box::new(right)),
                 _ => unreachable!(),
             };
         }
-        
+
         Ok(left)
     }
-    
+
     /// Parse multiplicative expressions (higher precedence): a * b / c % d
     fn parse_multiplicative(&mut self) -> Result<Expr, CompileError> {
         let mut left = self.parse_call()?;
-        
+
         while matches!(self.current, Token::Star | Token::Slash | Token::Percent) {
             let op = self.current.clone();
             self.advance();
             let right = self.parse_call()?;
-            
+
             left = match op {
                 Token::Star => Expr::Mul(Box::new(left), Box::new(right)),
                 Token::Slash => Expr::Div(Box::new(left), Box::new(right)),
@@ -500,81 +528,81 @@ self.lexer.column,
                 _ => unreachable!(),
             };
         }
-        
+
         Ok(left)
     }
-    
+
     fn parse_call(&mut self) -> Result<Expr, CompileError> {
         let expr = self.parse_primary()?;
-        
+
         // Check for module-qualified call: module.function(args)
         if let Expr::Identifier(ref name) = expr {
             // Check for dot notation (module access)
             if let Token::Dot = self.current {
                 let module_name = name.clone();
                 self.advance(); // consume '.'
-                
+
                 let function_name = match &self.current {
                     Token::Identifier(func) => func.clone(),
                     _ => {
                         return Err(CompileError::syntax_error(
-"Expected function name after '.'",
-self.file.clone(),
-self.lexer.line,
-self.lexer.column,
-));
+                            "Expected function name after '.'",
+                            self.file.clone(),
+                            self.lexer.line,
+                            self.lexer.column,
+                        ));
                     }
                 };
                 self.advance(); // consume function name
-                
+
                 // Parse arguments
                 if let Token::LParen = self.current {
                     self.advance(); // consume (
                     let mut args = Vec::new();
-                    
-                    while self.current != Token::RParen && self.current != Token::EOF {
+
+                    while self.current != Token::RParen && self.current != Token::Eof {
                         args.push(self.parse_expression()?);
                         if let Token::Comma = self.current {
                             self.advance(); // consume ,
                         }
                     }
-                    
+
                     if let Token::RParen = self.current {
                         self.advance(); // consume )
                     }
-                    
+
                     return Ok(Expr::ModuleCall(module_name, function_name, args));
                 } else {
                     return Err(CompileError::syntax_error(
-"Expected '(' after module function name",
-self.file.clone(),
-self.lexer.line,
-self.lexer.column,
-));
+                        "Expected '(' after module function name",
+                        self.file.clone(),
+                        self.lexer.line,
+                        self.lexer.column,
+                    ));
                 }
             }
-            
+
             // Regular function call
             if let Token::LParen = self.current {
                 let name_clone = name.clone();
                 self.advance(); // consume (
                 let mut args = Vec::new();
-                
-                while self.current != Token::RParen && self.current != Token::EOF {
+
+                while self.current != Token::RParen && self.current != Token::Eof {
                     args.push(self.parse_expression()?);
                     if let Token::Comma = self.current {
                         self.advance(); // consume ,
                     }
                 }
-                
+
                 if let Token::RParen = self.current {
                     self.advance(); // consume )
                 }
-                
+
                 return Ok(Expr::Call(name_clone, args));
             }
         }
-        
+
         Ok(expr)
     }
 
@@ -587,28 +615,28 @@ self.lexer.column,
         // Expect {
         if self.current != Token::LBrace {
             return Err(CompileError::syntax_error(
-"Expected '{' after match expression",
-self.file.clone(),
-self.lexer.line,
-self.lexer.column,
-));
+                "Expected '{' after match expression",
+                self.file.clone(),
+                self.lexer.line,
+                self.lexer.column,
+            ));
         }
         self.advance(); // consume '{'
 
         let mut arms = Vec::new();
 
-        while self.current != Token::RBrace && self.current != Token::EOF {
+        while self.current != Token::RBrace && self.current != Token::Eof {
             // Parse pattern
             let pattern = self.parse_pattern()?;
 
             // Expect =>
             if self.current != Token::FatArrow {
                 return Err(CompileError::syntax_error(
-"Expected '=>' after match arm pattern",
-self.file.clone(),
-self.lexer.line,
-self.lexer.column,
-));
+                    "Expected '=>' after match arm pattern",
+                    self.file.clone(),
+                    self.lexer.line,
+                    self.lexer.column,
+                ));
             }
             self.advance(); // consume '=>'
 
@@ -621,11 +649,11 @@ self.lexer.column,
         // Expect }
         if self.current != Token::RBrace {
             return Err(CompileError::syntax_error(
-"Expected '}' after match arms",
-self.file.clone(),
-self.lexer.line,
-self.lexer.column,
-));
+                "Expected '}' after match arms",
+                self.file.clone(),
+                self.lexer.line,
+                self.lexer.column,
+            ));
         }
         self.advance(); // consume '}'
 
@@ -661,14 +689,12 @@ self.lexer.column,
                 self.advance();
                 Ok(Pattern::Literal(Expr::Bool(false)))
             }
-            _ => {
-                Err(CompileError::syntax_error(
-"Invalid pattern in match arm",
-self.file.clone(),
-self.lexer.line,
-self.lexer.column,
-))
-            }
+            _ => Err(CompileError::syntax_error(
+                "Invalid pattern in match arm",
+                self.file.clone(),
+                self.lexer.line,
+                self.lexer.column,
+            )),
         }
     }
 
@@ -715,14 +741,14 @@ self.lexer.column,
             }
             _ => {
                 return Err(CompileError::syntax_error(
-&format!("Unexpected token '{:?}' in expression", self.current),
-self.file.clone(),
-self.lexer.line,
-self.lexer.column,
-));
+                    &format!("Unexpected token '{:?}' in expression", self.current),
+                    self.file.clone(),
+                    self.lexer.line,
+                    self.lexer.column,
+                ));
             }
         };
-        
+
         Ok(expr)
     }
 }

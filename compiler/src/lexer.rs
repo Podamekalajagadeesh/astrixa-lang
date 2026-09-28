@@ -21,7 +21,7 @@ impl Lexer {
         self.skip_whitespace();
 
         if self.position >= self.input.len() {
-            return Token::EOF;
+            return Token::Eof;
         }
 
         let ch = self.input[self.position];
@@ -38,14 +38,22 @@ impl Lexer {
             '%' => self.simple(Token::Percent),
             ':' => self.simple(Token::Colon),
             ',' => self.simple(Token::Comma),
-            '.' => self.simple(Token::Dot),  // STEP 49: Module access
+            '.' => self.simple(Token::Dot), // STEP 49: Module access
             '=' => self.peek_two_char_op(),
             '!' => self.peek_not_equal(),
             '<' => self.peek_less(),
             '>' => self.peek_greater(),
             '"' => self.read_string(),
             _ if ch.is_numeric() => self.read_number(),
-            _ => self.read_identifier(),
+            // Only a real identifier start may reach `read_identifier`.
+            // Anything else is consumed here so the token stream always moves
+            // forward; otherwise the parser loops forever on input containing
+            // an unsupported character such as `[` or `@`.
+            _ if ch.is_alphabetic() || ch == '_' => self.read_identifier(),
+            _ => {
+                self.advance();
+                Token::Unknown(ch)
+            }
         }
     }
 
@@ -67,7 +75,11 @@ impl Lexer {
     }
 
     fn skip_whitespace(&mut self) {
-        while self.position < self.input.len() {
+        loop {
+            if self.position >= self.input.len() {
+                return;
+            }
+
             if self.input[self.position].is_whitespace() {
                 self.advance();
             } else if self.position + 1 < self.input.len()
@@ -80,8 +92,33 @@ impl Lexer {
                 while self.position < self.input.len() && self.input[self.position] != '\n' {
                     self.advance();
                 }
+            } else if self.position + 1 < self.input.len()
+                && self.input[self.position] == '/'
+                && self.input[self.position + 1] == '*'
+            {
+                // Skip block comment. The examples and README use these, and
+                // without support they lexed as `/` `*` followed by the body,
+                // which the parser could not consume.
+                self.advance(); // skip '/'
+                self.advance(); // skip '*'
+                loop {
+                    if self.position >= self.input.len() {
+                        // Unterminated block comment: stop at end of input
+                        // rather than spinning forever looking for `*/`.
+                        return;
+                    }
+                    if self.input[self.position] == '*'
+                        && self.position + 1 < self.input.len()
+                        && self.input[self.position + 1] == '/'
+                    {
+                        self.advance(); // skip '*'
+                        self.advance(); // skip '/'
+                        break;
+                    }
+                    self.advance();
+                }
             } else {
-                break;
+                return;
             }
         }
     }
@@ -104,7 +141,7 @@ impl Lexer {
             "if" => Token::If,
             "else" => Token::Else,
             "while" => Token::While,
-            "panic" => Token::Panic,  // STEP 48: Panic keyword
+            "panic" => Token::Panic, // STEP 48: Panic keyword
             "try" => Token::Try,
             "catch" => Token::Catch,
             "match" => Token::Match,
@@ -181,7 +218,7 @@ impl Lexer {
             if self.position + 1 < self.input.len() && self.input[self.position + 1].is_numeric() {
                 is_float = true;
                 self.advance(); // consume '.'
-                
+
                 // Read fractional part
                 while self.position < self.input.len() && self.input[self.position].is_numeric() {
                     self.advance();
@@ -190,7 +227,7 @@ impl Lexer {
         }
 
         let text: String = self.input[start..self.position].iter().collect();
-        
+
         if is_float {
             if let Ok(num) = text.parse::<f64>() {
                 Token::Float(num)

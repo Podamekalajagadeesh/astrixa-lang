@@ -21,7 +21,13 @@ pub struct CompileError {
 
 impl CompileError {
     /// Create a new compile error
-    pub fn new(kind: ErrorKind, msg: &str, file: Option<String>, line: usize, column: usize) -> Self {
+    pub fn new(
+        kind: ErrorKind,
+        msg: &str,
+        file: Option<String>,
+        line: usize,
+        column: usize,
+    ) -> Self {
         Self {
             kind,
             message: msg.to_string(),

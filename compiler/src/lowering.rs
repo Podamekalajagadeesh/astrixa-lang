@@ -1,16 +1,16 @@
-/// AST to IR Lowering
-/// 
-/// This module converts the Abstract Syntax Tree (AST) into the
-/// Intermediate Representation (IR).
-/// 
-/// The lowering process:
-/// 1. Traverses the AST
-/// 2. Generates linear instruction sequences
-/// 3. Resolves control flow to jump targets
-/// 4. Produces optimizable IR
-/// 5. Maps stdlib calls to CallStd instructions
+//! AST to IR Lowering
+//!
+//! This module converts the Abstract Syntax Tree (AST) into the
+//! Intermediate Representation (IR).
+//!
+//! The lowering process:
+//! 1. Traverses the AST
+//! 2. Generates linear instruction sequences
+//! 3. Resolves control flow to jump targets
+//! 4. Produces optimizable IR
+//! 5. Maps stdlib calls to CallStd instructions
 
-use crate::ast::{Expr, Stmt, Pattern};
+use crate::ast::{Expr, Pattern, Stmt};
 use crate::ir::{IRFunction, IRInstr, IRModule};
 use std::collections::HashMap;
 
@@ -19,6 +19,19 @@ use std::collections::HashMap;
 pub struct LowerCtx {
     locals: HashMap<String, u32>,
     next_slot: u32,
+    /// Number of control-flow constructs currently open at this point in the
+    /// instruction stream. WASM `br` depths are relative to the innermost
+    /// enclosing construct, so lowering records the depth it wants and codegen
+    /// emits it directly.
+    depth: usize,
+    /// Counter used to mint collision-free names for compiler-generated
+    /// temporaries (currently only `match` result slots).
+    next_temp: u32,
+    /// Types of names in scope, supplied by the type checker. Used only to
+    /// decide which host import a `print` call needs; empty when the compiler
+    /// is run without type information, in which case everything is treated as
+    /// a string and the previous behaviour is preserved.
+    types: crate::typechecker::TypeEnv,
 }
 
 impl LowerCtx {
@@ -26,9 +39,19 @@ impl LowerCtx {
         Self {
             locals: HashMap::new(),
             next_slot: 0,
+            depth: 0,
+            next_temp: 0,
+            types: crate::typechecker::TypeEnv::default(),
         }
     }
-    
+
+    pub fn with_types(types: crate::typechecker::TypeEnv) -> Self {
+        Self {
+            types,
+            ..Self::new()
+        }
+    }
+
     /// Allocate a new local variable slot
     pub fn alloc(&mut self, name: String) -> u32 {
         let slot = self.next_slot;
@@ -36,20 +59,61 @@ impl LowerCtx {
         self.next_slot += 1;
         slot
     }
-    
+
     /// Get the slot for a variable
     pub fn get(&self, name: &str) -> Option<u32> {
         self.locals.get(name).copied()
     }
-    
+
+    /// Allocate a compiler-generated temporary that cannot collide with a
+    /// user-written name.
+    pub fn alloc_temp(&mut self, kind: &str) -> u32 {
+        self.next_temp += 1;
+        let name = format!("__astrixa_{}{}", kind, self.next_temp);
+        self.alloc(name)
+    }
+
     /// Get the number of local slots used
     pub fn num_locals(&self) -> u32 {
         self.next_slot
     }
+
+    /// Current control-flow nesting depth.
+    pub fn depth(&self) -> usize {
+        self.depth
+    }
+
+    /// Open a construct that opens exactly `n` WASM labels (`block` is 1,
+    /// `if` is 1, `loop` is 2 because it is emitted inside a `block`).
+    pub fn open(&mut self, n: usize) {
+        self.depth += n;
+    }
+
+    /// Close a construct opened by `open`.
+    pub fn close(&mut self, n: usize) {
+        self.depth = self.depth.saturating_sub(n);
+    }
 }
 
-/// Lower an AST into IR
+impl Default for LowerCtx {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Lower an AST into IR without type information.
+///
+/// String arguments to `print`/`println` are assumed, which is the only
+/// behaviour available before the type checker runs.
 pub fn lower(stmts: &[Stmt]) -> IRModule {
+    lower_with_types(stmts, crate::typechecker::TypeEnv::default())
+}
+
+/// Lower an AST into IR using types gathered by the type checker.
+///
+/// The symbol table lets `print`/`println` pick between the string and integer
+/// host imports.
+pub fn lower_with_types(stmts: &[Stmt], types: crate::typechecker::TypeEnv) -> IRModule {
     let mut module = IRModule::new();
 
     for stmt in stmts {
@@ -57,8 +121,14 @@ pub fn lower(stmts: &[Stmt]) -> IRModule {
             Stmt::Import(_) => {
                 // Imports are handled at compilation level, not lowered to IR
             }
-            Stmt::Function { name, params, body, exported: _, .. } => {
-                let function = lower_function(name, params, body);
+            Stmt::Function {
+                name,
+                params,
+                body,
+                exported: _,
+                return_type: _,
+            } => {
+                let function = lower_function(name, params, body, &types);
                 module.add_function(function);
                 // Note: `exported` flag is tracked in AST but doesn't affect IR
             }
@@ -72,31 +142,37 @@ pub fn lower(stmts: &[Stmt]) -> IRModule {
 }
 
 /// Lower a single function to IR
-fn lower_function(name: &str, params: &[String], body: &[Stmt]) -> IRFunction {
+fn lower_function(
+    name: &str,
+    params: &[String],
+    body: &[Stmt],
+    types: &crate::typechecker::TypeEnv,
+) -> IRFunction {
     let mut function = IRFunction::new(name.to_string());
-    let mut ctx = LowerCtx::new();
-    
+    let mut ctx = LowerCtx::with_types(types.clone());
+
     // STEP 46: Allocate slots for parameters first
     for param in params {
         ctx.alloc(param.clone());
     }
     function.param_count = params.len();
-    
+
     // Lower function body
     for stmt in body {
         lower_statement(stmt, &mut function, &mut ctx);
     }
-    
+
     // Ensure function ends with return
-    if function.instructions.is_empty() 
-        || !matches!(function.instructions.last(), Some(IRInstr::Return)) {
+    if function.instructions.is_empty()
+        || !matches!(function.instructions.last(), Some(IRInstr::Return))
+    {
         function.add_instruction(IRInstr::LoadConstInt(0));
         function.add_instruction(IRInstr::Return);
     }
-    
+
     // Store the number of locals in the function
     function.local_count = ctx.num_locals() as usize;
-    
+
     function
 }
 
@@ -114,94 +190,73 @@ fn lower_statement(stmt: &Stmt, function: &mut IRFunction, ctx: &mut LowerCtx) {
         Stmt::Let { name, value } => {
             // Allocate a new local variable slot
             let slot = ctx.alloc(name.clone());
-            
+
             // Lower the initializer expression
             lower_expression(value, function, ctx);
-            
+
             // Store to the local slot
             function.add_instruction(IRInstr::StoreLocal(slot));
         }
         Stmt::Function { .. } => {
             // Nested functions not supported yet
         }
-        Stmt::If { condition, then_body, else_body } => {
-            // Lower the condition expression
+        Stmt::If {
+            condition,
+            then_body,
+            else_body,
+        } => {
+            // The condition leaves an i32 on the stack which `if` consumes.
             lower_expression(condition, function, ctx);
-            
-            // Add JumpIfFalse - target will be patched in a later step
-            let jump_if_false_index = function.instructions.len();
-            function.add_instruction(IRInstr::JumpIfFalse(0));
-            
-            // Lower then body
+
+            function.add_instruction(IRInstr::IfStart);
+            ctx.open(1);
+
             for stmt in then_body {
                 lower_statement(stmt, function, ctx);
             }
-            
-            // Check if we have an else body
+
             if let Some(else_body) = else_body {
-                // Add Jump to skip else body - target will be patched later
-                let jump_index = function.instructions.len();
-                function.add_instruction(IRInstr::Jump(0));
-                
-                // Patch JumpIfFalse to jump here (to else body)
-                let else_start = function.instructions.len();
-                if let IRInstr::JumpIfFalse(ref mut target) = &mut function.instructions[jump_if_false_index] {
-                    *target = else_start;
-                }
-                
-                // Lower else body
+                function.add_instruction(IRInstr::ElseStart);
                 for stmt in else_body {
                     lower_statement(stmt, function, ctx);
                 }
-                
-                // Patch Jump to jump here (after else body)
-                let end = function.instructions.len();
-                if let IRInstr::Jump(ref mut target) = &mut function.instructions[jump_index] {
-                    *target = end;
-                }
-            } else {
-                // No else body - JumpIfFalse jumps to after then body
-                let end = function.instructions.len();
-                if let IRInstr::JumpIfFalse(ref mut target) = &mut function.instructions[jump_if_false_index] {
-                    *target = end;
-                }
             }
+
+            function.add_instruction(IRInstr::IfEnd);
+            ctx.close(1);
         }
         Stmt::Assign { name, value } => {
             // Get the slot for the variable (must be already allocated)
             if let Some(slot) = ctx.get(name) {
                 // Lower the right-hand side expression
                 lower_expression(value, function, ctx);
-                
+
                 // Store to the local slot
                 function.add_instruction(IRInstr::StoreLocal(slot));
             }
             // If variable not found, the type checker should have caught this
         }
         Stmt::While { condition, body } => {
-            // Mark the start of the loop
-            let loop_start = function.instructions.len();
-            
-            // Lower the condition expression
+            // `LoopStart` emits a `block` immediately outside the `loop`. That
+            // block is what a false condition must target in order to exit,
+            // because in WASM `br` targeting a `loop` jumps back to its start
+            // rather than past its end. So inside the loop:
+            //   - the back edge is `br 0`  (re-tests the condition)
+            //   - the exit is     `br_if 1` (leaves the loop and the block)
+            function.add_instruction(IRInstr::LoopStart);
+            ctx.open(2);
+
             lower_expression(condition, function, ctx);
-            
-            // Add JumpIfFalse to exit the loop - target will be patched later
-            let jump_if_false_index = function.instructions.len();
-            function.add_instruction(IRInstr::JumpIfFalse(0));
-            
-            // Lower loop body
+            function.add_instruction(IRInstr::BrIfFalse(1));
+
             for stmt in body {
                 lower_statement(stmt, function, ctx);
             }
-            
-            // Add Jump back to loop start
-            function.add_instruction(IRInstr::Jump(loop_start));
-            
-            // Patch JumpIfFalse to jump here (exit point)
-            let loop_end = function.instructions.len();
-            if let IRInstr::JumpIfFalse(ref mut target) = &mut function.instructions[jump_if_false_index] {
-                *target = loop_end;
-            }
+
+            function.add_instruction(IRInstr::Br(0));
+
+            function.add_instruction(IRInstr::LoopEnd);
+            ctx.close(2);
         }
         Stmt::Return(expr) => {
             // STEP 46: Lower return statement
@@ -215,37 +270,141 @@ fn lower_statement(stmt: &Stmt, function: &mut IRFunction, ctx: &mut LowerCtx) {
             // Emit panic instruction (message is on stack)
             function.add_instruction(IRInstr::Panic);
         }
-        Stmt::TryCatch { try_body, catch_var, catch_body } => {
-            // Lower try body
+        Stmt::TryCatch {
+            try_body,
+            catch_var,
+            catch_body,
+        } => {
+            // Control transfer out of a `try` body is not implemented: a WASM
+            // call cannot be resumed, so a real implementation needs either an
+            // exception-handling proposal or lowering panics to a status code
+            // and tail-dispatching in the caller. What is emitted here is the
+            // "fall through the try body" edge only, so the catch body is
+            // skipped when the try body completes normally.
+            //
+            //   block            <- depth+0, branch target for the skip
+            //     block          <- depth+1
+            //       <try body>
+            //       br 1          <- exits both blocks, skipping the catch body
+            //     end
+            //     <catch body>
+            //   end
+            function.add_instruction(IRInstr::BlockStart);
+            ctx.open(1);
+            function.add_instruction(IRInstr::BlockStart);
+            ctx.open(1);
+
             for stmt in try_body {
                 lower_statement(stmt, function, ctx);
             }
 
-            // Jump over catch body (catch only executes on panic)
-            let jump_over_catch = function.instructions.len();
-            function.add_instruction(IRInstr::Jump(0));
+            // Skip the catch body on normal completion.
+            function.add_instruction(IRInstr::Br(1));
 
-            // Lower catch body
-            // Allocate variable slot for catch variable if present
+            function.add_instruction(IRInstr::BlockEnd);
+            ctx.close(1);
+
             if let Some(var_name) = catch_var {
                 ctx.alloc(var_name.clone());
             }
-            // Patch: the panic handler would transfer control here
             for stmt in catch_body {
                 lower_statement(stmt, function, ctx);
             }
 
-            // Patch Jump to end of catch body
-            let end = function.instructions.len();
-            if let IRInstr::Jump(ref mut target) = &mut function.instructions[jump_over_catch] {
-                *target = end;
-            }
+            function.add_instruction(IRInstr::BlockEnd);
+            ctx.close(1);
         }
     }
 }
 
 /// Lower an expression
-fn lower_expression(expr: &Expr, function: &mut IRFunction, ctx: &LowerCtx) {
+/// Map a `print`/`println` call to the host import that matches its argument.
+///
+/// `None` means "not a print call", in which case the caller lowers it normally.
+fn print_host_import(
+    name: &str,
+    arg: Option<&Expr>,
+    types: &crate::typechecker::TypeEnv,
+) -> Option<&'static str> {
+    let (str_import, int_import, host_import) = match name {
+        "print" => ("print", "print_int", "print_cstr"),
+        "println" => ("println", "println_int", "println_cstr"),
+        _ => return None,
+    };
+
+    match arg {
+        Some(arg) => match crate::typechecker::infer_type(types, arg) {
+            crate::types::Type::Int => Some(int_import),
+            // The host handed back an address rather than a (ptr, len) pair,
+            // so the print has to pass that address on its own and let the
+            // runtime read to the NUL terminator.
+            crate::types::Type::HostString => Some(host_import),
+            // No type information, or a literal string: keep the historical
+            // two-value import.
+            _ => Some(str_import),
+        },
+        None => Some(str_import),
+    }
+}
+
+/// Push a text operand onto the stack as a `(ptr, len)` pair, whichever shape
+/// it has in the source.
+///
+/// A literal already is a pair. A host string is a bare pointer to a
+/// NUL-terminated buffer, so its length has to be asked for; `len` consumes the
+/// pointer it is given, so the pointer goes through a temporary and is pushed
+/// twice. Returns false for a non-text operand, which the caller treats as "not
+/// a text comparison".
+fn lower_text_operand(expr: &Expr, function: &mut IRFunction, ctx: &mut LowerCtx) -> bool {
+    match crate::typechecker::infer_type(&ctx.types, expr) {
+        crate::types::Type::String => {
+            lower_expression(expr, function, ctx);
+            true
+        }
+        crate::types::Type::HostString => {
+            let ptr_slot = ctx.alloc_temp("text_ptr");
+            let len_slot = ctx.alloc_temp("text_len");
+
+            lower_expression(expr, function, ctx);
+            function.add_instruction(IRInstr::StoreLocal(ptr_slot));
+            function.add_instruction(IRInstr::LoadLocal(ptr_slot));
+            function.add_instruction(IRInstr::CallStd("len".to_string()));
+            function.add_instruction(IRInstr::StoreLocal(len_slot));
+
+            // (ptr, len), in the order `string_eq` declares them.
+            function.add_instruction(IRInstr::LoadLocal(ptr_slot));
+            function.add_instruction(IRInstr::LoadLocal(len_slot));
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Lower `left`/`right` as a text comparison, leaving a 1/0 equality flag.
+///
+/// Returns false when the operands are not both text, so the caller falls back
+/// to the numeric comparison path.
+fn lower_text_comparison(
+    left: &Expr,
+    right: &Expr,
+    function: &mut IRFunction,
+    ctx: &mut LowerCtx,
+) -> bool {
+    let left_type = crate::typechecker::infer_type(&ctx.types, left);
+    let right_type = crate::typechecker::infer_type(&ctx.types, right);
+    if !left_type.is_text() || !right_type.is_text() {
+        return false;
+    }
+
+    if !lower_text_operand(left, function, ctx) || !lower_text_operand(right, function, ctx) {
+        return false;
+    }
+
+    function.add_instruction(IRInstr::CallStd("string_eq".to_string()));
+    true
+}
+
+fn lower_expression(expr: &Expr, function: &mut IRFunction, ctx: &mut LowerCtx) {
     match expr {
         Expr::Number(n) => {
             function.add_instruction(IRInstr::LoadConstInt(*n));
@@ -273,7 +432,16 @@ fn lower_expression(expr: &Expr, function: &mut IRFunction, ctx: &LowerCtx) {
             for arg in args {
                 lower_expression(arg, function, ctx);
             }
-            
+
+            // `print`/`println` reach the host as two different imports: a
+            // string is a (ptr, len) pair, an integer is a single value. Pick
+            // the import from the argument type so the operand stack matches
+            // the declared signature.
+            if let Some(host) = print_host_import(name, args.first(), &ctx.types) {
+                function.add_instruction(IRInstr::CallStd(host.to_string()));
+                return;
+            }
+
             // STEP 53: Check if this is a Web3 function
             if is_web3_function(name) {
                 function.add_instruction(IRInstr::CallWeb3(name.clone()));
@@ -289,17 +457,17 @@ fn lower_expression(expr: &Expr, function: &mut IRFunction, ctx: &LowerCtx) {
                 function.add_instruction(IRInstr::Call(name.clone(), args.len()));
             }
         }
-        
+
         // STEP 49: Module-qualified function call: module.function(args)
         Expr::ModuleCall(module_name, func_name, args) => {
             // Lower arguments first (left to right)
             for arg in args {
                 lower_expression(arg, function, ctx);
             }
-            
+
             // Generate fully qualified function name: module.func
             let qualified_name = format!("{}.{}", module_name, func_name);
-            
+
             // STEP 52: Check if this is an AI function
             if is_ai_function(&qualified_name) {
                 function.add_instruction(IRInstr::CallAI(qualified_name));
@@ -315,7 +483,7 @@ fn lower_expression(expr: &Expr, function: &mut IRFunction, ctx: &LowerCtx) {
                 function.add_instruction(IRInstr::Call(qualified_name, args.len()));
             }
         }
-        
+
         // Binary arithmetic operators (STEP 43)
         Expr::Add(left, right) => {
             lower_expression(left, function, ctx);
@@ -342,14 +510,31 @@ fn lower_expression(expr: &Expr, function: &mut IRFunction, ctx: &LowerCtx) {
             lower_expression(right, function, ctx);
             function.add_instruction(IRInstr::Mod);
         }
-        
+
         // Binary comparison operators (STEP 43)
+        //
+        // `==` and `!=` on text need a host call, because the two operand
+        // shapes are different: a literal is a `(ptr, len)` pair, a host string
+        // is a bare pointer to a NUL-terminated buffer. A host string's length
+        // is not known at compile time, so it is asked for with the `len`
+        // builtin and the four values are handed to `string_eq` as two pairs.
         Expr::Eq(left, right) => {
+            if lower_text_comparison(left, right, function, ctx) {
+                return;
+            }
             lower_expression(left, function, ctx);
             lower_expression(right, function, ctx);
             function.add_instruction(IRInstr::Eq);
         }
         Expr::Ne(left, right) => {
+            if lower_text_comparison(left, right, function, ctx) {
+                // `string_eq` reports 1 for equal; `!=` is the negation of
+                // `==`, so the result is used as a condition rather than
+                // returned as a number. Lowering `a != b` as
+                // `string_eq(a, b) == 0` needs the equal flag in a temporary.
+                function.add_instruction(IRInstr::EqZero);
+                return;
+            }
             lower_expression(left, function, ctx);
             lower_expression(right, function, ctx);
             function.add_instruction(IRInstr::Ne);
@@ -374,60 +559,62 @@ fn lower_expression(expr: &Expr, function: &mut IRFunction, ctx: &LowerCtx) {
             lower_expression(right, function, ctx);
             function.add_instruction(IRInstr::Ge);
         }
+        // `match` lowers to an if/else-if/else chain, which needs no branches
+        // at all. Because every arm must leave the same value behind and WASM
+        // `if` here is a statement (no result type), the arm value is written
+        // to a temporary local and reloaded once after the chain.
         Expr::Match(scrutinee, arms) => {
-            // Allocate jump target patching indices
-            let mut jump_over_indices: Vec<usize> = Vec::new();
-            let arm_count = arms.len();
+            if arms.is_empty() {
+                // No arms: the match has no value. Leave 0 so the enclosing
+                // expression still has a well-defined operand.
+                function.add_instruction(IRInstr::LoadConstInt(0));
+                return;
+            }
 
-            for (i, arm) in arms.iter().enumerate() {
-                let is_last = i == arm_count - 1;
+            let scrutinee_slot = ctx.alloc_temp("scrutinee");
+            let result_slot = ctx.alloc_temp("match");
 
+            // Evaluate the scrutinee once, up front, so repeated comparisons
+            // do not re-evaluate side effects.
+            lower_expression(scrutinee, function, ctx);
+            function.add_instruction(IRInstr::StoreLocal(scrutinee_slot));
+
+            let mut depth = 0usize;
+
+            for arm in arms.iter() {
                 match &arm.pattern {
+                    // A catch-all arm needs no condition and terminates the
+                    // chain; any arms after it are unreachable.
+                    Pattern::Wildcard | Pattern::Variable(_) => {
+                        lower_expression(&arm.body, function, ctx);
+                        function.add_instruction(IRInstr::StoreLocal(result_slot));
+                        break;
+                    }
                     Pattern::Literal(pattern_expr) => {
-                        // Lower scrutinee and compare with pattern
-                        lower_expression(scrutinee, function, ctx);
+                        function.add_instruction(IRInstr::LoadLocal(scrutinee_slot));
                         lower_expression(pattern_expr, function, ctx);
                         function.add_instruction(IRInstr::Eq);
 
-                        // Jump to next arm if no match
-                        let jif_index = function.instructions.len();
-                        function.add_instruction(IRInstr::JumpIfFalse(0));
+                        function.add_instruction(IRInstr::IfStart);
+                        depth += 1;
 
-                        // Lower arm body (result left on stack)
                         lower_expression(&arm.body, function, ctx);
+                        function.add_instruction(IRInstr::StoreLocal(result_slot));
 
-                        // Jump over remaining arms
-                        if !is_last {
-                            jump_over_indices.push(function.instructions.len());
-                            function.add_instruction(IRInstr::Jump(0));
-                        }
-
-                        // Patch JumpIfFalse to point here (next arm or end)
-                        let next_arm = function.instructions.len();
-                        if let IRInstr::JumpIfFalse(ref mut target) = &mut function.instructions[jif_index] {
-                            *target = next_arm;
-                        }
-                    }
-                    Pattern::Wildcard | Pattern::Variable(_) => {
-                        // Wildcard/Variable patterns always match
-                        // For Variable, the binding is handled by the typechecker
-                        lower_expression(&arm.body, function, ctx);
-
-                        if !is_last {
-                            jump_over_indices.push(function.instructions.len());
-                            function.add_instruction(IRInstr::Jump(0));
-                        }
+                        function.add_instruction(IRInstr::ElseStart);
                     }
                 }
             }
 
-            // Patch all Jump instructions to point to the end
-            let end = function.instructions.len();
-            for jmp_idx in &jump_over_indices {
-                if let IRInstr::Jump(ref mut target) = &mut function.instructions[*jmp_idx] {
-                    *target = end;
-                }
+            // Every `if` still needs its `end`. If the chain ended on a
+            // catch-all there is exactly one unterminated `if`, which closes
+            // here and runs the catch-all as the final else.
+            for _ in 0..depth {
+                function.add_instruction(IRInstr::IfEnd);
             }
+            ctx.close(depth);
+
+            function.add_instruction(IRInstr::LoadLocal(result_slot));
         }
     }
 }
@@ -456,7 +643,7 @@ fn is_fs_function(name: &str) -> bool {
 mod tests {
     use super::*;
     use crate::types::Type;
-    
+
     #[test]
     fn test_lower_empty_function() {
         let stmts = vec![Stmt::Function {
@@ -466,7 +653,7 @@ mod tests {
             body: vec![],
             exported: false,
         }];
-        
+
         let module = lower(&stmts);
         assert_eq!(module.functions.len(), 1);
         assert_eq!(module.functions[0].name, "test");
@@ -476,7 +663,7 @@ mod tests {
             IRInstr::Return
         ));
     }
-    
+
     #[test]
     fn test_lower_multiple_functions() {
         let stmts = vec![
@@ -495,7 +682,7 @@ mod tests {
                 exported: false,
             },
         ];
-        
+
         let module = lower(&stmts);
         assert_eq!(module.functions.len(), 2);
         assert_eq!(module.functions[0].name, "foo");
