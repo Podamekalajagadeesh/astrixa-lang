@@ -16,10 +16,62 @@
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
+const { createProvider: createAiProvider } = require("./ai_provider");
 
 // ASTRIXA Standard Library
 // Each function here is callable from ASTRIXA code
 let memoryInstance = null; // Will be set when module is instantiated
+
+// Where the `ai.*` answers come from. Built once, before any module runs, so a
+// misconfigured provider is reported at startup rather than halfway through a
+// workflow that has already committed to a decision.
+const aiProvider = createAiProvider();
+
+/**
+ * Read a NUL-terminated string out of the module's linear memory.
+ *
+ * Several builtins (`ai.generate`, `web3.wallet`, ...) return a pointer to a
+ * buffer they wrote themselves rather than a (ptr, len) pair, so the end of
+ * the text is marked by a zero byte. The bound is checked before the byte is
+ * read: past the end of a WebAssembly.Memory, indexing yields `undefined`
+ * rather than throwing, so a missing terminator would otherwise spin until the
+ * index check failed instead of stopping at the buffer.
+ */
+function decodeCString(ptr) {
+  if (!memoryInstance) return "";
+  const bytes = new Uint8Array(memoryInstance.buffer);
+  let end = ptr;
+  while (end < bytes.length && bytes[end] !== 0) {
+    end++;
+  }
+  return new TextDecoder("utf-8").decode(bytes.subarray(ptr, end));
+}
+
+/**
+ * Hand out a NUL-terminated region of the module's memory for a builtin to
+ * return a string in, and return its address.
+ *
+ * The compiler's allocator owns the low addresses, so this starts at the end of
+ * the first page and grows the memory as needed. A cursor rather than a fixed
+ * offset per builtin: with fixed offsets a second call to the same builtin
+ * overwrote the first call's result, and a result too large for the page was
+ * silently dropped while its address was still returned.
+ */
+let hostAllocCursor = 65536;
+
+function allocHostString(text) {
+  const bytes = Buffer.from(text, "utf-8");
+  const needed = bytes.length + 1;
+  if (hostAllocCursor + needed > memoryInstance.buffer.byteLength) {
+    const shortfall = hostAllocCursor + needed - memoryInstance.buffer.byteLength;
+    memoryInstance.grow(Math.ceil(shortfall / 65536));
+  }
+  const ptr = hostAllocCursor;
+  new Uint8Array(memoryInstance.buffer, ptr, needed).set(bytes);
+  new Uint8Array(memoryInstance.buffer, ptr + bytes.length, 1)[0] = 0;
+  hostAllocCursor += needed;
+  return ptr;
+}
 
 const astrixaStdlib = {
   env: {
@@ -51,6 +103,45 @@ const astrixaStdlib = {
       console.log(text);
     },
 
+    // Print an integer (no newline)
+    // Parameters: value (i32)
+    //
+    // The compiler selects this import when the argument to print() is an
+    // integer, so the operand stack holds one value rather than the (ptr, len)
+    // pair the string form needs.
+    print_int: (value) => {
+      process.stdout.write(String(value | 0));
+    },
+
+    // Print an integer with newline
+    // Parameters: value (i32)
+    println_int: (value) => {
+      process.stdout.write(String(value | 0) + "\n");
+    },
+
+    // Print a string the host itself produced, given only a pointer.
+    // Parameters: ptr (i32)
+    //
+    // AI and Web3 builtins (`ai.generate`, `web3.wallet`, ...) write their
+    // result into linear memory and return its address; there is no length to
+    // go with it, so the buffer is NUL-terminated. This is the same
+    // convention `len` below already assumes when measuring a host string.
+    print_cstr: (ptr) => {
+      if (!memoryInstance) {
+        console.error("Memory not initialized");
+        return;
+      }
+      process.stdout.write(decodeCString(ptr));
+    },
+
+    println_cstr: (ptr) => {
+      if (!memoryInstance) {
+        console.error("Memory not initialized");
+        return;
+      }
+      process.stdout.write(decodeCString(ptr) + "\n");
+    },
+
     // Read a line from stdin (returns ptr to string)
     // Returns: i32 (pointer to string in memory)
     input: () => {
@@ -64,13 +155,37 @@ const astrixaStdlib = {
     // Returns: i32 (length)
     len: (ptr) => {
       if (!memoryInstance) return 0;
-      // Assume null-terminated string for now
-      let len = 0;
+      if (ptr < 0 || ptr >= memoryInstance.buffer.byteLength) return 0;
+      // Bytes, not characters: a UTF-8 string is handed to the module as bytes,
+      // and the compiler's own string constants carry a byte length. Decoding
+      // first and counting would report the UTF-16 code unit count, so "é" came
+      // out as 1 instead of 2.
       const bytes = new Uint8Array(memoryInstance.buffer);
-      while (bytes[ptr + len] !== 0 && ptr + len < bytes.length) {
-        len++;
+      let end = ptr;
+      while (end < bytes.length && bytes[end] !== 0) {
+        end++;
       }
-      return len;
+      return end - ptr;
+    },
+
+    // Compare two (ptr, len) pairs of text.
+    // Parameters: a_ptr, a_len, b_ptr, b_len (i32 each)
+    // Returns: i32 (1 if the bytes are equal, 0 otherwise)
+    string_eq: (aPtr, aLen, bPtr, bLen) => {
+      // Unequal lengths cannot be equal. This also keeps a long string from
+      // being scanned against a short one.
+      if (aLen !== bLen) return 0;
+      if (!memoryInstance) return 1;
+      const bytes = new Uint8Array(memoryInstance.buffer);
+      // Compared as raw bytes rather than decoded text: a slice reaching past
+      // the end of memory would be an out-of-bounds view, and equality of text
+      // is equality of its bytes.
+      for (let i = 0; i < aLen; i++) {
+        const a = bytes[aPtr + i];
+        const b = bytes[bPtr + i];
+        if (a === undefined || b === undefined || a !== b) return 0;
+      }
+      return 1;
     },
 
     // Exit program with status code
@@ -146,9 +261,11 @@ const astrixaStdlib = {
       // For now, use sha256 as fallback
       const hash = crypto.createHash("sha256").update(data).digest("hex");
       console.log(`[hash] ${hash}`);
-      
-      // Hash string is not stored back to memory in v0.1.0; returning 0
-      return 0;
+
+      // The registry declares this as returning a string, so the digest has to
+      // go back into memory. Returning 0 pointed at the module's own data
+      // segment, which made `print(hash(...))` print unrelated bytes.
+      return allocHostString(hash);
     },
     
     // Keccak-256 hash (Ethereum standard)
@@ -163,8 +280,8 @@ const astrixaStdlib = {
       // Using SHA256 approximation in v0.1.0
       const hash = crypto.createHash("sha256").update(data).digest("hex");
       console.log(`[keccak256] ${hash} (using SHA256 approximation)`);
-      
-      return 0;
+
+      return allocHostString(hash);
     },
     
     // SHA-256 hash
@@ -177,8 +294,8 @@ const astrixaStdlib = {
       
       const hash = crypto.createHash("sha256").update(data).digest("hex");
       console.log(`[sha256] ${hash}`);
-      
-      return 0;
+
+      return allocHostString(hash);
     },
 
     // ==========================================
@@ -211,22 +328,16 @@ const astrixaStdlib = {
       const bytes = new Uint8Array(memoryInstance.buffer, ptr, len);
       const prompt = new TextDecoder("utf-8").decode(bytes);
       
-      // Mock AI response (in production, call OpenAI/Anthropic/local LLM)
-      const response = `[AI Generated] Response to: "${prompt}"`;
+      // Answers come from `ai_provider.js`: a configured OpenAI-compatible
+      // endpoint when one is set, and this process's own constants otherwise.
+      // A configured endpoint that fails throws rather than quietly answering
+      // from the mock, so a decision can never rest on an invented verdict.
+      const response = aiProvider.generate(prompt);
+      const shown = response.toString("utf-8");
       
-      console.log(`🤖 AI Generate: ${prompt} -> ${response}`);
+      console.log(`🤖 AI Generate: ${prompt} -> ${shown}`);
       
-      // Write response back to memory (simple allocation at static offset)
-      const responseBytes = new TextEncoder().encode(response);
-      const outPtr = 2048; // Static offset for AI responses
-      
-      // Ensure we don't overflow memory
-      if (outPtr + responseBytes.length < memoryInstance.buffer.byteLength) {
-        new Uint8Array(memoryInstance.buffer, outPtr, responseBytes.length).set(responseBytes);
-      }
-      
-      // Return pointer (WASM will need to know length too - for V1, caller manages)
-      return outPtr;
+      return allocHostString(response);
     },
     
     // AI embedding generation
@@ -241,19 +352,14 @@ const astrixaStdlib = {
       const bytes = new Uint8Array(memoryInstance.buffer, ptr, len);
       const text = new TextDecoder("utf-8").decode(bytes);
       
-      // Mock embedding (in production, call an embedding API)
-      const embedding = `[0.1, 0.2, 0.3, ...]`; // Simulated vector
+      // Real embeddings when a provider is configured, the vector-shaped
+      // placeholder otherwise.
+      const embedding = aiProvider.embed(text);
+      const shown = embedding.toString("utf-8");
       
-      console.log(`🔢 AI Embed: ${text} -> ${embedding}`);
+      console.log(`🔢 AI Embed: ${text} -> ${shown}`);
       
-      const embeddingBytes = new TextEncoder().encode(embedding);
-      const outPtr = 3072; // Static offset for embeddings
-      
-      if (outPtr + embeddingBytes.length < memoryInstance.buffer.byteLength) {
-        new Uint8Array(memoryInstance.buffer, outPtr, embeddingBytes.length).set(embeddingBytes);
-      }
-      
-      return outPtr;
+      return allocHostString(embedding);
     },
     
     // AI text classification
@@ -268,19 +374,16 @@ const astrixaStdlib = {
       const bytes = new Uint8Array(memoryInstance.buffer, ptr, len);
       const text = new TextDecoder("utf-8").decode(bytes);
       
-      // Mock classification (in production, call a classification API)
-      const classification = "positive"; // Simulated sentiment
+      // A live classifier is asked for one of the configured labels and the
+      // answer is checked against them. Anything else is an error, not a value
+      // to pass on: a verdict the program cannot interpret would silently take
+      // the other branch of a comparison.
+      const classification = aiProvider.classify(text);
+      const shown = classification.toString("utf-8");
       
-      console.log(`🏷️  AI Classify: ${text} -> ${classification}`);
+      console.log(`🏷️  AI Classify: ${text} -> ${shown}`);
       
-      const classBytes = new TextEncoder().encode(classification);
-      const outPtr = 4096; // Static offset for classifications
-      
-      if (outPtr + classBytes.length < memoryInstance.buffer.byteLength) {
-        new Uint8Array(memoryInstance.buffer, outPtr, classBytes.length).set(classBytes);
-      }
-      
-      return outPtr;
+      return allocHostString(classification);
     },
 
     // ==========================================
@@ -300,14 +403,7 @@ const astrixaStdlib = {
       
       console.log(`💼 Web3 Wallet: ${walletAddress}`);
       
-      const walletBytes = new TextEncoder().encode(walletAddress);
-      const outPtr = 5120; // Static offset for wallet data
-      
-      if (outPtr + walletBytes.length < memoryInstance.buffer.byteLength) {
-        new Uint8Array(memoryInstance.buffer, outPtr, walletBytes.length).set(walletBytes);
-      }
-      
-      return outPtr;
+      return allocHostString(walletAddress);
     },
     
     // Sign a message with wallet
@@ -330,14 +426,7 @@ const astrixaStdlib = {
       
       console.log(`✍️  Web3 Sign: "${message}" -> 0x${signature.substring(0, 16)}...`);
       
-      const sigBytes = new TextEncoder().encode("0x" + signature);
-      const outPtr = 6144; // Static offset for signatures
-      
-      if (outPtr + sigBytes.length < memoryInstance.buffer.byteLength) {
-        new Uint8Array(memoryInstance.buffer, outPtr, sigBytes.length).set(sigBytes);
-      }
-      
-      return outPtr;
+      return allocHostString("0x" + signature);
     },
     
     // Verify a signature
@@ -382,14 +471,7 @@ const astrixaStdlib = {
       
       console.log(`🔐 Web3 Keccak: "${data}" -> 0x${hash.substring(0, 16)}...`);
       
-      const hashBytes = new TextEncoder().encode("0x" + hash);
-      const outPtr = 7168; // Static offset for keccak hashes
-      
-      if (outPtr + hashBytes.length < memoryInstance.buffer.byteLength) {
-        new Uint8Array(memoryInstance.buffer, outPtr, hashBytes.length).set(hashBytes);
-      }
-      
-      return outPtr;
+      return allocHostString("0x" + hash);
     },
     
     // Get wallet balance (mock for V1)
@@ -427,14 +509,7 @@ const astrixaStdlib = {
       
       console.log(`📤 Web3 Send: ${txData} -> 0x${txHash.substring(0, 16)}...`);
       
-      const txHashBytes = new TextEncoder().encode("0x" + txHash);
-      const outPtr = 8192; // Static offset for transaction hashes
-      
-      if (outPtr + txHashBytes.length < memoryInstance.buffer.byteLength) {
-        new Uint8Array(memoryInstance.buffer, outPtr, txHashBytes.length).set(txHashBytes);
-      }
-      
-      return outPtr;
+      return allocHostString("0x" + txHash);
     },
   },
 };
@@ -459,6 +534,11 @@ async function runWasm(wasmPath) {
     }
 
     console.log("🚀 ASTRIXA Runtime - Executing WASM\n");
+
+    // Say where AI answers are coming from. Without this line a transcript
+    // cannot be read afterwards to tell a model's verdict from a constant, and
+    // an audit that cannot make that distinction is not an audit.
+    console.log(`🧠 AI provider: ${aiProvider.describe()}\n`);
 
     // Call main function if it exists
     if (exports.main) {

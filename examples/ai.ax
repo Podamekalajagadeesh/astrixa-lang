@@ -1,27 +1,30 @@
 /**
  * ASTRIXA AI Example
- * 
+ *
  * Demonstrates AI capabilities with:
  * - ai.generate() for text generation
  * - ai.embed() for semantic embeddings
  * - ai.classify() for text classification
- * 
+ *
+ * Each call is bound to a variable and printed. These builtins return a
+ * pointer to a string the host wrote, not a number and not a (ptr, len) pair,
+ * so printing the result takes a different route than printing a literal:
+ * the compiler tracks the two apart and lowers each to a matching host import.
+ *
  * Note: Uses alpha-quality mock implementations.
  * In production, these would connect to real LLM services.
- * 
- * Output:
- *   [AI] Generating response...
- *   [AI] Text embedded.
- *   [AI] Classification complete.
  */
 
 fn main {
-  print("[AI] Generating response...")
-  ai.generate("What is blockchain technology?")
-  
-  print("[AI] Text embedded.")
-  ai.embed("machine learning models")
-  
-  print("[AI] Classification complete.")
-  ai.classify("This is a positive sentiment example!")
+  print("[AI] Generating response...\n")
+  let response = ai.generate("What is blockchain technology?")
+  println(response)
+
+  print("[AI] Text embedded.\n")
+  let embedding = ai.embed("machine learning models")
+  println(embedding)
+
+  print("[AI] Classification complete.\n")
+  let sentiment = ai.classify("This is a positive sentiment example!")
+  println(sentiment)
 }

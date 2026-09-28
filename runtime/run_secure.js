@@ -20,6 +20,7 @@
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
+const { createProvider: createAiProvider } = require("./ai_provider");
 
 // ============================================================
 // CAPABILITY SYSTEM
@@ -128,6 +129,72 @@ class SecurityError extends Error {
 let memoryInstance = null;
 let securityContext = new SecurityContext();
 
+// Rebuilt for each run, because the capability set is per run. The `ai.*`
+// builtins read this when they are called, not when the stdlib table is built.
+let aiProvider = null;
+
+/**
+ * Build the AI provider for the current run, authorizing live calls against
+ * this run's capabilities.
+ *
+ * The authorizer is consulted once per request rather than once at
+ * construction, so the requirement is attached to the action that needs it
+ * rather than to the environment. A program that is handed a live provider but
+ * denied `net.http` fails at the call that would have left the machine.
+ */
+function buildAiProvider() {
+  return createAiProvider(process.env, (capability) => {
+    if (capability === "net.http") {
+      securityContext.require(Capabilities.NET_HTTP);
+    }
+  });
+}
+
+/**
+ * Read a NUL-terminated string out of the module's linear memory.
+ *
+ * Used for the strings the host itself wrote, which are returned as a bare
+ * pointer with a zero byte marking the end rather than a (ptr, len) pair.
+ */
+function decodeCString(ptr) {
+  if (!memoryInstance) {
+    throw new SecurityError("Memory not initialized");
+  }
+  if (ptr < 0) {
+    throw new SecurityError("Memory access out of bounds", "MEM_BOUNDS");
+  }
+  const bytes = new Uint8Array(memoryInstance.buffer);
+  let end = ptr;
+  while (end < bytes.length && bytes[end] !== 0) {
+    end++;
+  }
+  return new TextDecoder("utf-8").decode(bytes.subarray(ptr, end));
+}
+
+/**
+ * Hand out a NUL-terminated region of the module's memory for the host to
+ * return a string in, and return its address.
+ *
+ * The compiler's allocator owns the low addresses, so this starts at the end of
+ * the first page and grows the memory as needed. A cursor rather than a fixed
+ * offset per call site: the earlier approach gave every builtin a hardcoded
+ * address, so a second call to the same builtin overwrote the first result.
+ */
+let hostAllocCursor = 65536;
+
+function allocHostString(bytes) {
+  const needed = bytes.length + 1;
+  if (hostAllocCursor + needed > memoryInstance.buffer.byteLength) {
+    const shortfall = hostAllocCursor + needed - memoryInstance.buffer.byteLength;
+    memoryInstance.grow(Math.ceil(shortfall / 65536));
+  }
+  const ptr = hostAllocCursor;
+  new Uint8Array(memoryInstance.buffer, ptr, needed).set(bytes);
+  new Uint8Array(memoryInstance.buffer, ptr + bytes.length, 1)[0] = 0;
+  hostAllocCursor += needed;
+  return ptr;
+}
+
 // ============================================================
 // STDLIB FUNCTIONS WITH SECURITY
 // ============================================================
@@ -171,6 +238,43 @@ const astrixaStdlib = {
       console.log(text);
     },
 
+    // Integers reach the host as a single value rather than a (ptr, len) pair,
+    // because lowering picks the import from the argument's type. Without these
+    // the secure runtime cannot instantiate a module that prints an integer.
+    print_int: (value) => {
+      securityContext.require(Capabilities.IO_PRINT);
+      process.stdout.write(String(value | 0));
+    },
+
+    println_int: (value) => {
+      securityContext.require(Capabilities.IO_PRINT);
+      process.stdout.write(String(value | 0) + "\n");
+    },
+
+    // A string the host itself produced (ai.generate, fs.read, web3.wallet, ...)
+    // arrives as one pointer to a NUL-terminated buffer. The bound is checked
+    // before each byte is read, because indexing past the end of a
+    // WebAssembly.Memory yields `undefined` rather than throwing.
+    print_cstr: (ptr) => {
+      securityContext.require(Capabilities.IO_PRINT);
+
+      if (!memoryInstance) {
+        throw new SecurityError("Memory not initialized");
+      }
+
+      process.stdout.write(decodeCString(ptr));
+    },
+
+    println_cstr: (ptr) => {
+      securityContext.require(Capabilities.IO_PRINT);
+
+      if (!memoryInstance) {
+        throw new SecurityError("Memory not initialized");
+      }
+
+      console.log(decodeCString(ptr));
+    },
+
     input: () => {
       securityContext.require(Capabilities.IO_INPUT);
       console.warn("input() not yet implemented");
@@ -189,6 +293,28 @@ const astrixaStdlib = {
         len++;
       }
       return len;
+    },
+
+    /**
+     * string_eq(a_ptr, a_len, b_ptr, b_len) -> i32
+     * Compare two (ptr, len) pairs of text. Returns 1 if equal, 0 otherwise.
+     */
+    string_eq: (aPtr, aLen, bPtr, bLen) => {
+      if (aLen !== bLen) return 0;
+      if (!memoryInstance) return 1;
+      // Both ranges are checked before any byte is read, so a comparison cannot
+      // be used to probe memory outside what the module was given.
+      if (
+        aPtr < 0 || aLen < 0 || aPtr + aLen > memoryInstance.buffer.byteLength ||
+        bPtr < 0 || bLen < 0 || bPtr + bLen > memoryInstance.buffer.byteLength
+      ) {
+        throw new SecurityError("Memory access out of bounds", "MEM_BOUNDS");
+      }
+      const bytes = new Uint8Array(memoryInstance.buffer);
+      for (let i = 0; i < aLen; i++) {
+        if (bytes[aPtr + i] !== bytes[bPtr + i]) return 0;
+      }
+      return 1;
     },
 
     exit: (code) => {
@@ -239,11 +365,12 @@ const astrixaStdlib = {
       try {
         // Read the file
         const content = fs.readFileSync(filePath, "utf-8");
-        
-        // Store in memory and return pointer
-        // Not implemented in secure runtime; returning 0 (no data pointer)
-        console.log(`[fs.read] File: ${filePath}`);
-        return 0;
+
+        // Hand the contents back as a NUL-terminated string. Returning 0 here
+        // looked harmless but pointed at the module's own data segment, so
+        // `print(fs.read("data.txt"))` printed the path back instead of the
+        // file.
+        return allocHostString(Buffer.from(content, "utf-8"));
       } catch (error) {
         throw new SecurityError(`File read error: ${error.message}`);
       }
@@ -313,8 +440,8 @@ const astrixaStdlib = {
     
     /**
      * ai.generate(prompt_ptr, prompt_len) -> i32
-     * ALPHA: Mock implementation - returns fixed response
-     * No capability check needed (fallback available)
+     * Answers from the configured provider, or from this process's constants
+     * when none is configured. A live provider needs `net.http`.
      */
     ai_generate: (promptPtr, promptLen) => {
       if (!memoryInstance) {
@@ -329,28 +456,21 @@ const astrixaStdlib = {
         const promptBytes = new Uint8Array(memoryInstance.buffer, promptPtr, promptLen);
         const prompt = new TextDecoder("utf-8").decode(promptBytes);
         
-        // ALPHA: Mock AI response based on prompt
-        let response = "";
-        if (prompt.toLowerCase().includes("hello")) {
-          response = "Hello! I'm ASTRIXA AI. How can I help you?";
-        } else if (prompt.toLowerCase().includes("what")) {
-          response = "I'm an AI assistant running in the ASTRIXA runtime.";
-        } else {
-          response = `[AI Mock] Response to: "${prompt.substring(0, 30)}..."`;
-        }
-        
-        // Write response to memory at offset 256 (after common data)
-        const respBytes = new TextEncoder().encode(response);
-        const respPtr = 256;
-        if (respPtr + respBytes.length > memoryInstance.buffer.byteLength) {
-          throw new SecurityError("Not enough memory for AI response");
-        }
-        
-        const memView = new Uint8Array(memoryInstance.buffer, respPtr, respBytes.length);
-        memView.set(respBytes);
-        
-        // Return success (0)
-        return 0;
+        // Answers come from `ai_provider.js`, so this runtime and `run.js`
+        // produce the same text for the same configuration. The provider is
+        // given this runtime's capability check as its authorizer: reaching a
+        // hosted model is outbound network access, so a module running without
+        // `net.http` cannot cause a request to be made on its behalf, however
+        // the provider is configured.
+        const response = aiProvider.generate(prompt);
+        const shown = response.toString("utf-8");
+        console.log(`🤖 AI Generate: ${prompt} -> ${shown}`);
+
+        // The registry declares this as returning a string, so the result has
+        // to go back into memory as a NUL-terminated buffer. The previous code
+        // wrote it to a fixed offset and returned 0, so `print(ai.generate(..))`
+        // printed the module's own first string instead of the response.
+        return allocHostString(response);
       } catch (error) {
         if (error instanceof SecurityError) throw error;
         throw new SecurityError(`AI generation error: ${error.message}`);
@@ -359,7 +479,8 @@ const astrixaStdlib = {
     
     /**
      * ai.embed(text_ptr, text_len) -> i32
-     * ALPHA: Mock implementation - returns fixed embedding
+     * Answers from the configured provider, or from this process's constants
+     * when none is configured. A live provider needs `net.http`.
      */
     ai_embed: (textPtr, textLen) => {
       if (!memoryInstance) {
@@ -374,14 +495,12 @@ const astrixaStdlib = {
         const textBytes = new Uint8Array(memoryInstance.buffer, textPtr, textLen);
         const text = new TextDecoder("utf-8").decode(textBytes);
         
-        // ALPHA: Mock embedding - just return a hash-like value
-        let hash = 0;
-        for (let i = 0; i < text.length; i++) {
-          hash = ((hash << 5) - hash) + text.charCodeAt(i);
-          hash = hash & hash; // Convert to 32-bit integer
-        }
+        // The same provider, and so the same `net.http` requirement.
+        const embedding = aiProvider.embed(text);
+        const shown = embedding.toString("utf-8");
+        console.log(`🔢 AI Embed: ${text} -> ${shown}`);
         
-        return Math.abs(hash);
+        return allocHostString(embedding);
       } catch (error) {
         if (error instanceof SecurityError) throw error;
         throw new SecurityError(`AI embedding error: ${error.message}`);
@@ -390,7 +509,8 @@ const astrixaStdlib = {
     
     /**
      * ai.classify(text_ptr, text_len) -> i32
-     * ALPHA: Mock implementation - returns classification code
+     * Answers from the configured provider, or from this process's constants
+     * when none is configured. A live provider needs `net.http`.
      */
     ai_classify: (textPtr, textLen) => {
       if (!memoryInstance) {
@@ -405,12 +525,13 @@ const astrixaStdlib = {
         const textBytes = new Uint8Array(memoryInstance.buffer, textPtr, textLen);
         const text = new TextDecoder("utf-8").decode(textBytes);
         
-        // ALPHA: Mock classification based on text content
-        if (text.length === 0) return 0; // UNKNOWN
-        if (text.toLowerCase().includes("hello") || text.toLowerCase().includes("hi")) return 1; // GREETING
-        if (text.includes("?")) return 2; // QUESTION
-        if (text.includes("!")) return 3; // EXCLAMATION
-        return 4; // OTHER
+        // A live classifier is asked for one of the configured labels, and an
+        // answer outside that set is an error rather than a value passed on.
+        const classification = aiProvider.classify(text);
+        const shown = classification.toString("utf-8");
+        console.log(`🏷️  AI Classify: ${text} -> ${shown}`);
+
+        return allocHostString(classification);
       } catch (error) {
         if (error instanceof SecurityError) throw error;
         throw new SecurityError(`AI classification error: ${error.message}`);
@@ -454,7 +575,7 @@ const astrixaStdlib = {
       const data = Buffer.from(bytes);
       const hash = crypto.createHash("sha256").update(data).digest("hex");
       console.log(`[hash] ${hash}`);
-      return 0;
+      return allocHostString(Buffer.from(hash, "utf-8"));
     },
 
     keccak: (ptr, len) => {
@@ -464,9 +585,12 @@ const astrixaStdlib = {
       }
       
       const bytes = new Uint8Array(memoryInstance.buffer, ptr, len);
-      // Keccak would require additional library
-      console.log(`[keccak] hash operation`);
-      return 0;
+      const data = Buffer.from(bytes);
+      // Keccak would require an additional library; SHA-256 stands in, as it
+      // does in `run.js`, so both runtimes report the same digest.
+      const hash = crypto.createHash("sha256").update(data).digest("hex");
+      console.log(`[keccak256] ${hash} (using SHA256 approximation)`);
+      return allocHostString(Buffer.from(hash, "utf-8"));
     },
 
     sha256: (ptr, len) => {
@@ -479,7 +603,7 @@ const astrixaStdlib = {
       const data = Buffer.from(bytes);
       const hash = crypto.createHash("sha256").update(data).digest("hex");
       console.log(`[sha256] ${hash}`);
-      return 0;
+      return allocHostString(Buffer.from(hash, "utf-8"));
     },
 
     // ==========================================
@@ -488,17 +612,22 @@ const astrixaStdlib = {
 
     /**
      * web3.wallet() -> i32
-     * Returns success (mock wallet). No keys stored here.
+     * Returns a mock wallet address as a string. No keys are stored here.
      */
     web3_wallet: () => {
       securityContext.require(Capabilities.WEB3);
-      console.log(`[web3.wallet] returning mock wallet handle`);
-      return 0;
+      if (!memoryInstance) {
+        throw new SecurityError("Memory not initialized");
+      }
+      // Mock wallet address (in production, connect to MetaMask/WalletConnect)
+      const walletAddress = "0x742d35Cc6634C0532925a3b844Bc9e7595f0bEb5";
+      console.log(`💼 Web3 Wallet: ${walletAddress}`);
+      return allocHostString(Buffer.from(walletAddress, "utf-8"));
     },
 
     /**
      * web3.sign(msg_ptr, msg_len) -> i32
-     * Mock signing: logs message and returns success code.
+     * Mock signing: returns a deterministic signature as a string.
      */
     web3_sign: (msgPtr, msgLen) => {
       securityContext.require(Capabilities.WEB3);
@@ -507,9 +636,10 @@ const astrixaStdlib = {
         throw new SecurityError("Memory access out of bounds", "MEM_BOUNDS");
       }
       const bytes = new Uint8Array(memoryInstance.buffer, msgPtr, msgLen);
-      const msg = new TextDecoder("utf-8").decode(bytes);
-      console.log(`[web3.sign] mock-signed message: ${msg.substring(0, 64)}${msg.length > 64 ? "..." : ""}`);
-      return 0;
+      const message = new TextDecoder("utf-8").decode(bytes);
+      const signature = crypto.createHash("sha256").update(message).digest("hex");
+      console.log(`✍️  Web3 Sign: "${message}" -> 0x${signature.substring(0, 16)}...`);
+      return allocHostString(Buffer.from("0x" + signature, "utf-8"));
     },
 
     /**
@@ -525,13 +655,17 @@ const astrixaStdlib = {
       ) {
         throw new SecurityError("Memory access out of bounds", "MEM_BOUNDS");
       }
-      console.log(`[web3.verify] mock-verified signature`);
+      const msgBytes = new Uint8Array(memoryInstance.buffer, msgPtr, msgLen);
+      const message = new TextDecoder("utf-8").decode(msgBytes);
+      const sigBytes = new Uint8Array(memoryInstance.buffer, sigPtr, sigLen);
+      const signature = new TextDecoder("utf-8").decode(sigBytes);
+      console.log(`✅ Web3 Verify: "${message}" with ${signature.substring(0, 16)}...`);
       return 1;
     },
 
     /**
      * web3.keccak(data_ptr, data_len) -> i32
-     * Mock keccak: logs and returns success.
+     * Mock keccak: returns the digest as a hex string.
      */
     web3_keccak: (ptr, len) => {
       securityContext.require(Capabilities.WEB3);
@@ -539,28 +673,43 @@ const astrixaStdlib = {
       if (ptr < 0 || len < 0 || ptr + len > memoryInstance.buffer.byteLength) {
         throw new SecurityError("Memory access out of bounds", "MEM_BOUNDS");
       }
-      console.log(`[web3.keccak] mock hash`);
-      return 0;
+      const bytes = new Uint8Array(memoryInstance.buffer, ptr, len);
+      const data = new TextDecoder("utf-8").decode(bytes);
+      const hash = crypto.createHash("sha3-256").update(data).digest("hex");
+      console.log(`🔐 Web3 Keccak: "${data}" -> 0x${hash.substring(0, 16)}...`);
+      return allocHostString(Buffer.from("0x" + hash, "utf-8"));
     },
 
     /**
      * web3.balance(addr_ptr) -> i32
-     * Mock balance: returns 0 (no funds).
+     * Mock balance: 1 ETH in wei, truncated to 32 bits.
      */
-    web3_balance: (addrPtr) => {
+    web3_balance: (ptr) => {
       securityContext.require(Capabilities.WEB3);
-      console.log(`[web3.balance] mock balance 0`);
-      return 0;
+      if (!memoryInstance) return 0;
+      if (ptr < 0 || ptr >= memoryInstance.buffer.byteLength) {
+        throw new SecurityError("Memory access out of bounds", "MEM_BOUNDS");
+      }
+      const balance = 1000000000000000000; // 1 ETH in wei
+      console.log(`💰 Web3 Balance: ${balance} wei (1 ETH)`);
+      return balance | 0;
     },
 
     /**
-     * web3.send(addr_ptr, amount_ptr) -> i32
-     * Mock send: logs and returns success.
+     * web3.send(tx_ptr, tx_len) -> i32
+     * Mock send: returns a transaction hash as a string.
      */
-    web3_send: (addrPtr, amountPtr) => {
+    web3_send: (txPtr, txLen) => {
       securityContext.require(Capabilities.WEB3);
-      console.log(`[web3.send] mock transfer`);
-      return 0;
+      if (!memoryInstance) return 0;
+      if (txPtr < 0 || txLen < 0 || txPtr + txLen > memoryInstance.buffer.byteLength) {
+        throw new SecurityError("Memory access out of bounds", "MEM_BOUNDS");
+      }
+      const bytes = new Uint8Array(memoryInstance.buffer, txPtr, txLen);
+      const txData = new TextDecoder("utf-8").decode(bytes);
+      const txHash = crypto.randomBytes(32).toString("hex");
+      console.log(`📤 Web3 Send: ${txData} -> 0x${txHash.substring(0, 16)}...`);
+      return allocHostString(Buffer.from("0x" + txHash, "utf-8"));
     },
   }
 };
@@ -576,9 +725,13 @@ async function runWasm(wasmPath, capabilities = DEFAULT_CAPABILITIES) {
   try {
     // Initialize security context
     securityContext = new SecurityContext(capabilities);
+    aiProvider = buildAiProvider();
     
     console.log("🔒 ASTRIXA Runtime - Security Model: Default-Deny");
     console.log(`   Capabilities: ${Array.from(securityContext.capabilities).join(", ")}\n`);
+    // Name the source of AI answers, so a transcript records whether a verdict
+    // came from a model or from a constant in this runtime.
+    console.log(`   AI provider: ${aiProvider.describe()}\n`);
     
     // Read WASM file
     const wasmBuffer = fs.readFileSync(wasmPath);
@@ -658,6 +811,7 @@ async function main() {
     console.log("  ASTRIXA_ALLOW_FS_WRITE    Enable file write access");
     console.log("  ASTRIXA_ALLOW_PROCESS_EXIT Enable process.exit()");
     console.log("  ASTRIXA_ALLOW_WEB3        Enable web3 mocked ops (wallet/sign/send)");
+    console.log("  ASTRIXA_ALLOW_NETWORK     Allow outbound HTTP (required by a live AI provider)");
     console.log("\nExample:");
     console.log("  node run.js program.wasm");
     console.log("  ASTRIXA_ALLOW_FS_READ=1 node run.js program.wasm");
@@ -681,6 +835,9 @@ async function main() {
   }
   if (process.env.ASTRIXA_ALLOW_WEB3) {
     capabilities.add(Capabilities.WEB3);
+  }
+  if (process.env.ASTRIXA_ALLOW_NETWORK) {
+    capabilities.add(Capabilities.NET_HTTP);
   }
   if (process.env.ASTRIXA_CAPABILITIES) {
     const caps = process.env.ASTRIXA_CAPABILITIES.split(",");

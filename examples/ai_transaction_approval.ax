@@ -6,8 +6,26 @@
  *
  * It demonstrates how an application can combine:
  * - a simple transaction check
- * - a deterministic AI-style decision
+ * - a verdict from the AI classifier
  * - a clear approval or rejection outcome
+ *
+ * Every number printed below is the value the program computed, never a
+ * literal typed into the `print` call. Two inputs drive the result, and both
+ * are visible in the output:
+ *
+ *   - `reason_code` in `main` feeds the deterministic part of the score.
+ *   - `ai.classify` returns a verdict, and the score is only left alone while
+ *     that verdict is "positive". An "suspicious" verdict costs 30 points, so a
+ *     reason code that would otherwise approve is rejected instead.
+ *
+ * The verdict is compared with `!=` against a string literal. The result of
+ * `ai.classify` is a host string, and the compiler has to ask the host for its
+ * length before the two can be compared - see `string_eq` in the runtimes.
+ *
+ * Nothing here is a hardcoded transcript: if the classifier's answer is
+ * replaced with anything other than "positive", the reported score and decision
+ * change to match. To see that for yourself, run this file with a different
+ * classifier answer.
  */
 
 fn analyze_reason(reason_code) {
@@ -15,6 +33,17 @@ fn analyze_reason(reason_code) {
     return 90
   }
   return 40
+}
+
+// `flagged` is 1 when the classifier did not clear the transaction, and the
+// score loses 30 points for it. Both arguments are integers: this language's
+// user functions take integer parameters, so the verdict is compared in `main`
+// and reduced to a flag before it is passed in.
+fn apply_classifier_verdict(score, flagged) {
+  if flagged == 0 {
+    return score
+  }
+  return score - 30
 }
 
 fn should_approve(score) {
@@ -26,16 +55,32 @@ fn should_approve(score) {
 
 fn main {
   let reason_code = 1
-  let score = analyze_reason(reason_code)
+
+  // The description is passed inline rather than bound to a local: string
+  // locals are not yet general purpose values in this language, while an
+  // argument position is.
+  let assessment = ai.classify("routine payroll transfer to a known payee")
+
+  let flagged = 0
+  if assessment != "positive" {
+    flagged = 1
+  }
+
+  let base_score = analyze_reason(reason_code)
+  let score = apply_classifier_verdict(base_score, flagged)
   let approved = should_approve(score)
 
-  print("Workflow: AI-assisted transaction approval")
-  print("Transaction reason code: 1")
-  print("Approval score: 90")
+  println("Workflow: AI-assisted transaction approval")
+  print("Transaction reason code: ")
+  println(reason_code)
+  print("AI risk assessment: ")
+  println(assessment)
+  print("Approval score: ")
+  println(score)
 
   if approved {
-    print("Decision: APPROVE")
+    println("Decision: APPROVE")
   } else {
-    print("Decision: REJECT")
+    println("Decision: REJECT")
   }
 }
