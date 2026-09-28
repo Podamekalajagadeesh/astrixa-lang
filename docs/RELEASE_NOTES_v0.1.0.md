@@ -2,12 +2,21 @@
 
 ## Release Status
 
-**v0.1.0 is now LOCKED**
+**v0.1.0 is locked. The next version is in development.**
 
-❌ Feature-frozen  
-✅ Bug-fix only  
+❌ v0.1.0 will not gain features  
+✅ v0.1.0 takes bug fixes only  
+🚧 **v0.2.0-dev** is where new work lands
 
-All new work goes to: **v0.2.0-dev**
+> **Corrected.** This file previously said v0.1.0 was "feature-frozen" and that
+> all new work went to v0.2.0-dev, while the tree was still versioned 0.1.0 and
+> had in fact been gaining features — `break`/`continue`, arrays, type
+> annotations, and a `;` terminator. The freeze was a statement about intent that
+> the version number never reflected, so it read as a rule being broken rather
+> than as the plan it was.
+>
+> The crates are now versioned `0.2.0-dev`, which is what the freeze was already
+> describing. See `CHANGELOG.md` under `[Unreleased]` for what is in it.
 
 ## 🎉 First Public Release
 

@@ -131,7 +131,57 @@ None (initial release)
 
 ---
 
-## [Unreleased]
+## [Unreleased] - 0.2.0-dev
+
+### Language
+
+- **`break` and `continue`**, in any loop including nested ones. `break` leaves
+  the innermost loop only, resolved against the label depth each loop was entered
+  at rather than a fixed depth. `continue` in a `for` loop still advances its
+  variable, which it did not when the increment sat at the bottom of the body.
+- **Arrays of integers** - literals `[1, 2, 3]`, reads `a[i]`, writes `a[i] = v`,
+  and passing an array to a function. An array is an address in linear memory,
+  allocated by a bump allocator written in WebAssembly, so no host function is
+  involved and every runtime works unchanged. Memory grows but is never freed,
+  and indices are not bounds-checked.
+- **Type annotations** on parameters and locals - `fn total(xs: Array, n: Int)`
+  and `let t: Int = 0`. Names are `int`, `float`, `bool`, `string`, `array`, in
+  any capitalisation. Where an annotation is absent, a parameter is still typed by
+  its callers.
+- **Optional `;` statement terminator.** A semicolon after a statement is
+  accepted and means nothing; statements are otherwise read by looking for the
+  next keyword or `}`.
+
+### Tooling
+
+- `import` resolves modules, enforces `export`, and gives real `stdlib/math.ax`
+  and `stdlib/risk.ax` to work with.
+- The compiler has one pipeline entry point used by the CLI, the LSP, and the
+  browser playground, so the three cannot drift apart.
+- The browser playground compiles and runs ASTRIXA in the page.
+- CI runs five jobs - compiler, LSP, CLI, runtime, playground - and gates on
+  format and clippy.
+
+### Fixed
+
+- **`&&` and `||` short-circuit.** They were compiled to `i32.and` and `i32.or`,
+  so the right operand was always evaluated.
+- **`for` loops are half-open**, and no longer lower to `while i < end`.
+- **A `break` outside a loop** is a type error rather than a branch to a label
+  that does not exist.
+- The LSP handles stdio framing, `file://` URIs, and exits when its input closes.
+- The runtime reports which AI provider served an answer, and fails loudly rather
+  than silently falling back to a mock.
+
+### Known limitations
+
+- Five of the eleven examples do not compile. They are listed, with the reason
+  for each, in `KNOWN_UNCOMPILABLE_EXAMPLES` in `compiler/tests/wat_validity.rs`,
+  and that test fails if the list goes stale. The reasons are objects and field
+  access (`msg.sender`, string-keyed `state`), a `u256` type with no 32-bit
+  representation, calling an imported function without qualifying it, and an
+  import of a module that does not exist.
+- No objects, no 64- or 256-bit integers, and no freeing of array memory.
 
 ### Focused Direction
 - Refined Astrixa’s positioning around a clearer mission: secure, auditable AI-assisted workflows for Web3 applications.

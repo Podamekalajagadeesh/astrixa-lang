@@ -204,12 +204,27 @@ fn all_compilable_examples_produce_valid_modules() {
     let mut still_broken: HashSet<&'static str> = HashSet::new();
     let mut regressions: Vec<String> = Vec::new();
 
-    let mut entries: Vec<_> = std::fs::read_dir(&dir)
-        .expect("examples directory should exist")
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| p.extension().map(|e| e == "ax").unwrap_or(false))
-        .collect();
+    // Recursive, so that moving an example into `examples/wip/` does not take it
+    // out of the check. The allowlist is most useful for the files that are known
+    // not to work: it is what makes "we know this one is broken" a checked
+    // statement rather than a shrug. Scanning one directory only would make the
+    // quarantine a way to stop looking.
+    fn collect_examples(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.filter_map(|e| e.ok()) {
+            let path = entry.path();
+            if path.is_dir() {
+                collect_examples(&path, out);
+            } else if path.extension().map(|e| e == "ax").unwrap_or(false) {
+                out.push(path);
+            }
+        }
+    }
+
+    let mut entries = Vec::new();
+    collect_examples(&dir, &mut entries);
     entries.sort();
 
     for path in entries {

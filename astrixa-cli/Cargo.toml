@@ -1,6 +1,6 @@
 [package]
 name = "astrixa-cli"
-version = "0.1.0"
+version = "0.2.0-dev"
 edition = "2021"
 description = "ASTRIXA toolchain for secure AI-assisted Web3 workflows and auditable approval logic"
 authors = ["ASTRIXA Team"]
