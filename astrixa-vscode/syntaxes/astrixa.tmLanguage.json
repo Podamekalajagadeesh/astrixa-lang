@@ -75,15 +75,15 @@
       "patterns": [
         {
           "name": "keyword.control.astrixa",
-          "match": "\\b(if|else|for|while|break|continue|return|async|await|import|export|match)\\b"
+          "match": "\\b(if|else|for|while|break|continue|return|import|export|match|try|catch)\\b"
         },
         {
           "name": "keyword.declaration.astrixa",
-          "match": "\\b(fn|let|type|struct|enum|const)\\b"
+          "match": "\\b(fn|let|struct)\\b"
         },
         {
           "name": "constant.language.astrixa",
-          "match": "\\b(true|false|null)\\b"
+          "match": "\\b(true|false)\\b"
         }
       ]
     },
@@ -91,7 +91,7 @@
       "patterns": [
         {
           "name": "entity.name.type.astrixa",
-          "match": "\\b(String|Int|Float|Bool|Byte|List|Dict|Object|Promise|Task|Option|Result)\\b"
+          "match": "\\b(string|int|float|bool|array)\\b"
         }
       ]
     },
@@ -99,7 +99,7 @@
       "patterns": [
         {
           "name": "entity.name.function.astrixa",
-          "match": "\\b(print|input|read|write|http_get|http_post|parse|stringify|generate|classify|sha256|sign|sleep|spawn)\\b"
+          "match": "\\b(print|println|panic|input|len|exit|abs|pow|sqrt|min|max|rand|time|sleep|hash|keccak|sha256|generate|embed|classify|wallet|sign|verify|balance|send|read|write|delete)\\b"
         }
       ]
     },
@@ -107,7 +107,7 @@
       "patterns": [
         {
           "name": "keyword.operator.astrixa",
-          "match": "([+\\-*/%]|==|!=|<=|>=|&&|\\|\\||!|\\||&|\\^|<<|>>)"
+          "match": "([+\\-*/%]|==|!=|<=|>=|&&|\\|\\||!)"
         }
       ]
     }

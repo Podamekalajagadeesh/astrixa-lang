@@ -42,3 +42,8 @@ examples/*.wat
 # belong in the repository; the build script produces it and CI uploads it as an
 # artifact.
 playground/static/
+
+# Built by the VS Code extension's `npm run compile`. Generated output, and the
+# installed dependencies, in the same way `playground/static/` is.
+astrixa-vscode/out/
+astrixa-vscode/node_modules/

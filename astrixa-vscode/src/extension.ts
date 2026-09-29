@@ -97,32 +97,39 @@ export function activate(context: ExtensionContext) {
     })
   );
 
-  // Start the client
-  const disposable = client.start();
-  context.subscriptions.push(disposable);
-
-  // Log successful initialization
-  client
-    .onReady()
-    .then(() => {
+  // Start the client.
+  //
+  // `start()` returns a `Promise<void>`, not a `Disposable`, and there is no
+  // `onReady()` — both were true of `vscode-languageclient` 7.x and neither is
+  // true of the 8.1 this depends on, so the promise is awaited here instead. The
+  // client is stopped in `deactivate`, which is the disposal VS Code actually
+  // performs, so nothing is pushed to `context.subscriptions` that is not a
+  // disposable.
+  client.start().then(
+    () => {
       window.showInformationMessage('✓ ASTRIXA LSP Server running');
-      
+
       if (debugMode) {
         window.showInformationMessage(
           'Debug mode enabled. Check Output panel for logs.'
         );
       }
-    })
-    .catch((error) => {
+    },
+    (error: unknown) => {
+      // Typed, because `noImplicitAny` is on and an untyped catch parameter is
+      // not a small thing: `error.message` on an `any` is a claim that the
+      // rejection was an `Error`, which is not something the type system checked.
+      const reason = error instanceof Error ? error.message : String(error);
       window.showErrorMessage(
-        `ASTRIXA LSP failed to start: ${error.message}\n\n` +
+        `ASTRIXA LSP failed to start: ${reason}\n\n` +
         `Make sure the LSP binary is built:\n` +
         `cd lsp && cargo build --release`
       );
-      
+
       // Show output channel with error details
       client.outputChannel.show();
-    });
+    }
+  );
 }
 
 export function deactivate(): Thenable<void> | undefined {

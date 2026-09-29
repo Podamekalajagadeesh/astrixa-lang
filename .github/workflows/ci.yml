@@ -453,6 +453,45 @@ jobs:
           fi
           echo "AI example output verified"
 
+  vscode:
+    name: VS Code extension
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      # The extension had no job at all, which is why `docs/ROADMAP.md` could
+      # only say it "is not known to work". It did not: it was written against
+      # the `vscode-languageclient` 7.x API while the dependency sat at `^8.1.0`,
+      # where `onReady()` was removed and `start()` returns a promise rather than
+      # a disposable, so `tsc` reported three errors and there was nothing to
+      # report them.
+      #
+      # Compiling is the whole test. There is no test suite to run - `package.json`
+      # pointed `npm test` at `./out/test/runTest.js`, which has never existed -
+      # and the grammar is checked against the compiler by
+      # `compiler/tests/vscode_grammar.rs`, which is where the interesting
+      # failure mode is: an editor that highlights words the language does not
+      # have.
+      - name: Install dependencies
+        working-directory: astrixa-vscode
+        run: npm install --no-audit --no-fund
+
+      - name: Compile
+        working-directory: astrixa-vscode
+        run: npm run compile
+
+      - name: The grammar is valid JSON and parses
+        working-directory: astrixa-vscode
+        run: node -e "JSON.parse(require('fs').readFileSync('syntaxes/astrixa.tmLanguage.json','utf8')); console.log('grammar parses')"
+
+      - name: package.json is valid JSON
+        working-directory: astrixa-vscode
+        run: node -e "JSON.parse(require('fs').readFileSync('package.json','utf8')); console.log('package.json parses')"
+
   playground:
     name: Browser playground
     runs-on: ubuntu-latest

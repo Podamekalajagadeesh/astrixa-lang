@@ -40,10 +40,11 @@ test, and the test asserts on behaviour rather than on a substring.
 ## Current status
 
 **Version:** 0.2.0-dev (pre-release)
-**Tests:** 275 compiler (247 integration in `compiler/tests/`, 28 unit in
+**Tests:** 294 compiler (266 integration in `compiler/tests/`, 28 unit in
 `compiler/src/`), 11 language server (6 differential against the compiler, 5
 protocol), 26 CLI
-**CI:** 5 jobs — compiler, language server, CLI, runtime, playground — all gating
+**CI:** 6 jobs — compiler, language server, CLI, runtime, VS Code extension,
+playground — all gating
 **Coverage measurement:** none configured, so no coverage claim is made
 
 ---
@@ -123,6 +124,22 @@ Crypto functions are called **bare** — `sha256("x")`. The `crypto.sha256(...)`
 form that appeared in older documentation is not a valid call and is now a
 compile error.
 
+- **`import ai` makes a call un-callable.** An unrelated arity bug, found while
+  checking which bare names the editor should highlight. With `import ai`, both
+  `ai.generate("x")` and the bare `generate("x")` fail with the same message:
+
+  ```
+  TypeError: 'ai.classify' expects 1 argument, got 2
+  ```
+
+  One argument was passed, and `generate` is not `classify`, so the message names
+  the wrong function *and* miscounts. The arity check is looking up the wrong
+  entry in the module's function table. `ai.generate` is the one that works —
+  which is why `test_step47_stdlib.ax` runs and this does not, and why the
+  flagship example is unaffected. Recorded rather than fixed here: it is in the
+  import path, not in the operators or the grammar, and mixing the two would
+  make a passing test suite mean less.
+
 ### AI
 
 `ai.*` has two backends and the runtime says which one answered, before the
@@ -161,7 +178,13 @@ call. It is why a live provider is opt-in behind an environment variable.
   which is what "can disagree in both directions" was previously only a sentence
   about. The root cause is on the compiler side — see item 7
 - **VS Code extension** — a real LSP client plus a TextMate grammar, ~420 lines.
-  Source only: no CI job builds or tests it, so it is not known to work
+  **It did not compile**, and is now built in CI. It was written against the
+  `vscode-languageclient` 7.x API while the dependency sat at `^8.1.0`, where
+  `onReady()` was removed and `start()` returns a promise rather than a
+  disposable — three `tsc` errors, and nothing to report them. The grammar also
+  highlighted eight functions and five keywords the language does not have;
+  `compiler/tests/vscode_grammar.rs` now checks every word it highlights against
+  the lexer's keywords and the stdlib registry, in both directions
 - **Browser playground** (`playground/`) — the real compiler as WebAssembly,
   running in the page. Compiles, instantiates and runs there; nothing is
   uploaded. Static files, so any host serves it. Verified in headless Chrome by
@@ -239,9 +262,10 @@ unblocks what.
 **1. Make the language usable for real programs**
 Done so far: `for` loops, `break`/`continue`, logical operators (`&&`, `||`,
 `!`) that short-circuit, arrays of integers, type annotations, an optional
-statement terminator, imports that can be called without qualifying, and
-**records and field access** — `struct` declarations, `Name { field: value }`
-construction, `p.x` reads and writes (RFC 0004, implemented).
+statement terminator, imports that can be called without qualifying,
+**records and field access** (RFC 0004), and **a unary minus and boolean
+comparison** (RFC 0005) — `abs(-42)` and `flag == false` were both rejected, and
+between them they were the recorded reason for four of the corpus programs.
 
 An earlier version of this entry called field access *the* blocker and said the
 five examples in `examples/wip/` were each blocked on it, on `U256`, or on a
@@ -314,11 +338,19 @@ The 27 programs in `tests/` are now **wired in** rather than orphaned.
 `compiler/tests/corpus.rs` compiles every one, runs the ones with a `main` through
 the real Node runtime, and compares the output against expectations derived by
 reading the source. A file not in its table fails the test, so a new program has
-to be triaged rather than left for a reader to trip over. 16 run, 2 are
-library-shaped with no `main`, and 9 are recorded as uncompilable with the
-documented limitation each one hits — `gas_test.ax` writes a `contract`,
-`test_booleans.ax` compares two booleans, `test_floats.ax` adds two floats, two
-write a unary minus.
+to be triaged rather than left for a reader to trip over. 19 run, 2 are
+library-shaped with no `main`, and 6 are recorded as uncompilable with the
+documented limitation each one hits — `gas_test.ax` writes a `contract`, two
+write a unary minus that RFC 0005 has since added, one builds an array of
+strings, and two do arithmetic on floats.
+
+Writing it has been the single most productive thing done to this repository.
+Every round of "make it run, then check the numbers" found a bug that produced a
+plausible wrong answer: `len` on an array, a bare function name used as a
+statement, two of four templates that did not build, `fn main {` reported as an
+error by the editor, and eight functions the grammar highlighted that the
+language does not have. None of them needed a bug report to be found, and none
+would have been found by a test that only checked that output *changed*.
 
 The expectations are hand-derived, not recorded from a run. That is the whole
 value: an expectation captured from the current output passes against a compiler

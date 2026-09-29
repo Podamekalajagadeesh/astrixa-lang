@@ -2,7 +2,7 @@
   "name": "astrixa",
   "displayName": "ASTRIXA",
   "description": "Secure AI-assisted Web3 workflow language with auditable approval logic and editor support",
-  "version": "0.1.0",
+  "version": "0.2.0-dev",
   "engines": {
     "vscode": "^1.75.0"
   },
@@ -103,9 +103,8 @@
     "vscode:prepublish": "npm run compile",
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
-    "pretest": "npm run compile && npm run lint",
-    "lint": "eslint src --ext ts",
-    "test": "node ./out/test/runTest.js"
+    "pretest": "npm run compile",
+    "check": "npm run compile"
   },
   "devDependencies": {
     "@types/vscode": "^1.75.0",

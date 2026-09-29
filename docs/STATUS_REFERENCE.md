@@ -22,7 +22,7 @@ any of it yourself.
 | **AI Operations** | ✅ Mock + live provider | ⚠️ Limited | OpenAI-compatible; mock when offline, and it says so |
 | **Web Server Runtime** | 🚧 Not implemented | ❌ No | Design only; `stdlib/web.ax` does not parse |
 | **Package Manager** | ⚠️ Local only | ❌ No | `add`/`remove`/`list` work; no registry, version ignored |
-| **VS Code Extension** | 🚧 Source only | ❌ No | ~420 lines; no CI job builds or tests it |
+| **VS Code Extension** | 🚧 Compiles | ❌ No | ~420 lines; built in CI, but not published and not launched against a real editor |
 | **Language Server (LSP)** | ✅ Working | ⚠️ Limited | Hover, completion, diagnostics, symbols, go-to-definition — all textual, and checked against the compiler by `lsp/tests/differential.rs` |
 
 ---
@@ -597,8 +597,12 @@ this crate is listed as limited rather than complete.
 ### Ecosystem
 
 1. **No Package Registry** — Can't publish/download packages
-2. **Limited IDE Support** — The VS Code extension is source only; no CI job
-   builds or tests it, so it is not known to work
+2. **Limited IDE Support** — The VS Code extension compiles and its grammar is
+   checked against the compiler by `compiler/tests/vscode_grammar.rs`, but it is
+   never launched: no job starts an editor and drives it, so "it compiles" is
+   where the evidence stops. It is also not published to the Marketplace, and the
+   `async` keyword in `package.json` was advertising a language the compiler
+   cannot parse
 3. **No Community Packages** — Standard library only
 4. **No Formal Verification** — Can't prove code correctness
 
@@ -641,7 +645,8 @@ Ordered by dependency rather than by calendar quarter; the reasoning is in
 - [ ] No contract language at all, so nothing to deploy
 - [ ] Web3 reaches a node, but nothing is ever deployed — no EVM output, no gas
 - [ ] No package registry
-- [ ] The VS Code extension is unbuilt and untested
+- [ ] The VS Code extension compiles and its grammar is checked, but has never
+      been launched in an editor
 
 ### ❌ NOT Ready for Mission-Critical
 - [ ] No security audit

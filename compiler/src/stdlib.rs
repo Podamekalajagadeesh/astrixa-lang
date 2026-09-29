@@ -41,6 +41,18 @@ pub struct StdlibFunction {
     pub return_type: &'static str,
 }
 
+/// Every registered builtin's name, qualified where it is qualified.
+///
+/// The registry is public and its entries are, so this is a convenience rather
+/// than a necessity — but "what functions does this language have?" is a question
+/// with more than one caller: the compiler tests check the VS Code grammar's
+/// builtin list against it, and `astrixa templates` could print it. Reaching into
+/// `STDLIB_FUNCTIONS` directly from a test is fine until it is needed in two
+/// places.
+pub fn all_names() -> impl Iterator<Item = &'static str> {
+    STDLIB_FUNCTIONS.iter().map(|f| f.name)
+}
+
 /// The declared arity of a builtin, in source-level arguments.
 ///
 /// `None` for a name that is not a registered builtin. The type checker uses this

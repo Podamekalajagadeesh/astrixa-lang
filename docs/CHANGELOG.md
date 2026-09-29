@@ -165,6 +165,41 @@ None (initial release)
 
 ### Added
 
+- **A unary minus, and `==` on two booleans** (RFC 0005). `abs(-42)` was a syntax
+  error — "Unexpected token 'Minus' in expression" — and `flag == false` was a
+  type error, so a language without a negative number and without a boolean
+  comparison is not a language anyone writes arithmetic in.
+
+  These were the recorded reason for four of the nine programs in `tests/` that
+  did not compile. `-a * b` is `(-a) * b`, `a * -b` is `a * (-b)`, and `a - -b`
+  parses, so unary minus binds tighter than every binary operator and recurses on
+  itself; the last is the reason implementations usually leave it out, and it
+  makes the feature look absent rather than incomplete.
+
+  A negation is `0 - x` and uses no new instruction: `i32.sub` is the same speed
+  and a dedicated `Negate` would be an IR variant, a codegen case and a test for
+  one `i32.const`. A record is refused, because a record value is an *address*
+  and negating one would negate a pointer. `==` on two records stays refused for
+  the same reason.
+
+  `==` on two booleans needs no representation work — a `true` is already
+  `i32.const 1`. `print`/`println` accept a boolean for the same reason, which
+  was found while implementing: without it a boolean comparison could be used in
+  a condition and nowhere else, so the answer could not be printed. That third
+  change is scope added after the RFC was written and the record says so.
+- **`compiler/tests/vscode_grammar.rs`** — checks the VS Code TextMate grammar
+  against the lexer's keywords and the stdlib registry, in both directions. The
+  grammar highlighted `http_get`, `http_post`, `parse`, `stringify` and `spawn`,
+  none of which exist; `enum`, `const`, `async` and `await` as keywords; `Byte`,
+  `List`, `Dict`, `Object`, `Promise`, `Task`, `Option` and `Result` as types;
+  and `null` as a constant. It also omitted twelve real builtins, so the most
+  ordinary calls in the language did not colour. An editor marking a word as a
+  keyword asserts that the word is one.
+- **A CI job for the VS Code extension.** It had none, which is why the ROADMAP
+  could only say it "is not known to work". It did not work: three `tsc` errors,
+  because it was written against the `vscode-languageclient` 7.x API while the
+  dependency sat at `^8.1.0`, where `onReady()` was removed and `start()` returns
+  a promise rather than a disposable.
 - **`lsp/tests/differential.rs`** — runs the editor and the compiler over the same
   corpus and fails on a disagreement in either direction. A false positive (red
   squiggle on a program the compiler accepts) is the one a user pays for most,
