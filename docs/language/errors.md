@@ -1,5 +1,12 @@
 # Error Handling
 
+> **Design sketch — not implemented.** There is no `try`/`catch` with a
+> binding you can inspect, no `Result`, no `?` operator, and no `fs.readFile` or
+> `fs.open` — the filesystem builtins are `fs.read`, `fs.write` and `fs.delete`.
+> What error handling exists is in **[STATUS_REFERENCE.md](../docs/STATUS_REFERENCE.md)**:
+> a failed function call traps the program rather than returning a value you can
+> inspect. Kept as the record of the intended model.
+
 Build robust applications with proper error handling in ASTRIXA.
 
 ## Error Philosophy

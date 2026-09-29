@@ -71,6 +71,15 @@ Write your frontend, backend, smart contracts, and AI models in the same languag
 
 ## Core Concepts
 
+> **The examples in this section are a design sketch, not a working reference.**
+> `async`/`await`, `contract`, `state`, `http.get` and `ai.sentiment` do not exist;
+> neither does a `-> type` return annotation. What the language actually has is in
+> **[README.md](../README.md)** and
+> **[STATUS_REFERENCE.md](STATUS_REFERENCE.md)**. This section is kept as the
+> record of the shape the language was described as having.
+> `compiler/tests/docs_builtins.rs` fails on a file that shows a call to a
+> function which does not exist.
+
 ### Variables & Types
 ```astrixa
 let name = "Alice"           // String
@@ -110,10 +119,9 @@ contract Token {
 
 ### AI Operations
 ```astrixa
-use std::ai
-
+// Design sketch - not implemented. There is no `ai.sentiment`; see AI_PRIMITIVES.md
 let text = "This product is amazing!"
-let sentiment = ai.sentiment(text)  // "positive"
+let sentiment = ai.classify(text)  // one label; an AI result is a host string
 ```
 
 ## What Makes ASTRIXA Different?

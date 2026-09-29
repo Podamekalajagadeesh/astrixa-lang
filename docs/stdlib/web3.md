@@ -1,5 +1,11 @@
 # Standard Library: Web3
 
+> **Design sketch — not implemented.** The builtins that exist are
+> `web3.wallet`, `web3.sign`, `web3.keccak`, `web3.balance` and `web3.send`, and
+> they are documented in **[STATUS_REFERENCE.md](../docs/STATUS_REFERENCE.md)**.
+> Everything here describing `provider.*`, `contract.*`, `tx.wait` or an ethers-style
+> object is a target. `web3.verify` is refused rather than implemented, and says so.
+
 Native blockchain operations in ASTRIXA - no SDK complexity.
 
 ## Quick Start

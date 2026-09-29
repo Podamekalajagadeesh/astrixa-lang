@@ -136,7 +136,15 @@ This is the preferred method as it provides:
 
 ## Security Best Practices
 
+> **Design sketch — not implemented.** The `contract` form, `U256`, `require`,
+> `state` maps and `web3.wait` do not exist. This section is the record of the
+> practice intended for a contract language that is not built; what exists today
+> is in **[STATUS_REFERENCE.md](STATUS_REFERENCE.md)**. Nothing below compiles.
+
 ### For ASTRIXA Developers
+
+> Design sketch - not implemented. `require`, `contract.send` and `web3.wait` do
+> not exist; see the note above.
 
 **When writing smart contracts:**
 

@@ -274,6 +274,31 @@ None (initial release)
   delegate, so a squiggle is still placed by the editor and is still not the
   compiler's line. `lsp/tests/differential.rs` has grown the location check its
   own module comment promised, one-sided for that reason.
+- **Every markdown file is now checked against the language it documents.**
+  `compiler/tests/docs_builtins.rs` reads all 32 of them and fails on a fenced
+  `astrixa` block that shows a call to a function which does not exist, asking
+  `astrixa::stdlib` rather than keeping a list — so a new builtin needs no change
+  to the test.
+
+  It exists because of a program in the corpus. `tests/ai_test.ax` is written to
+  call `ai.model` and `ai.infer`, neither of which has ever been a builtin, and it
+  got that way from a documentation file. That file has since been corrected, which
+  is not the same as the problem being solved: a doc that grows a phantom function
+  between revisions produces no failure, which is the same shape as the editor
+  highlighting `http_get`, and took a test to find.
+
+  It found **1,300 lines of design sketch presented as reference**:
+  `docs/stdlib/ai.md` documenting 26 non-existent functions,
+  `docs/stdlib/web3.md` describing an ethers-style API that is not what was built,
+  `docs/language/async.md` a `Promise` model whose RFC is still Draft, and
+  `docs/language/errors.md` a `Result` type that does not exist. Each now carries a
+  banner saying so and pointing at the file that is correct, rather than being
+  rewritten — recording the target is the purpose of those files, and a reader
+  arriving at one now learns in the first three lines that it does not compile.
+
+  `lsp/LSP_GUIDE.md` was the exception and the interesting case: it presented
+  `ai.model` and `ai.infer` as the example of what the editor's features are *for*.
+  Its example now uses a real builtin.
 - **Two tests that check the numbers in `docs/ROADMAP.md`.** The status header
   said 294 compiler tests when the suite runs 296, and its split said 266
   integration against 28 unit where it is 268 and 28. A paragraph lower down said

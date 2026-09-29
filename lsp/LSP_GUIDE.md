@@ -184,20 +184,22 @@ Back to VS Code
 
 ```astrixa
 fn analyze_sentiment() {
-    let model = ai.model("sentiment");  // Hover for docs
-    let result = ai.infer(model, text); // Autocomplete suggests
-    
-    if result.label == "positive" {     // Type checking
-        print("Great!");
-    }
+    // Hover for docs, and autocomplete for the `ai.` prefix.
+    let result = ai.classify(text)
+    let _ = result // an AI result is a host string, not a value to hold
 }
 ```
 
 **LSP provides:**
-- Autocomplete for `ai.` methods
-- Hover docs for each function
-- Type checking for `result.label`
-- Diagnostics if you misuse APIs
+- Autocomplete for the `ai.` prefix, over the three builtins that exist
+- Hover docs for each of them
+- Diagnostics from the compiler itself, at the line the mistake is on
+
+> The example above used to call `ai.model` and `ai.infer`, neither of which is a
+> builtin. That is how `tests/ai_test.ax` came to be written — from this file
+> rather than from the compiler — and it is recorded in the corpus as
+> uncompilable because of it. `compiler/tests/docs_builtins.rs` now fails on a
+> documentation file that shows a call to a function which does not exist.
 
 ### Example 2: Smart Contract
 

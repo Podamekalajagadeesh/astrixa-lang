@@ -1,5 +1,11 @@
 # Standard Library: AI
 
+> **Design sketch — not implemented.** Every function in this file except
+> `ai.generate`, `ai.embed` and `ai.classify` is a target, not a builtin. The three
+> that exist, their real signatures, and the two things to know before using them
+> are in **[AI_PRIMITIVES.md](AI_PRIMITIVES.md)**. This file is kept as the record
+> of the wider intended API and is not a reference for anything that compiles.
+
 First-class AI operations in ASTRIXA - no Python dependency hell.
 
 ## Quick Start

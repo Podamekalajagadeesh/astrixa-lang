@@ -1,5 +1,13 @@
 # ASTRIXA v0.1.0 Release Notes
 
+> **Historical.** This records what was claimed at v0.1.0 and is kept for the
+> record. Some of the examples below were not true then either: `ai.sentiment` has
+> never been a builtin — the AI builtins are `ai.generate`, `ai.embed` and
+> `ai.classify` — and `tests/ai_test.ax` in the corpus was written from the
+> documentation rather than from the compiler. For what exists, see
+> **[AI_PRIMITIVES.md](AI_PRIMITIVES.md)** and
+> **[STATUS_REFERENCE.md](STATUS_REFERENCE.md)**.
+
 ## Release Status
 
 **v0.1.0 is locked. The next version is in development.**
@@ -36,9 +44,10 @@ All in one language, with familiar syntax and modern features.
 ### Core Language Working
 
 ```astrixa
+// Design sketch - not implemented. `ai.sentiment` has never been a builtin.
 fn main {
   print("Hello, ASTRIXA!")
-  let sentiment = ai.sentiment("This is great!")  // Returns mock: "positive"
+  let sentiment = ai.classify("This is great!")  // Returns mock: one label
 }
 ```
 
@@ -71,10 +80,9 @@ contract Token {
 ### Built-in AI Operations
 
 ```astrixa
-use std::ai
-
-let sentiment = ai.sentiment("ASTRIXA is amazing!")  // "positive"
-let category = ai.classify(text, ["tech", "business", "sports"])
+// Design sketch - not implemented. `ai.sentiment` has never been a builtin, and
+// `ai.classify` takes one argument, not a text and a label set.
+let category = ai.classify("ASTRIXA is amazing!")  // one label
 ```
 
 ## 📦 What's Included

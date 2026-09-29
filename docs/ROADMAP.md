@@ -40,7 +40,7 @@ test, and the test asserts on behaviour rather than on a substring.
 ## Current status
 
 **Version:** 0.2.0-dev (pre-release)
-**Tests:** 307 compiler (279 integration in `compiler/tests/`, 28 unit in
+**Tests:** 308 compiler (280 integration in `compiler/tests/`, 28 unit in
 `compiler/src/`), 16 language server (11 differential against the compiler, 5
 protocol), 26 CLI — every figure checked by
 `compiler/tests/docs_claims.rs`
@@ -321,13 +321,31 @@ Done: `runtime/README.md`, `docs/CLI_REFERENCE.md`, `docs/STATUS_REFERENCE.md`,
 `GAS_MODEL.md` (marked historical), and the CHANGELOG's claim that the LSP shares
 the compiler pipeline — it does not.
 
-Still to audit: `AI_PRIMITIVES.md` (documents `ai.model`, `ai.infer` and
-`ai.tokenize`, none of which exist), `STDLIB_QUICKSTART.md` (uses `std::module`
-syntax, which is not the import syntax), `PACKAGE_MANAGER_TUTORIAL.md`,
-`docs/stdlib/web.md`, `docs/stdlib/web3.md`, and `TYPE_SYSTEM_INTRO.md` (points at
-`tests/test_type_system.ax`, which no longer compiles). For each, either bring it
-in line or mark it historical — `docs/ROADMAP.md` and `docs/STATUS_REFERENCE.md`
-are the two that are load-bearing.
+The audit list is now empty. `AI_PRIMITIVES.md` was corrected to describe the
+three builtins that exist, and `compiler/tests/docs_builtins.rs` now reads **every**
+markdown file in the repository and fails on one that shows a call to a function
+the language does not have — asking `astrixa::stdlib` rather than keeping a list,
+so a new builtin needs no change to the test.
+
+That test found more than the list said. `docs/stdlib/ai.md` documents 26
+functions that have never existed, `docs/stdlib/web3.md` an ethers-style API that
+is not what was built, `docs/language/async.md` a whole `Promise` model that RFC
+0002 still has as a Draft, and `docs/language/errors.md` a `Result` type. Together
+1,300 lines of design sketch presented as reference. Each now carries a banner
+saying so and pointing at the file that is correct, rather than being rewritten —
+the purpose of those files is to record the target, and a reader arriving at one
+now learns in the first three lines that it does not compile.
+
+`lsp/LSP_GUIDE.md` was the exception, and it is the interesting one: it showed
+`ai.model` and `ai.infer` as the example of what the editor's features are for, and
+`tests/ai_test.ax` in the corpus is written that way. A documentation file taught
+someone to write a program that cannot compile, and the corpus has been recording
+the consequence ever since. Its example now uses a real builtin.
+
+**The three tests that keep documentation honest**, all asking the code rather
+than a list: `readme_claims.rs` compiles the README's examples,
+`docs_builtins.rs` checks every file's function names, and `corpus.rs` runs the
+programs in `tests/`. Each found something the other two could not.
 
 **4. Test depth**
 The compiler's 294 and the CLI's 26 cover the pipeline and the toolchain; the

@@ -1,5 +1,9 @@
 # Async Programming
 
+> **Design sketch — not implemented.** There is no `async`, no `await`, no
+> `Promise`, and no `http.*` or `fs.readFile`. RFC 0002 is still Draft and the
+> syntax does not exist. Kept as the record of the intended model.
+
 Build concurrent and responsive applications with ASTRIXA's async model.
 
 ## Async Basics

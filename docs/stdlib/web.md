@@ -1,5 +1,9 @@
 # Standard Library: Web
 
+> **Design sketch — not implemented.** There is no web server in ASTRIXA.
+> `stdlib/web.ax` does not parse and there are no `http.*` or `server.*` builtins.
+> Kept as the record of the intended API.
+
 Build web applications and APIs with ASTRIXA's web module.
 
 ## Quick Start
