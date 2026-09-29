@@ -927,6 +927,47 @@ fn a_host_string_can_be_compared_against_a_literal() {
 }
 
 #[test]
+fn a_local_is_printed_as_the_type_it_has_in_its_own_function() {
+    // The same name, bound to two different types in two different functions.
+    //
+    // `print` picks between a one-value integer import and a two-value text one
+    // from the type of its argument, and that type has to be looked up in the
+    // scope of the function doing the printing. The type checker used to leave
+    // every function's locals in one shared table when it finished, so this
+    // program passed by accident: whichever function was lowered last decided
+    // what the other one did. Stopping that leak was correct and broke this,
+    // because the type of `value` was then unavailable by the time lowering ran
+    // — so the module that resulted failed WebAssembly validation.
+    //
+    // `report` is lowered after `check_number`, so a shared table would classify
+    // `value` as an integer and emit `println_int` for a host string. The build
+    // fails outright, which is the honest outcome rather than a wrong transcript.
+    let wat = astrixa::pipeline::compile_to_wat(
+        r#"
+        fn check_number() {
+            let value = 7
+            println(value)
+        }
+        fn report() {
+            let value = ai.classify("a transaction description")
+            println(value)
+        }
+        fn main {
+            check_number()
+            report()
+        }
+        "#,
+        None,
+    )
+    .expect("both locals are declared in their own function");
+
+    let wasm = wat::parse_str(&wat).expect("generated WAT should parse");
+    wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all())
+        .validate_all(&wasm)
+        .expect("a local must be printed as its own type, in either function");
+}
+
+#[test]
 fn a_host_string_comparison_follows_the_answer_the_host_gives() {
     // The mock always says "positive", so asserting that one transcript matches
     // proves nothing about whether the comparison is real. Changing only the

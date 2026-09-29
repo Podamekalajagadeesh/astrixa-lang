@@ -76,3 +76,21 @@ pub enum Token {
 
     Eof,
 }
+
+impl Token {
+    /// How to name this token in a diagnostic.
+    ///
+    /// `Debug` would render the token's source spelling for some variants
+    /// (`Number(5)`) and its variant name for others (`LBrace`), which reads
+    /// like a crash dump in an error message the user has to act on.
+    pub fn describe(&self) -> String {
+        match self {
+            Token::Identifier(name) => name.clone(),
+            Token::Number(n) => n.to_string(),
+            Token::Float(f) => f.to_string(),
+            Token::String(s) => format!("\"{s}\""),
+            Token::Unknown(ch) => ch.to_string(),
+            other => format!("{other:?}"),
+        }
+    }
+}

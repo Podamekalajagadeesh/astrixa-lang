@@ -28,6 +28,21 @@ pub struct TypeChecker {
     /// its own module calls it unqualified, and rewriting that call would mean
     /// rewriting the module's whole expression tree.
     private_imports: HashMap<String, String>,
+    /// Each function's own names, kept after its body has been checked.
+    ///
+    /// `symbols` is the table the checker resolves against, and it is correct
+    /// only *while* a body is being walked: a local belongs to one function and
+    /// has to stop existing when that function ends. Lowering runs later and
+    /// asks a different question - "in `main`, what type is `assessment`?" - which
+    /// the final `symbols` can no longer answer, because by then it holds only
+    /// the function declarations. So each body is kept here, per function, and
+    /// looked up by name.
+    ///
+    /// This is the record that `TypeEnv` hands to lowering. Before it existed,
+    /// lowering was served by a symbol table that still held the last function's
+    /// locals, which is why removing the leak surfaced as a `println` picking the
+    /// wrong host import.
+    scopes: HashMap<String, HashMap<String, Type>>,
     /// How many loops the current body is inside.
     ///
     /// Reset at each function, because a `break` in a function called from
@@ -51,6 +66,7 @@ impl TypeChecker {
             private_imports: HashMap::new(),
             current_module: None,
             loop_depth: 0,
+            scopes: HashMap::new(),
         }
     }
 
@@ -218,6 +234,22 @@ impl TypeChecker {
                 self.functions.insert(name.clone(), provisional_sig);
                 self.symbols.insert(name.clone(), return_type.clone());
 
+                // The table as it stands *outside* this function: every function
+                // declared so far, plus whatever the caller had bound.
+                //
+                // The body's own names are restored from this on the way out.
+                // Removing only the parameters was not enough, because a `let`
+                // inside the body is registered the same way and was never taken
+                // back out — so a local in `f` stayed in scope for the rest of the
+                // file, and a function written after it would compile against a
+                // name that does not exist at runtime. Restoring the snapshot
+                // takes out everything the body introduced: parameters, `let`
+                // bindings, `for` variables and `match` patterns alike.
+                //
+                // It is taken *after* the function's own name is inserted, so the
+                // declaration survives and only the body does not.
+                let enclosing_symbols = self.symbols.clone();
+
                 // Register parameters as local variables, using the type
                 // inferred from the calls rather than assuming `Int`, so that a
                 // body can index an array parameter.
@@ -287,12 +319,19 @@ impl TypeChecker {
                 if let Some(sig) = self.functions.get_mut(name) {
                     sig.return_type = inferred_return.clone();
                 }
-                self.symbols.insert(name.clone(), inferred_return);
 
-                // Clean up parameter symbols after function
-                for param in params {
-                    self.symbols.remove(&param.name);
-                }
+                // Leave the table as it was found, then re-register this function
+                // with the type its body implied. Assigning the clone rather than
+                // deleting the body's names individually means a binding the
+                // checker learns about in a path added later is contained too.
+                //
+                // The table as it stands here is the function's own scope — its
+                // name, its parameters and every binding its body made — and
+                // lowering needs it once checking is over. Keep it before
+                // restoring.
+                self.scopes.insert(name.clone(), self.symbols.clone());
+                self.symbols = enclosing_symbols;
+                self.symbols.insert(name.clone(), inferred_return);
             }
             Stmt::Expression(expr) => {
                 // The value is discarded, but the expression still has to
@@ -583,7 +622,40 @@ impl TypeChecker {
             Expr::Float(_) => Type::Float,
             Expr::Bool(_) => Type::Bool,
             Expr::String(_) => Type::String,
-            Expr::Identifier(name) => self.symbols.get(name).cloned().unwrap_or(Type::Unknown),
+            Expr::Identifier(name) => {
+                // A name that is not in scope is an error, not an `Unknown`.
+                //
+                // This used to fall through to `Type::Unknown`, which is the
+                // right answer for a name the checker has not resolved *yet* and
+                // the wrong answer for one that does not exist. Nothing
+                // downstream distinguished the two: lowering emitted
+                // `local.get $name` for the missing name, so the module was
+                // reported as a success and then rejected by every WebAssembly
+                // assembler with "undefined local variable". A typo read as a
+                // working program right up until the moment it was run.
+                //
+                // `Unknown` still means "not known yet" everywhere it is used -
+                // this arm is the one place where the question "is this name
+                // declared?" has a definite answer either way.
+                if let Some(found) = self.symbols.get(name).cloned() {
+                    return found;
+                }
+
+                // A function is a value only in the sense that its name exists,
+                // and using one is rejected separately, by the call check. Naming
+                // it here would report the same mistake twice.
+                if self.functions.contains_key(name) {
+                    return Type::Unknown;
+                }
+
+                self.errors.push(CompileError::type_error(
+                    &format!("'{name}' is not declared"),
+                    self.file.clone(),
+                    0,
+                    0,
+                ));
+                Type::Unknown
+            }
             Expr::Call(name, args) => {
                 // STEP 46: Check function call arguments
                 // Clone the signature to avoid borrowing issues
@@ -1079,7 +1151,7 @@ impl TypeChecker {
             .map(|(name, sig)| (name.clone(), sig.return_type.clone()))
             .collect();
         TypeEnv {
-            symbols: self.symbols.clone(),
+            scopes: self.scopes.clone(),
             function_returns,
         }
     }
@@ -1088,10 +1160,33 @@ impl TypeChecker {
 /// Types known after checking, used for read-only queries during lowering.
 #[derive(Debug, Clone, Default)]
 pub struct TypeEnv {
-    /// Type of each in-scope name.
-    pub symbols: HashMap<String, Type>,
+    /// Each function's own names: its parameters and its locals, keyed by
+    /// function name.
+    ///
+    /// Scoped rather than flat because a name is only meaningful inside the
+    /// function that bound it, and because the table the checker resolved
+    /// against is deliberately empty of locals by the time lowering runs.
+    pub scopes: HashMap<String, HashMap<String, Type>>,
     /// Declared or inferred return type of each function.
     pub function_returns: HashMap<String, Type>,
+}
+
+impl TypeEnv {
+    /// The type of `name` as seen from inside `function`.
+    ///
+    /// `None` when the function has no recorded scope — which is the normal
+    /// answer when the compiler runs without type information, and is treated by
+    /// callers as "not an integer".
+    pub fn lookup(&self, function: Option<&str>, name: &str) -> Option<Type> {
+        let scope = self.scopes.get(function?)?;
+        if let Some(found) = scope.get(name) {
+            return Some(found.clone());
+        }
+        // A function name used as a value carries its return type. Reading one is
+        // rejected by the call check, so this only answers a question lowering
+        // asks about a program that already compiled.
+        self.function_returns.get(name).cloned()
+    }
 }
 
 /// Best-effort, side-effect-free type of an expression.
@@ -1100,6 +1195,16 @@ pub struct TypeEnv {
 /// lowering can pick a host import, and it never records diagnostics. Anything
 /// it cannot determine is `Unknown`, which callers treat as "not an integer".
 pub fn infer_type(env: &TypeEnv, expr: &Expr) -> Type {
+    infer_type_in(env, None, expr)
+}
+
+/// [`infer_type`], resolved as the name would be seen from inside `function`.
+///
+/// A local is only in scope in the function that bound it, so a question about
+/// an identifier is a question about a function as much as about a name. The
+/// two-argument form remains for callers that have no function to hand — it
+/// answers only for names a function's own scope does not define.
+pub fn infer_type_in(env: &TypeEnv, function: Option<&str>, expr: &Expr) -> Type {
     match expr {
         // An index reads an integer out of an array and yields an integer;
         // the array itself is only ever a value, never printed directly.
@@ -1112,7 +1217,7 @@ pub fn infer_type(env: &TypeEnv, expr: &Expr) -> Type {
         Expr::Float(_) => Type::Float,
         Expr::Bool(_) => Type::Bool,
         Expr::String(_) => Type::String,
-        Expr::Identifier(name) => env.symbols.get(name).cloned().unwrap_or(Type::Unknown),
+        Expr::Identifier(name) => env.lookup(function, name).unwrap_or(Type::Unknown),
         Expr::Call(name, _) => {
             if let Some(sig) = env.function_returns.get(name) {
                 sig.clone()
@@ -1135,8 +1240,8 @@ pub fn infer_type(env: &TypeEnv, expr: &Expr) -> Type {
         Expr::Add(l, r) | Expr::Sub(l, r) | Expr::Mul(l, r) | Expr::Mod(l, r) => {
             // Numeric if either side is; string concatenation is a separate
             // case that the type checker already validates.
-            let lt = infer_type(env, l);
-            let rt = infer_type(env, r);
+            let lt = infer_type_in(env, function, l);
+            let rt = infer_type_in(env, function, r);
             if lt == Type::String || rt == Type::String {
                 Type::String
             } else if lt == Type::Int || rt == Type::Int {

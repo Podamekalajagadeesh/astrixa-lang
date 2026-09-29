@@ -178,6 +178,54 @@ fn main {
     check('a type annotation is rejected', /^SyntaxError/.test(output), true);
   }
 
+  // Two programs that used to compile to a valid module and run, producing
+  // output that looked like the feature was there. Neither produced anything
+  // resembling a contract or a working function; the compiler just skipped the
+  // parts it could not read. Neither was caught by the compiler's own tests
+  // either, because the resulting module was valid WebAssembly - validity is not
+  // correctness.
+  //
+  // `contract C { fn f() {} }` used to compile to the same module as `fn f() {}`
+  // at the top level, with `contract` and the braces walked past as unrecognised
+  // tokens. And `-> int` left a function with no body, so every function written
+  // that way compiled to `i32.const 0; return` - a library where add(2,3) was 0.
+  //
+  // Both now fail, and the contract one says the contract language is absent
+  // rather than reporting a stray word. Asserting that here is the point: a
+  // playground that compiles a contract-shaped program is showing the user a
+  // success they cannot rely on.
+  {
+    const { output, status } = await runSource(
+      'contract C {\n  fn transfer(to, amount) {\n    println(42)\n  }\n}\nfn main {\n  transfer(1, 2)\n}'
+    );
+    check('a contract is rejected', /^SyntaxError/.test(output), true);
+    check('the contract error names the word', output.includes('contract'), true);
+    check('the contract error says the language is absent', output.includes('no contract language'), true);
+    check('a contract does not claim success', output.includes('Compilation successful'), false);
+    check('a contract fails to run', status, 'failed');
+  }
+
+  {
+    const { output, status } = await runSource(
+      'fn add(a: int, b: int) -> int {\n  return a + b\n}\nfn main {\n  println(add(2, 3))\n}'
+    );
+    check('a return type annotation is rejected', /^SyntaxError/.test(output), true);
+    check('the message names the return type', output.includes('return type'), true);
+    check('a return type annotation does not print 0', output.includes('\n0'), false);
+    check('a return type annotation fails to run', status, 'failed');
+  }
+
+  // The counterpart to the two above, and the reason they are worth checking:
+  // the same program without the annotation must still work here. Otherwise the
+  // two rejections above would pass on a compiler that rejects everything.
+  {
+    const { output, status } = await runSource(
+      'fn add(a: int, b: int) {\n  return a + b\n}\nfn main {\n  println(add(2, 3))\n}'
+    );
+    check('the same function without an annotation runs', output.trim().split('\n').pop(), '5');
+    check('and is not an error', /^compiled and ran/.test(status), true);
+  }
+
   {
     const { output } = await runSource('fn main {\n  let s = json.parse("{}")\n  println(s)\n}');
     check('an unimplemented stdlib call is rejected', /^TypeError/.test(output), true);

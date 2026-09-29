@@ -133,6 +133,47 @@ None (initial release)
 
 ## [Unreleased] - 0.2.0-dev
 
+### Fixed
+
+- **A function body is now required.** The parser fell back to an empty body when
+  it did not find `{` after the parameter list, and then skipped the unread
+  tokens as unrecognised. Anything that left it looking for a body was silently
+  emptied rather than rejected.
+- **A token that cannot begin a declaration is now an error.** The top-level
+  loop advanced past anything it did not recognise. A mistyped declaration
+  disappeared; and because `contract` is not a keyword and a block is not a
+  declaration, a contract-shaped program compiled to a module made of the `fn`s
+  inside it, with no contract in the output and no error. Both are now reported,
+  and the `contract` case says the contract language is absent rather than
+  reporting a stray identifier.
+- **A name is not in scope in another function.** The checker removed a function's
+  parameters when it finished it and nothing else, so a `let` inside a body stayed
+  bound for the rest of the file. A function written after it would resolve a name
+  that does not exist at runtime.
+- **Diagnostic help text is printed.** `CompileError::help` was written by the
+  compiler and never displayed, so every hint it carried was invisible.
+- **`Token::describe`** for naming a token in a diagnostic, rather than
+  `Debug`'s `Number(5)` / `LBrace`.
+
+The second of the first two is why `docs/STATUS_REFERENCE.md` described the
+contract language as a proof-of-concept: contract-shaped source compiled to
+something that looked like a compiled contract. Both bundled example packages are
+affected by the first - they are written with `-> int`, which has no syntax, and
+every one of their twelve functions compiled to `i32.const 0; return`. They now
+fail with an error naming the annotation, and are listed in
+`KNOWN_UNCOMPILABLE_EXAMPLES`.
+
+The scope fix has a second half, which is the more interesting one. Lowering
+chooses between a one-value `print_int` and a two-value `println` by asking what
+type an argument has, and it asked *after* checking finished - when the symbol
+table still held the last function's locals, because of the bug above. The leak
+was load-bearing: correcting it alone makes `println(assessment)` in the flagship
+example fail to compile, since nothing can then tell that a local is a host
+string. Each function's scope is now kept under its own name in `TypeEnv`, and
+lowering is told which function it is lowering.
+`a_local_is_printed_as_the_type_it_has_in_its_own_function` covers it, and is
+sensitive to the scope being right rather than merely present.
+
 ### Language
 
 - **`break` and `continue`**, in any loop including nested ones. `break` leaves
@@ -156,8 +197,11 @@ None (initial release)
 
 - `import` resolves modules, enforces `export`, and gives real `stdlib/math.ax`
   and `stdlib/risk.ax` to work with.
-- The compiler has one pipeline entry point used by the CLI, the LSP, and the
-  browser playground, so the three cannot drift apart.
+- The compiler has one pipeline entry point, used by the `astrixa` binary, the
+  CLI and the browser playground, so those three cannot drift apart. The LSP
+  does **not** share it - it has no dependency on the compiler crate and matches
+  patterns textually, so its diagnostics are a lint pass rather than the
+  compiler's own. See `docs/STATUS_REFERENCE.md`.
 - The browser playground compiles and runs ASTRIXA in the page.
 - CI runs five jobs - compiler, LSP, CLI, runtime, playground - and gates on
   format and clippy.
@@ -175,13 +219,19 @@ None (initial release)
 
 ### Known limitations
 
-- Five of the eleven examples do not compile. They are listed, with the reason
-  for each, in `KNOWN_UNCOMPILABLE_EXAMPLES` in `compiler/tests/wat_validity.rs`,
-  and that test fails if the list goes stale. The reasons are objects and field
-  access (`msg.sender`, string-keyed `state`), a `u256` type with no 32-bit
+- Five of the six examples in `examples/` compile; the five in `examples/wip/`
+  do not. They are listed, with the reason for each, in
+  `KNOWN_UNCOMPILABLE_EXAMPLES` in `compiler/tests/wat_validity.rs`, and that
+  test fails if the list goes stale. The reasons are objects and field access
+  (`msg.sender`, string-keyed `state`), a `u256` type with no 32-bit
   representation, calling an imported function without qualifying it, and an
   import of a module that does not exist.
 - No objects, no 64- or 256-bit integers, and no freeing of array memory.
+- The two directories under `examples/` that look like installable packages —
+  `math-package` and `ai-tools-package` — are not usable. Their `astrixa.toml`
+  lacks the `[package]` table the CLI's config loader requires, their `.ax`
+  source uses a `-> type` syntax that does not exist, and nothing reads
+  `modules/` during a build anyway.
 
 ### Focused Direction
 - Refined Astrixa’s positioning around a clearer mission: secure, auditable AI-assisted workflows for Web3 applications.

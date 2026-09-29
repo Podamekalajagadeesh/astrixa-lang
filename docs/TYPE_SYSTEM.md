@@ -173,14 +173,22 @@ Located in [compiler/src/typechecker.rs](../compiler/src/typechecker.rs):
 
 ```rust
 pub struct TypeChecker {
-    symbols: HashMap<String, Type>,           // Variable type mappings
+    symbols: HashMap<String, Type>,           // Names in scope, per function
     functions: HashMap<String, FunctionSignature>,  // Function signatures
-    errors: Vec<String>,                      // Accumulated errors
+    scopes: HashMap<String, HashMap<String, Type>>, // Each function's own names
+    errors: Vec<CompileError>,                // Accumulated errors
 }
 ```
 
+`symbols` is the table the checker resolves against, and it holds only the
+current function's names plus the declarations it has seen. A function's own
+names are copied into `scopes` under its name and taken back out of `symbols`
+when its body ends, so a `let` in one function is not in scope in the next.
+`scopes` is what `type_env()` hands to lowering afterwards, because by then
+`symbols` no longer has any locals in it.
+
 #### Key Methods:
-- `check(&mut self, stmts: &[Stmt]) -> Result<(), Vec<String>>` - Main entry point
+- `check(&mut self, stmts: &[Stmt]) -> Result<(), Vec<CompileError>>` - Main entry point
 - `check_stmt(&mut self, stmt: &Stmt)` - Type check individual statements
 - `check_expr(&mut self, expr: &Expr) -> Type` - Type check expressions
 - `type_to_readable_name(t: &Type) -> &'static str` - Human-readable type names
@@ -188,12 +196,14 @@ pub struct TypeChecker {
 #### Type Inference Flow:
 1. Parse source code to AST
 2. Create TypeChecker instance
-3. For each statement:
+3. Infer parameter types from call sites, to a fixpoint
+4. For each statement:
    - If Let: infer type from expression, store in symbol table
    - If Assign: lookup variable type, check value type matches
-   - If Function: register signature, check body, infer return type
+   - If Function: register signature, check body, infer return type, then
+     restore the enclosing scope
    - If If/While: check condition is Bool/Int, recursively check branches
-4. Collect and report all errors
+5. Collect and report all errors
 
 ### Expression Type Checking
 

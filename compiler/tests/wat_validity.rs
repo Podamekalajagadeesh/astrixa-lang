@@ -191,6 +191,37 @@ const KNOWN_UNCOMPILABLE_EXAMPLES: &[(&str, &str)] = &[
         "wallet_contract.ax",
         "reads `msg.sender`, where `a.b` is module access rather than a field",
     ),
+    // Both example packages, `examples/math-package/src/index.ax` and
+    // `examples/ai-tools-package/src/index.ax`. Keyed by file name, so one
+    // entry covers both because the test matches on `file_name()`.
+    //
+    // They write `-> int` return type annotations, which the language has no
+    // syntax for: a parameter may be annotated (`name: type`) but a return may
+    // not. These two used to pass this test, and the reason is worth recording
+    // rather than just closing the hole.
+    //
+    // The parser read the parameters, found `->` where it expected `{`, and
+    // fell back to an empty body. The unconsumed `->` and the whole block after
+    // it were then skipped as unrecognised top-level tokens. The result was a
+    // module where every one of those functions compiled to `i32.const 0;
+    // return` - twelve of them in `math-package` - which validated, exported,
+    // and returned zero for every argument. A test that asserts a module is
+    // valid cannot tell that apart from a correct one.
+    //
+    // The parser now requires a body and reports a missing one, so these are
+    // caught rather than silently emptied.
+    //
+    // Repairing them is a bigger job than deleting the annotations.
+    // `math-package` also recurses - `factorial` and `fibonacci` call
+    // themselves - and a function's return type is not yet known while its own
+    // body is checked, so a recursive call is checked against `Void`. It also
+    // uses a unary minus in `abs`, which has no syntax. `ai-tools-package`
+    // additionally concatenates strings, which the language cannot do.
+    (
+        "index.ax",
+        "writes `-> int` return type annotations, which have no syntax; \
+         also recurses, and `ai-tools-package` concatenates strings",
+    ),
 ];
 
 #[test]

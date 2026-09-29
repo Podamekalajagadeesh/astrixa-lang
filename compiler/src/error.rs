@@ -70,18 +70,22 @@ impl std::fmt::Display for CompileError {
             ErrorKind::Other => "Error",
         };
 
-        if let Some(file) = &self.file {
-            write!(
-                f,
-                "{} in {}:{}\n{}",
-                kind_str, file, self.line, self.message
-            )
-        } else {
-            write!(
-                f,
-                "{}: {}\n → line {}, column {}",
-                kind_str, self.message, self.line, self.column
-            )
+        let location = match &self.file {
+            Some(file) => format!(" in {file}:{}", self.line),
+            None => format!(
+                ": {}\n → line {}, column {}",
+                self.message, self.line, self.column
+            ),
+        };
+
+        match (&self.file, &self.help) {
+            (Some(_), Some(help)) => {
+                write!(f, "{kind_str}{location}\n{}\nhelp: {help}", self.message)
+            }
+            (Some(_), None) => write!(f, "{kind_str}{location}\n{}", self.message),
+            // With no file, `location` already carries the message.
+            (None, Some(help)) => write!(f, "{kind_str}{location}\nhelp: {help}"),
+            (None, None) => write!(f, "{kind_str}{location}"),
         }
     }
 }

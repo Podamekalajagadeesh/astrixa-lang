@@ -32,6 +32,13 @@ pub struct LowerCtx {
     /// is run without type information, in which case everything is treated as
     /// a string and the previous behaviour is preserved.
     types: crate::typechecker::TypeEnv,
+    /// The function being lowered, for resolving a name against the right scope.
+    ///
+    /// A local is only in scope in the function that bound it, so a question
+    /// about an identifier is a question about a function as much as about a
+    /// name. Without this, `print`/`println` could only consult the type checker's
+    /// leftovers and a local's type was a guess.
+    scope: Option<String>,
     /// The innermost enclosing loop: the label depth `break` and `continue`
     /// resolve to, and the depth at which the loop was entered.
     ///
@@ -51,6 +58,7 @@ impl LowerCtx {
             depth: 0,
             next_temp: 0,
             types: crate::typechecker::TypeEnv::default(),
+            scope: None,
             loop_target: None,
         }
     }
@@ -172,6 +180,7 @@ fn lower_function(
 ) -> IRFunction {
     let mut function = IRFunction::new(name.to_string());
     let mut ctx = LowerCtx::with_types(types.clone());
+    ctx.scope = Some(name.to_string());
 
     // STEP 46: Allocate slots for parameters first
     for param in params {
@@ -397,11 +406,7 @@ fn lower_statement(stmt: &Stmt, function: &mut IRFunction, ctx: &mut LowerCtx) {
 /// Map a `print`/`println` call to the host import that matches its argument.
 ///
 /// `None` means "not a print call", in which case the caller lowers it normally.
-fn print_host_import(
-    name: &str,
-    arg: Option<&Expr>,
-    types: &crate::typechecker::TypeEnv,
-) -> Option<&'static str> {
+fn print_host_import(name: &str, arg: Option<&Expr>, ctx: &LowerCtx) -> Option<&'static str> {
     let (str_import, int_import, host_import) = match name {
         "print" => ("print", "print_int", "print_cstr"),
         "println" => ("println", "println_int", "println_cstr"),
@@ -409,7 +414,8 @@ fn print_host_import(
     };
 
     match arg {
-        Some(arg) => match crate::typechecker::infer_type(types, arg) {
+        Some(arg) => match crate::typechecker::infer_type_in(&ctx.types, ctx.scope.as_deref(), arg)
+        {
             crate::types::Type::Int => Some(int_import),
             // The host handed back an address rather than a (ptr, len) pair,
             // so the print has to pass that address on its own and let the
@@ -432,7 +438,7 @@ fn print_host_import(
 /// twice. Returns false for a non-text operand, which the caller treats as "not
 /// a text comparison".
 fn lower_text_operand(expr: &Expr, function: &mut IRFunction, ctx: &mut LowerCtx) -> bool {
-    match crate::typechecker::infer_type(&ctx.types, expr) {
+    match crate::typechecker::infer_type_in(&ctx.types, ctx.scope.as_deref(), expr) {
         crate::types::Type::String => {
             lower_expression(expr, function, ctx);
             true
@@ -466,8 +472,8 @@ fn lower_text_comparison(
     function: &mut IRFunction,
     ctx: &mut LowerCtx,
 ) -> bool {
-    let left_type = crate::typechecker::infer_type(&ctx.types, left);
-    let right_type = crate::typechecker::infer_type(&ctx.types, right);
+    let left_type = crate::typechecker::infer_type_in(&ctx.types, ctx.scope.as_deref(), left);
+    let right_type = crate::typechecker::infer_type_in(&ctx.types, ctx.scope.as_deref(), right);
     if !left_type.is_text() || !right_type.is_text() {
         return false;
     }
@@ -584,7 +590,7 @@ fn lower_expression(expr: &Expr, function: &mut IRFunction, ctx: &mut LowerCtx) 
             // string is a (ptr, len) pair, an integer is a single value. Pick
             // the import from the argument type so the operand stack matches
             // the declared signature.
-            if let Some(host) = print_host_import(name, args.first(), &ctx.types) {
+            if let Some(host) = print_host_import(name, args.first(), ctx) {
                 function.add_instruction(IRInstr::CallStd(host.to_string()));
                 return;
             }

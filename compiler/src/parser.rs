@@ -55,12 +55,87 @@ impl Parser {
                     .help("If this is inside a /* ... */ comment, the comment is supported"));
                 }
                 _ => {
-                    self.advance();
+                    // A token that is not a declaration, reported rather than
+                    // skipped.
+                    //
+                    // This arm used to advance and continue, which made the
+                    // parser indifferent to anything it did not recognise at the
+                    // top level. That is not a neutral choice: a misspelled
+                    // declaration vanished, and — because `contract` is not a
+                    // keyword and a block is not a declaration — a whole
+                    // contract-shaped program compiled to a module made of the
+                    // `fn`s inside it, with no error and no contract. Reading
+                    // that output as a compiled contract is worse than a
+                    // failure, so the token that starts the mistake is named.
+                    return Err(self.unexpected_top_level());
                 }
             }
         }
 
         Ok(stmts)
+    }
+
+    /// The error for a function declaration with no `{` after its parameters.
+    ///
+    /// The overwhelmingly common cause is a return type annotation, because the
+    /// language has parameters that can be annotated but no way to annotate a
+    /// return, and `-> T` reads like something that ought to work. Saying so
+    /// saves hunting for a missing brace somewhere further along.
+    fn missing_function_body(&self, name: &str) -> CompileError {
+        let error = CompileError::syntax_error(
+            &format!("function '{name}' has no body"),
+            self.file.clone(),
+            self.lexer.line,
+            self.lexer.column,
+        );
+
+        if self.current == Token::FatArrow || self.current == Token::Minus {
+            error.help(
+                "a function's return type cannot be written: parameters take `name: type`, but \
+                 there is no `-> type`. Delete the annotation and the body follows the parameters",
+            )
+        } else {
+            error.help(&format!(
+                "expected '{{' to open the body of '{name}', found {}",
+                self.current.describe()
+            ))
+        }
+    }
+
+    /// The error for a token that cannot begin a top-level declaration.
+    ///
+    /// `contract` gets its own message because it is the one word with a
+    /// documented example behind it that this parser has no rule for, and the
+    /// failure it used to produce was a silent success.
+    fn unexpected_top_level(&self) -> CompileError {
+        let found = match &self.current {
+            Token::Identifier(name) => format!("'{}'", name),
+            Token::LBrace => "'{'".to_string(),
+            Token::RBrace => "'}'".to_string(),
+            other => format!("'{}'", other.describe()),
+        };
+
+        let mut error = CompileError::syntax_error(
+            &format!("{found} cannot start a declaration"),
+            self.file.clone(),
+            self.lexer.line,
+            self.lexer.column,
+        );
+
+        error = if matches!(&self.current, Token::Identifier(n) if n == "contract") {
+            error.help(
+                "there is no contract language: 'contract', 'state' and 'msg.sender' are not \
+                 implemented, so a contract body is not read as declarations. \
+                 The examples that need them are in examples/wip/, each with what it waits on",
+            )
+        } else {
+            error.help(
+                "a file is a list of declarations: 'import', 'export fn', 'fn', and ';' between \
+                 them. Anything else at the top level is a typo",
+            )
+        };
+
+        error
     }
 
     fn parse_import(&mut self) -> Result<Stmt, CompileError> {
@@ -152,28 +227,36 @@ impl Parser {
 
         let return_type = Type::Void;
 
-        let body = if let Token::LBrace = self.current {
-            self.advance();
-            let body = self.parse_block()?;
-            // The closing brace is required, not assumed. `parse_block` stops at
-            // end of input as well as at `}`, so an unclosed body returned
-            // whatever it had read and the rest of the file was swallowed by the
-            // top-level catch-all - a program missing its `}` compiled to a
-            // valid, near-empty module that ran and printed nothing. `if` and
-            // `while` have always checked; a function body did not.
-            if self.current != Token::RBrace {
-                return Err(CompileError::syntax_error(
-                    "Expected '}' to close the function body",
-                    self.file.clone(),
-                    self.lexer.line,
-                    self.lexer.column,
-                ));
-            }
-            self.advance();
-            body
-        } else {
-            vec![]
-        };
+        // A body is required. This used to fall back to an empty one, which was
+        // not a harmless default: a function written with a return type
+        // annotation - `fn add(a: int, b: int) -> int { ... }` - left the `->`
+        // unconsumed here, so the body was dropped and the top-level loop went
+        // on to skip `->`, `int` and the rest of the block as unrecognised
+        // tokens. Every such function compiled to `i32.const 0; return`, so
+        // `examples/math-package` and `examples/ai-tools-package` built cleanly
+        // and every function in them returned zero. The body is the program;
+        // reading a function without one and carrying on cannot be right.
+        if self.current != Token::LBrace {
+            return Err(self.missing_function_body(&name));
+        }
+
+        self.advance();
+        let body = self.parse_block()?;
+        // The closing brace is required, not assumed. `parse_block` stops at
+        // end of input as well as at `}`, so an unclosed body returned
+        // whatever it had read and the rest of the file was swallowed by
+        // the top-level loop - a program missing its `}` compiled to a
+        // valid, near-empty module that ran and printed nothing. `if` and
+        // `while` have always checked; a function body did not.
+        if self.current != Token::RBrace {
+            return Err(CompileError::syntax_error(
+                "Expected '}' to close the function body",
+                self.file.clone(),
+                self.lexer.line,
+                self.lexer.column,
+            ));
+        }
+        self.advance();
 
         Ok(Stmt::Function {
             name,
