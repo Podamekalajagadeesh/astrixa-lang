@@ -176,6 +176,32 @@ None (initial release)
 
 ### Fixed
 
+- **`len` on an array returned the wrong number.** `len` is one host import and
+  two meanings: the runtime's is a NUL-terminated cstring reader, which is right
+  for a host string and wrong for an array. An array is a length word followed by
+  the elements, so scanning that memory for a zero byte reads the high bytes of
+  the length. The old answer was arithmetic rather than subtle — the header of
+  `[1, 2, 3]` is `03 00 00 00`, so byte 1 is a zero and the scan stopped one byte
+  in, and `len` returned 1.
+
+  Every array length in a program was wrong by an amount that depended on the
+  length itself, and a loop bounded by one ran once. A "mean" or a "sum" over an
+  array returned its first element, which reads as a program that works. The
+  compiler knows which of the two it is holding, and the module already had the
+  instruction for the other reading: `ArrayLen` reads the length word. It was
+  written alongside the array instructions and never emitted, so this is the dead
+  half being used — one `i32.load offset=0`, no host import, no runtime change.
+- **Two of the four project templates generated projects that did not build.**
+  `astrixa new --template web3` began `import crypto`, and there is no
+  `crypto.ax` — crypto functions are called bare, so it failed with
+  `ImportError: Module 'crypto' not found in search paths`. `--template ai`
+  called `predict` from `main` before declaring it (functions are registered as
+  they are walked) and did `sum = sum + data`, adding an array to an integer. A
+  template is the first ASTRIXA anyone reads, and its whole job is to show the
+  language working.
+- **`astrixa --version` reported `0.1.0`** while the crate it is built from was
+  `0.2.0-dev`, because the string was typed into `main` rather than read from the
+  manifest. It now reads `CARGO_PKG_VERSION`, so the two cannot drift.
 - **A `match` arm whose body leaves no value.** Every arm stored its body's value
   into one result slot, and a void call leaves nothing to store — so
   `match x { 2 => println(1) }` compiled, reported success, and produced a module

@@ -668,6 +668,36 @@ fn lower_expression(expr: &Expr, function: &mut IRFunction, ctx: &mut LowerCtx) 
             }
         }
         Expr::Call(name, args) => {
+            // `len` is one host import and two meanings. The runtime's is a
+            // NUL-terminated cstring reader, which is right for a host string and
+            // wrong for an array: the array's header is a length word followed by
+            // the elements, so scanning that memory for a zero byte reads the
+            // high bytes of the length and stops almost immediately.
+            //
+            // `len([1, 2, 3])` returned 1, and the reason is arithmetic rather
+            // than subtle - the header is `03 00 00 00`, so byte 1 is a zero and
+            // the scan ends one byte in. Every array length in a program was
+            // wrong by an amount that depended on the length itself, and a loop
+            // bounded by one therefore ran once.
+            //
+            // The compiler knows which of the two it is holding, and the module
+            // already has the instruction for the other reading: `ArrayLen` reads
+            // the length word. It was written with the array instructions and
+            // never emitted, so this is the dead half being used rather than a
+            // host import being added - no runtime change, no new import, and
+            // the emitted code is one `i32.load offset=0`.
+            if name == "len" {
+                if let Some(arg) = args.first() {
+                    let arg_type =
+                        crate::typechecker::infer_type_in(&ctx.types, ctx.scope.as_deref(), arg);
+                    if arg_type == crate::types::Type::Array {
+                        lower_expression(arg, function, ctx);
+                        function.add_instruction(IRInstr::ArrayLen);
+                        return;
+                    }
+                }
+            }
+
             // Lower arguments first (left to right)
             for arg in args {
                 lower_expression(arg, function, ctx);

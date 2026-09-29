@@ -40,8 +40,8 @@ test, and the test asserts on behaviour rather than on a substring.
 ## Current status
 
 **Version:** 0.2.0-dev (pre-release)
-**Tests:** 255 compiler (227 integration in `compiler/tests/`, 28 unit in
-`compiler/src/`), 5 language server, 0 CLI
+**Tests:** 258 compiler (230 integration in `compiler/tests/`, 28 unit in
+`compiler/src/`), 5 language server, 26 CLI
 **CI:** 5 jobs — compiler, language server, CLI, runtime, playground — all gating
 **Coverage measurement:** none configured, so no coverage claim is made
 
@@ -149,7 +149,10 @@ call. It is why a live provider is opt-in behind an environment variable.
 ### Toolchain
 
 - **CLI** (`astrixa-cli`) — `new`, `build`, `run`, `add`, `remove`, `list`,
-  `templates`, `init`, `check`, `clean`
+  `templates`, `init`, `check`, `clean`. Tested: 26 tests over the argument
+  parser, `astrixa.toml` loading, and the project templates. Every template is
+  compiled by the test suite, which is how two of the four were found to generate
+  projects that do not build
 - **Language server** — hover, completion, diagnostics, document symbols,
   go-to-definition. Its analysis is textual: `lsp/` has no dependency on the
   compiler crate, so it never type-checks and its diagnostics can disagree with
@@ -300,11 +303,20 @@ in line or mark it historical — `docs/ROADMAP.md` and `docs/STATUS_REFERENCE.m
 are the two that are load-bearing.
 
 **4. Test depth**
-The CLI has no tests; the compiler's 255 cover the pipeline well and the LSP's 5
-cover the protocol. The 28 programs in `tests/` are orphaned — nothing compiles
-them, and 12 of them fail. Either wire them into CI as a tracked baseline or
-delete them; an invisible corpus is neither. Add coverage measurement before
-making any coverage claim.
+The compiler's 258 and the CLI's 26 cover the pipeline and the toolchain; the
+LSP's 5 cover the protocol. The 28 programs in `tests/` are orphaned — nothing
+compiles them, and 12 of them fail. Either wire them into CI as a tracked
+baseline or delete them; an invisible corpus is neither. Add coverage measurement
+before making any coverage claim.
+
+The CLI had no tests at all, and one of the five gating CI jobs therefore proved
+only that the crate compiles. Adding them found three things that were wrong, none
+of which a compile check could have caught: two of the four project templates
+generated projects that did not build, `astrixa --version` disagreed with its own
+crate version, and `len` on an array returned the wrong number. That last one is
+in the compiler, and the CLI is where it was found — because a template averages
+an array, and the answer was wrong. The first test to run is the one that compiles
+every template, which is the cheapest way to keep a project generator honest.
 
 Worth noting alongside this: a module that validates is not a module that is
 correct. `wat_validity.rs` ran `wasmparser::Validator` over every example and

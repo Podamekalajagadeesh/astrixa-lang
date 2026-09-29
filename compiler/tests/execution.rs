@@ -1574,6 +1574,102 @@ fn an_array_can_be_passed_to_a_function() {
 }
 
 #[test]
+fn len_of_an_array_is_its_element_count() {
+    // `len` is one host import and two meanings. The runtime's is a
+    // NUL-terminated cstring reader, which is right for a host string and wrong
+    // for an array: an array is a length word followed by the elements, so
+    // scanning that memory for a zero byte reads the high bytes of the length.
+    //
+    // The old answer is arithmetic rather than subtle. The header of `[1, 2, 3]`
+    // is `03 00 00 00`, so byte 1 is a zero and the scan stops one byte in —
+    // `len` returned 1. Every array length was wrong by an amount that depended
+    // on the length itself, and a loop bounded by one ran once.
+    //
+    // `ArrayLen` was written alongside the array instructions and never emitted.
+    // The compiler knows which of the two it is holding, so it now reads the
+    // length word: one `i32.load offset=0`, no host import, no runtime change.
+    //
+    // 0, 1, 255 and 256 are all here because the wrong answer was a function of
+    // the length. A single length would pass against a fix that was merely
+    // different.
+    // Written out rather than spelled as one giant literal, so a length is
+    // counted by the code rather than by whoever typed the line. The sizes are
+    // the interesting ones: 0 and 1 are the cstring answer as well as the array
+    // answer, and 255 and 256 are where the length's high byte first becomes
+    // non-zero — which is exactly the byte the old scan was stopping on.
+    let mut source = String::from("fn main {\n    println(len([]))\n");
+    let mut expected = String::from("0\n");
+    for size in [1usize, 2, 3, 255, 256, 300] {
+        let elements = vec!["0"; size].join(", ");
+        source.push_str(&format!("    let a{size} = [{elements}]\n"));
+        source.push_str(&format!("    println(len(a{size}))\n"));
+        expected.push_str(&format!("{size}\n"));
+    }
+    source.push_str("}\n");
+
+    let output = run(&source);
+
+    assert_eq!(output, expected);
+}
+
+#[test]
+fn a_loop_bounded_by_len_runs_the_whole_array() {
+    // The case the `len` bug turned into a silent one: a loop bounded by a length
+    // that was always 1 iterated once, so a "mean" or a "sum" was the first
+    // element and the program looked like it had worked.
+    let output = run(r#"
+        fn mean(xs) {
+            let n = len(xs)
+            let i = 0
+            let total = 0
+            while i < n {
+                total = total + xs[i]
+                i = i + 1
+            }
+            if n == 0 {
+                return 0
+            }
+            return total / n
+        }
+        fn main {
+            println(mean([1, 2, 3, 4, 5]))
+            println(mean([10, 20, 30, 40]))
+        }
+        "#);
+
+    // 3 and 25, not 1 and 10.
+    assert_eq!(output, "3\n25\n");
+}
+
+#[test]
+fn len_of_a_host_string_is_still_a_cstring_length() {
+    // The other half of the split, and the reason the fix could not be "make
+    // `len` read a header": a host string is one NUL-terminated pointer with no
+    // header, so the two readings are genuinely different and the compiler has to
+    // choose between them.
+    //
+    // The answer is set through the harness rather than left to the mock, so the
+    // expected length is a number the test chose. A header read at the string's
+    // address would return whatever the first four bytes happened to spell, which
+    // for "12345" is 875770417 — a number large enough that the two readings
+    // cannot be confused.
+    let output = run_with_answers(
+        r#"
+        fn main {
+            let generated = ai.generate("prompt")
+            println(len(generated))
+        }
+        "#,
+        HostAnswers {
+            generation: "12345".to_string(),
+            classification: "positive".to_string(),
+        },
+    );
+
+    assert_eq!(output, "5\n", "a five-byte host string is five bytes long");
+}
+
+#[test]
 fn many_allocations_grow_memory_without_clobbering_anything() {
     // 12000 arrays of 3 elements is 192KB, past the initial 64KB page, so the
     // allocator has to call `memory.grow`. `keep[0]` was written first and read
