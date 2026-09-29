@@ -176,6 +176,25 @@ None (initial release)
 
 ### Fixed
 
+- **A function name was not a value, and using one said nothing.** `fn main {
+  helper }` — naming a function without calling it — compiled, reported "Parsing
+  successful", and emitted `local.get $helper` for a local that does not exist.
+  The type checker registered a function's name in its symbol table as its return
+  type, which is what makes `f` resolvable as an expression at all, and returned
+  that type for a bare read of the name. The comment on that branch said the
+  mistake "is rejected separately, by the call check" — true of `f(x)`, and false
+  of a bare `f`, because `Expr::Call` is a different variant the call check never
+  saw.
+
+  The error arrived from an assembler and named a *local*, so it read as a codegen
+  fault rather than a misspelling. It is now rejected at the type checker with
+  `'helper' is a function, not a value: write 'helper()' to call it`. Two of the
+  twenty-seven programs in `tests/` hit it.
+
+  A local may shadow a function without being mistaken for one, which is tracked
+  explicitly rather than by comparing types: `fn f { return 1 }` and `let f = 42`
+  are both `Int`, so an implementation that told them apart by type rejected the
+  local. The first version of this fix did exactly that.
 - **`len` on an array returned the wrong number.** `len` is one host import and
   two meanings: the runtime's is a NUL-terminated cstring reader, which is right
   for a host string and wrong for an array. An array is a length word followed by

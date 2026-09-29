@@ -59,6 +59,18 @@ pub struct TypeChecker {
     ///
     /// The first field is where it was written, so the message can say which.
     pending_record_refs: Vec<(String, String)>,
+    /// Names bound by a `let`, parameter, loop variable or pattern in the function
+    /// currently being checked.
+    ///
+    /// `symbols` cannot answer "is this a local?" on its own, because a function's
+    /// name is in there too, as its return type. Comparing the two types to tell
+    /// them apart is a guess: `fn f { return 1 }` and `let f = 42` are both `Int`,
+    /// so a local shadowing a function was indistinguishable from the function
+    /// itself and reading the local was rejected.
+    ///
+    /// This is the explicit answer, and it is restored per function alongside
+    /// `symbols` so it stays inside the same scope.
+    locals: std::collections::HashSet<String>,
     /// How many loops the current body is inside.
     ///
     /// Reset at each function, because a `break` in a function called from
@@ -85,6 +97,7 @@ impl TypeChecker {
             scopes: HashMap::new(),
             records: HashMap::new(),
             pending_record_refs: Vec::new(),
+            locals: std::collections::HashSet::new(),
         }
     }
 
@@ -378,6 +391,7 @@ impl TypeChecker {
                 // It is taken *after* the function's own name is inserted, so the
                 // declaration survives and only the body does not.
                 let enclosing_symbols = self.symbols.clone();
+                let enclosing_locals = self.locals.clone();
 
                 // Register parameters as local variables, using the type
                 // inferred from the calls rather than assuming `Int`, so that a
@@ -399,6 +413,7 @@ impl TypeChecker {
                         ));
                     }
 
+                    self.locals.insert(param.name.clone());
                     self.symbols.insert(param.name.clone(), param_type);
                 }
 
@@ -471,6 +486,7 @@ impl TypeChecker {
                 // restoring.
                 self.scopes.insert(name.clone(), self.symbols.clone());
                 self.symbols = enclosing_symbols;
+                self.locals = enclosing_locals;
                 self.symbols.insert(name.clone(), inferred_return);
             }
             Stmt::Expression(expr) => {
@@ -507,8 +523,10 @@ impl TypeChecker {
                             0,
                         ));
                     }
+                    self.locals.insert(name.clone());
                     self.symbols.insert(name.clone(), declared);
                 } else {
+                    self.locals.insert(name.clone());
                     self.symbols.insert(name.clone(), value_type);
                 }
             }
@@ -955,15 +973,46 @@ impl TypeChecker {
                 // `Unknown` still means "not known yet" everywhere it is used -
                 // this arm is the one place where the question "is this name
                 // declared?" has a definite answer either way.
-                if let Some(found) = self.symbols.get(name).cloned() {
-                    return found;
+                // A function name reached as a *value* rather than as a call.
+                //
+                // This used to return `Unknown` silently, on the reasoning that
+                // "using one is rejected separately, by the call check". That is
+                // true of `f(x)` and false of a bare `f` — a statement that names
+                // a function and calls nothing. `Expr::Call` is a different
+                // variant, so the call check never saw it, and lowering reached it
+                // as a local: `fn main { helper }` compiled, reported
+                // "Parsing successful", and emitted
+                //
+                //     undefined local variable "$helper"
+                //
+                // Two programs in tests/ hit it, and the error names a local
+                // rather than the line that caused it.
+                //
+                // Rejected rather than read as a call with no arguments, because
+                // a call with arguments is a misspelling and a function has no
+                // value here: there are no first-class functions, so a bare name
+                // cannot mean anything else. The message says both.
+                //
+                // Checked *before* `symbols`, because a function's name is
+                // registered there too — as the function's return type, which is
+                // what makes `f` resolvable as an expression at all. `locals` is
+                // what says whether something *else* has taken the name: a `let`,
+                // a parameter, a loop variable or a pattern all shadow the
+                // function, and reading one of those is a local, not a mistake.
+                if self.functions.contains_key(name) && !self.locals.contains(name) {
+                    self.errors.push(CompileError::type_error(
+                        &format!(
+                            "'{name}' is a function, not a value: write '{name}()' to call it"
+                        ),
+                        self.file.clone(),
+                        0,
+                        0,
+                    ));
+                    return Type::Unknown;
                 }
 
-                // A function is a value only in the sense that its name exists,
-                // and using one is rejected separately, by the call check. Naming
-                // it here would report the same mistake twice.
-                if self.functions.contains_key(name) {
-                    return Type::Unknown;
+                if let Some(found) = self.symbols.get(name).cloned() {
+                    return found;
                 }
 
                 self.errors.push(CompileError::type_error(

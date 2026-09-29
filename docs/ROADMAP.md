@@ -40,7 +40,7 @@ test, and the test asserts on behaviour rather than on a substring.
 ## Current status
 
 **Version:** 0.2.0-dev (pre-release)
-**Tests:** 258 compiler (230 integration in `compiler/tests/`, 28 unit in
+**Tests:** 275 compiler (247 integration in `compiler/tests/`, 28 unit in
 `compiler/src/`), 5 language server, 26 CLI
 **CI:** 5 jobs — compiler, language server, CLI, runtime, playground — all gating
 **Coverage measurement:** none configured, so no coverage claim is made
@@ -303,11 +303,29 @@ in line or mark it historical — `docs/ROADMAP.md` and `docs/STATUS_REFERENCE.m
 are the two that are load-bearing.
 
 **4. Test depth**
-The compiler's 258 and the CLI's 26 cover the pipeline and the toolchain; the
-LSP's 5 cover the protocol. The 28 programs in `tests/` are orphaned — nothing
-compiles them, and 12 of them fail. Either wire them into CI as a tracked
-baseline or delete them; an invisible corpus is neither. Add coverage measurement
-before making any coverage claim.
+The compiler's 275 and the CLI's 26 cover the pipeline and the toolchain; the
+LSP's 5 cover the protocol. Add coverage measurement before making any coverage
+claim.
+
+The 27 programs in `tests/` are now **wired in** rather than orphaned.
+`compiler/tests/corpus.rs` compiles every one, runs the ones with a `main` through
+the real Node runtime, and compares the output against expectations derived by
+reading the source. A file not in its table fails the test, so a new program has
+to be triaged rather than left for a reader to trip over. 16 run, 2 are
+library-shaped with no `main`, and 9 are recorded as uncompilable with the
+documented limitation each one hits — `gas_test.ax` writes a `contract`,
+`test_booleans.ax` compares two booleans, `test_floats.ax` adds two floats, two
+write a unary minus.
+
+The expectations are hand-derived, not recorded from a run. That is the whole
+value: an expectation captured from the current output passes against a compiler
+that is wrong, and one derived by hand is an oracle. `test_step45_while_loops`
+is the clearest case — ten loops concatenated, each of which has to be right for
+the 32-character string to match.
+
+Writing it found a bug on the day it was written: `fn main { helper }`, naming a
+function without calling it, compiled and emitted `local.get` for a local that
+does not exist. Two of the 27 hit it.
 
 The CLI had no tests at all, and one of the five gating CI jobs therefore proved
 only that the crate compiles. Adding them found three things that were wrong, none
