@@ -217,13 +217,25 @@ records that by reading `self.lexer.line`/`.column` after the sub-parser returns
 | `collect_records` | 1 | `Stmt::Struct` |
 | `resolve_record_refs` | 1 | **none** |
 
-There is a 53rd site, in `loader.rs` rather than the type checker, and it was
-found after this RFC was written: a name that looks imported but is exported by
-more than one module reported `0, 0` as well. It is fixed here for the same
-reason, and it is the one place where the *file* is still absent — `qualify_expr`
-is a free function and the filename lives on the loader, so passing it would touch
-about twenty call sites for one diagnostic. It reports line and column without a
-filename, which is the useful half rather than none of it.
+There are four more sites, in `loader.rs` rather than the type checker, and all
+four were found after this RFC was written:
+
+- A name that looks imported but is exported by more than one module.
+- A module that cannot be read.
+- A module not found in any search path.
+- Two modules defining the same private function.
+
+The last three needed the `Stmt::Import`'s span threaded down three functions,
+which is why they were missed: the first pass grepped for `0, 0` on one line and
+these are `0,` twice on consecutive lines. The count of 52 was right; the
+*coverage* was not, and only the bidirectional editor test in RFC 0007 found it —
+on the one corpus program where the editor placed a diagnostic at line 1 and the
+compiler at line 0.
+
+One place still reports without a *filename*: `qualify_expr` is a free function
+and the file lives on the loader, so passing it would touch about twenty call
+sites for one diagnostic. It reports line and column without a filename, which is
+the useful half rather than none of it.
 
 The last of the type checker's 52 is a real exception and not an oversight. `pending_record_refs` is a
 `Vec<(String, String)>` where the first element is a human-readable description,

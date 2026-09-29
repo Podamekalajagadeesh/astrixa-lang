@@ -83,7 +83,9 @@ fn compile_with_modules(input_file: &str, output_file: &str) -> Result<(), Strin
         if let ast::StmtKind::Import(module_name) = &stmt.kind {
             println!("📦 Loading module: {}", module_name);
 
-            let module = loader.load_module(module_name).map_err(|e| {
+            // The import's own span, so a module that cannot be loaded is
+            // reported at the line that asked for it rather than at line 0.
+            let module = loader.load_module(module_name, stmt.span).map_err(|e| {
                 display_error(e.clone());
                 format!("Failed to load module '{}'", module_name)
             })?;

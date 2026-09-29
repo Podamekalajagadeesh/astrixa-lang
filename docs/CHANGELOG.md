@@ -208,9 +208,44 @@ None (initial release)
 
 ### Added
 
-- **Type errors carry a source position** (RFC 0006). All 52 reported line 0, and
-  a 53rd in the module loader did too, so `let bad = count + "text"` on line 9 of
-  a 12-line file was reported as line 0 in the terminal. `CompileError` has had
+- **The language server now uses the compiler's diagnostics** (RFC 0007), and
+  **type errors carry a source position** (RFC 0006). Before this, all 52 type
+  errors reported line 0 — and so did four in the module loader — so
+  `let bad = count + "text"` on line 9 of a 12-line file was reported as line 0 in
+  the terminal, and a type error the editor's six text rules did not recognise
+  produced no squiggle at all. The user found out by running the build.
+
+  `lsp/` depended on the compiler as a dev-dependency only, on the stated
+  grounds that its analysis was textual and a hard dependency would hide the
+  limitation. The limitation was that there was nowhere to put a squiggle, and RFC
+  0006 removed it, so the server now depends on the compiler at run time and uses
+  it as the authority on whether a program is valid and where. The dependency
+  costs no transitive dependencies at all: the compiler's `[dependencies]`
+  section is empty.
+
+  The compiler is authoritative on verdict and position; the editor on
+  explanation and advice. `Use 'let' instead of 'var' in ASTRIXA` beats `'var' is
+  not declared`, and the division-by-zero warning stays because the compiler does
+  not catch division by zero — `let b = a / 0` type-checks and traps at run time.
+
+  Implementing it found that **two of the three "the editor explains better"
+  examples were dead code**: the `var` rule was guarded by a literal `" var "`
+  search, which cannot match a line-initial `var` — the only way anyone writes it —
+  and the unclosed-string message was suppressed by a `retain` predicate written
+  backwards. A layer that only sounds better when switched off is not a layer.
+
+  `lsp/tests/differential.rs` now checks what it said it could not: the editor and
+  the compiler agree on **which line**, over the whole corpus, in both directions.
+  27 of 27 agree. Writing it found **three error sites that still reported line
+  0**, in module resolution — the RFC 0006 pass had grepped for `0, 0` on one line
+  and these are `0,` twice on consecutive lines, so the count was right and the
+  coverage was not. An unresolvable import is the most common first error a person
+  writing an import meets, and the message did not say which import failed.
+
+  The original `ai.model` check is now a *recommendation* check: it asserts that
+  no message tells the reader to call a function that is not a builtin, asking the
+  compiler's own registry rather than keeping a list, so it can no longer pass by
+  accident the next time the editor invents a different one. `CompileError` has had
   `line` and `column` since it was written; `ast.rs` had no position on any node
   and so nothing had one to pass.
 

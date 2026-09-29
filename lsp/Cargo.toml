@@ -8,6 +8,7 @@ name = "astrixa-lsp"
 path = "src/main.rs"
 
 [dependencies]
+astrixa = { path = "../compiler" }
 tower-lsp = "0.20"
 # The same `Service` trait `tower-lsp`'s `Server::serve` is generic over, so the
 # `exit` wrapper in `main.rs` implements the same trait. Kept in step with the
@@ -27,17 +28,24 @@ tracing-subscriber = "0.3"
 name = "astrixa_lsp"
 path = "src/lib.rs"
 
-# The compiler, as a *dev-dependency only*.
+# The compiler, at run time.
 #
-# `lsp/` deliberately does not depend on the compiler at run time: its analysis is
-# textual, and that is a real limitation rather than a design preference, so
-# making it a hard dependency would be hiding the thing worth measuring. But a
-# test that compares the two tools has to be able to call both, and
-# `tests/differential.rs` is that test. One direction of the edge, in dev only,
-# keeps the server itself free of it.
-[dev-dependencies]
-astrixa = { path = "../compiler" }
-
+# This used to be a dev-dependency only, and the reason it was is worth keeping
+# because it is now wrong. `lsp/` deliberately avoided depending on the compiler:
+# its analysis was textual, and that was a real limitation rather than a design
+# preference, so a hard dependency would have been hiding the thing worth
+# measuring.
+#
+# The limitation was that there was nowhere to put a squiggle. Every type error
+# reported line 0 and the AST had no position on any node, so a delegating check
+# could have produced a diagnostic but not a location. RFC 0006 gave every node a
+# span and filled in all 53 sites, so the editor can delegate, and the honest
+# arrangement is that it does. See `rfcs/0007-editor-delegates.md`.
+#
+# The dependency is nearly free: the compiler's `[dependencies]` section is empty
+# for non-wasm targets, so this adds no transitive dependencies - only the
+# compiler's own code to the binary. The `wasm32` build is a separate target and
+# does not include `lsp/`, so the playground is unaffected.
 [profile.release]
 opt-level = 3
 lto = true

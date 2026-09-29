@@ -41,7 +41,7 @@ test, and the test asserts on behaviour rather than on a substring.
 
 **Version:** 0.2.0-dev (pre-release)
 **Tests:** 307 compiler (279 integration in `compiler/tests/`, 28 unit in
-`compiler/src/`), 12 language server (7 differential against the compiler, 5
+`compiler/src/`), 16 language server (11 differential against the compiler, 5
 protocol), 26 CLI — every figure checked by
 `compiler/tests/docs_claims.rs`
 **CI:** 6 jobs — compiler, language server, CLI, runtime, VS Code extension,
@@ -431,10 +431,11 @@ What is honestly still not there:
 **6. Async**
 Only after 1–5, and only if a real workflow needs it. RFC 0002 is still Draft.
 
-**7. Type errors carry no line number — fixed, and the editor still does not use it**
+**7. Type errors carry no line number — fixed, and the editor now uses them**
 
-Every one of the 52 type errors reported line 0, and a 53rd in the module loader
-did too. `CompileError` has carried a `line` and a `column` since it was written;
+Every one of the 52 type errors reported line 0, and so did four in the module
+loader — one of which was not found until the editor was made to compare
+positions against the compiler's, three weeks and one RFC later. `CompileError` has carried a `line` and a `column` since it was written;
 `ast.rs` had no position on any node, so nothing had one to fill in. Nothing
 checked either, which is why it survived five releases: there was no test
 anywhere — not in 296 compiler tests, 11 language server tests or the CLI — that
@@ -459,19 +460,42 @@ Two things came out of it that were not the point:
   wrong columns in exactly the programs that use record literals, with nothing to
   blame it on. `compiler/tests/lexer_positions.rs` pins both invariants.
 
-**What is still missing is the half that was the actual goal.** The editor does
-not call the type checker. `lsp/src/diagnostics.rs` re-implements a textual
-approximation of a few checks because there was nowhere to ask where a mistake
-was, and that reason is now gone — the positions exist and are tested. The
-editor has not been changed to use them, so a squiggle is still placed by
-`diagnostics.rs` and still not the compiler's line.
-`lsp/tests/differential.rs` has grown the location check its own module comment
-promised, and it is one-sided for exactly that reason: it checks the compiler's
-line and cannot yet compare it to the editor's.
+**The editor now calls the compiler** (RFC 0007). `lsp/` depends on `astrixa` at
+run time, which it deliberately did not before, and the manifest comment saying
+why has been rewritten next to the thing that invalidated it. The dependency
+costs no transitive dependencies at all — the compiler's `[dependencies]` section
+is empty — so it is the compiler's code in the binary and nothing else.
 
-That is the next piece of item 7, and it is smaller than what came before it.
-The editor delegating to the checker means deleting code from `diagnostics.rs`
-rather than adding it, which is the unusual direction for this repository.
+`lsp/tests/differential.rs` now checks the thing it said it could not check: the
+editor and the compiler agree on **which line**, over the whole corpus, in both
+directions. 27 of 27 programs agree. Before this, a type error the editor's six
+text rules did not recognise produced no squiggle at all, and the only way to find
+out was to run the build.
+
+**Writing that check found three error sites that still reported line 0**, in
+module resolution — a module not found, one that would not read, two modules
+defining the same private function. The RFC 0006 pass had grepped for `0, 0` on
+one line and these are `0,` twice on consecutive lines, so the count of 52 was
+right and the coverage was not. An unresolvable import is the most common first
+error a person writing an import meets, and the message does not say which import
+failed. All four now report the line of the `import` that asked for it.
+
+**The layering is not "delete `diagnostics.rs`".** The editor's messages are often
+better than the compiler's, and implementing this found that two of the three
+examples were **dead code**: `Use 'let' instead of 'var'` was guarded by a literal
+`" var "` search, which cannot match a line-initial `var` — the only way anyone
+writes it — and the unclosed-string message was suppressed by a `retain` predicate
+written backwards. So the editor is authoritative on explanation and advice, the
+compiler on verdict and position, and a text rule that only adds advice fails
+safe.
+
+**What is still not done.** The editor delegates for *errors*; its own rules still
+fire alongside for hints, and the two are combined by four rules in `merge` that
+key on the compiler's verdict and never on its message text. There is no debounce,
+so the whole program is compiled on every keystroke — cheap at corpus sizes,
+unmeasured at the size of a real file. And the compiler cascades: `var count = 42`
+produces three errors where one would do, because a missing binding makes its uses
+missing too. That was invisible while the editor did not call the compiler.
 
 ---
 

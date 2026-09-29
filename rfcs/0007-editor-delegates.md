@@ -162,13 +162,37 @@ translation table that is wrong the first time either side rewords. Matching on
 | `check_syntax` | 137 | **Gated, kept** | Better wording than the compiler on most inputs, so it earns its place as an overlay. Gated by rule 1. |
 | ambient `msg`/`tx`/`chain` hint | 24 | **Kept** | The compiler says "not declared". This says *designed but not implemented*, which is the useful half and cannot be inferred from the verdict. |
 | `+` mixed types error | 30 | **Deleted** | Strict duplicate; the compiler's message is more precise and its position is real. |
-| `ai.classify` arity error | 28 | **Deleted** | Strict duplicate; the compiler has builtin arity checking and tested it. |
+| `ai.classify` arity error | 28 | **Downgraded to a HINT** | The arity claim is the compiler's — it reports `'ai.classify' expects 1 argument, got 2`. But the message also offered an *alternative*: "for a model, use ai.generate() or ai.embed()", which the compiler has no opinion about. Deleting the check wholesale lost that, and a test caught it. The severity is what makes a text rule fail safe: a miscount on a call split across two lines now costs a missing suggestion rather than a wrong error. |
 | `/ 0` warning | 11 | **Kept** | **The compiler does not catch this.** `let b = a / 0` type-checks and traps at run time. Deleting it would lose a real warning. |
 | `check_best_practices` | 62 | **Kept unchanged** | Long functions and naming. The compiler has no style opinions and should not. |
 
 The two deletions are 58 lines. The RFC does not promise a line count reduction in
 `diagnostics.rs`, because the 137 gated lines are the ones worth keeping, and
 claiming a smaller file would be claiming a worse editor.
+
+### Two of the editor's three better messages were dead code
+
+The argument above is that the editor explains several things better than the
+compiler, and implementing it found that **two of those three could not fire.**
+
+`Use 'let' instead of 'var' in ASTRIXA` was guarded by a literal `" var "` search,
+which needs a space *before* the `var`. It therefore matched `let y = 1 var z = 2`
+and not `var count = 42` — the only way anyone writes `var`, and not a mistake
+anyone makes. The message existed for years and could not fire on the thing it was
+written for.
+
+`Unclosed string literal. Missing closing quote` was correct code, and it turned
+out to be suppressed by the *first* version of rule 1, which was written
+backwards: it kept editor errors when the program was valid and dropped them when
+it was invalid — exactly the two cases reversed. The bug is recorded because a
+one-character change in a `retain` predicate is invisible to every test that does
+not check the interaction, and the existing suite did not.
+
+So RFC 0007's premise needed checking rather than assuming, and the layer it
+describes is now load-bearing in a way it was not: the editor's `var` rule works,
+and its wording survives. `lsp/tests/differential.rs` has a test for the second and
+a test for the third, because "delegation is a floor, not a replacement" is a
+claim that fails silently.
 
 ### The one place the editor is right and the compiler is wrong
 

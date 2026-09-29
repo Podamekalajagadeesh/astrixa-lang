@@ -1,6 +1,9 @@
 use tower_lsp::lsp_types::*;
 use tower_lsp::Client;
 
+use astrixa::error::CompileError;
+use astrixa::pipeline::{compile_to_wat, CompileError_};
+
 /// DiagnosticsEngine provides human-friendly, actionable error messages
 /// Philosophy: Errors should be calm, clear, and helpful
 pub struct DiagnosticsEngine;
@@ -31,24 +34,44 @@ impl DiagnosticsEngine {
     /// lines, so the checks that run for a user and the checks a test asserts on
     /// are the same checks by construction rather than by a promise.
     pub fn analyse(&self, text: &str) -> Vec<Diagnostic> {
-        let mut diagnostics = Vec::new();
+        // Two layers, combined by the four rules in `merge`. The compiler is
+        // authoritative on whether the program is valid and where the mistake is;
+        // this file is authoritative on what the compiler's message does not say.
+        // RFC 0007 records why, and what was lost when the server was kept
+        // independent of the compiler on purpose.
+        let mut editor = Vec::new();
 
         // Lexical and syntax analysis
         if let Some(syntax_errors) = self.check_syntax(text) {
-            diagnostics.extend(syntax_errors);
+            editor.extend(syntax_errors);
         }
 
         // Semantic analysis - type checking and undefined variables
         if let Some(semantic_errors) = self.check_semantics(text) {
-            diagnostics.extend(semantic_errors);
+            editor.extend(semantic_errors);
         }
 
         // Best practices and warnings
         if let Some(warnings) = self.check_best_practices(text) {
-            diagnostics.extend(warnings);
+            editor.extend(warnings);
         }
 
-        diagnostics
+        merge(self.compiler_diagnostics(text), editor)
+    }
+
+    /// What the compiler says, as LSP diagnostics.
+    ///
+    /// This is the base layer: it is the only source of a verdict, and the only
+    /// source of a position that comes from a real parse rather than from
+    /// searching a string.
+    fn compiler_diagnostics(&self, text: &str) -> Vec<Diagnostic> {
+        let errors = match compile_to_wat(text, None) {
+            Ok(_) => return Vec::new(),
+            Err(CompileError_::Type(errors)) => errors,
+            Err(CompileError_::Parse(error)) => return vec![from_compile_error(&error)],
+        };
+
+        errors.iter().map(from_compile_error).collect()
     }
 
     /// Check document for errors and send diagnostics to client
@@ -184,8 +207,23 @@ impl DiagnosticsEngine {
                 ));
             }
 
-            if trimmed.contains(" var ") && !trimmed.starts_with("//") {
-                if let Some(col) = line.find(" var ") {
+            // `var` where a keyword would go.
+            //
+            // This was a literal `" var "` search, which requires a space *before*
+            // the `var` — so it matched `let y = 1 var z = 2` and not
+            // `var count = 42`. The second is the only way anyone writes `var`, and
+            // the first is not a mistake anyone makes, so the message existed for
+            // years and could not fire on the thing it was written for. Found while
+            // adding the compiler as a dependency: RFC 0007 rests on the editor
+            // explaining things better than the compiler, and the compiler's
+            // message for this is `'var' is not declared`, which is true and
+            // useless. A layer that only sounds better when it is switched off is
+            // not a layer.
+            let writes_var = trimmed.starts_with("var ")
+                || trimmed.contains(" var ")
+                || trimmed.contains("= var ");
+            if writes_var && !trimmed.starts_with("//") {
+                if let Some(col) = line.find("var ") {
                     errors.push(self.create_diagnostic(
                         line_num,
                         col as u32,
@@ -258,44 +296,21 @@ impl DiagnosticsEngine {
             // no line number and the AST has no source positions, so there is
             // nowhere for a delegating editor check to put a squiggle.
 
-            // Type mismatch: String + Int
+            // The `+` mixed-types check used to live here, and is gone.
             //
-            // Split on the operator, but look at the *code* either side of it
-            // rather than the whole line. This used to read
-            // `parts[1].contains('"')` on the raw line, so a quote in a trailing
-            // comment counted:
+            // It was a literal `" + "` search with a quote on one side of it, and
+            // the compiler already reports the same mistake with the operands
+            // named and a real line: `cannot add Int and String (both operands
+            // must be Int or both must be String)`. It also disagreed with the
+            // compiler about what the rule *was* — it flagged a mixed pair where
+            // the compiler rejects all string `+`, because string concatenation
+            // is not implemented — so on a program with two adjacent additions it
+            // could point at the wrong one.
             //
-            //     let total = a + b // add "x" later
-            //
-            // has a quote only on the right, so it was reported as "Cannot mix
-            // strings and numbers" on a line that is entirely valid — and the
-            // error sits on the `+`, nowhere near the comment that caused it.
-            //
-            // The compiler's rule is also different in kind: it rejects *all*
-            // string `+`, because string concatenation is not implemented, and
-            // accepts integer `+`. So the only disagreement worth reporting from
-            // here is a genuine mixed pair, with a comment first taken out of
-            // account.
-            if trimmed.contains(" + ") {
-                let code = trimmed.split("//").next().unwrap_or(trimmed);
-                let parts: Vec<&str> = code.split(" + ").collect();
-                if parts.len() >= 2 {
-                    let left_has_quote = parts[0].contains('"');
-                    let right_has_quote = parts[1].contains('"');
-
-                    if left_has_quote != right_has_quote {
-                        if let Some(col) = line.find(" + ") {
-                            errors.push(self.create_diagnostic(
-                                line_num,
-                                col as u32,
-                                col as u32 + 3,
-                                "Cannot mix strings and numbers. Convert one to match the other".to_string(),
-                                DiagnosticSeverity::ERROR,
-                            ));
-                        }
-                    }
-                }
-            }
+            // Kept as a note rather than deleted silently, because a reader
+            // comparing this file against an older one will wonder where the check
+            // went, and "the compiler does it" is the answer worth finding in
+            // place. See RFC 0007.
 
             // Division by zero check
             if trimmed.contains(" / 0") {
@@ -310,24 +325,32 @@ impl DiagnosticsEngine {
                 }
             }
 
-            // AI operations validation.
+            // A wrong-arity call to `ai.classify`, as *advice only*.
             //
-            // This used to read:
+            // This used to be an ERROR, and the compiler now reports the arity
+            // itself: `'ai.classify' expects 1 argument, got 2`. Two sources for
+            // one fact is how the `fn main {` false positive happened, so the
+            // editor stopped asserting the arity.
             //
-            //     "ai.infer() needs a model. Use ai.infer(ai.model(\"name\"), text)"
+            // It kept the half the compiler has no opinion about. The compiler
+            // says the call is wrong; it does not say what to write instead, and
+            // the question someone asking for a model actually has is which of the
+            // three AI builtins to reach for. So this is a HINT carrying the
+            // alternative and nothing else.
             //
-            // Neither `ai.infer` nor `ai.model` is a builtin. The three that exist
-            // are `ai.generate`, `ai.embed` and `ai.classify`, and a program
-            // written to that advice cannot compile — so this was not a wrong
-            // diagnostic but an instruction to write code that does not exist,
-            // delivered to the user on every save. The examples/ai_test.ax
-            // program in the corpus is written that way, which is how it is
-            // recorded as uncompilable.
+            // It still finds the call by splitting a line, which is the fragile
+            // part and the reason it is a hint: a miscount on a call split across
+            // two lines now costs a missing suggestion rather than a wrong error.
+            // The severity is what makes a text rule fail safe.
             //
-            // What is checked instead is the thing that can be checked from the
-            // text: `ai.classify` has a `classify` counterpart, and the classifier
-            // answers one of a configured label set. A call with two arguments is
-            // a mismatch against a builtin that takes one.
+            // The version before any of this told users to write
+            // `ai.infer(ai.model("name"), text)`, and neither `ai.infer` nor
+            // `ai.model` is a builtin. It was not a wrong diagnostic but an
+            // instruction to write code that does not exist, and
+            // `lsp/tests/differential.rs` now checks that no message *recommends*
+            // a function that is not a builtin, by asking the compiler's own
+            // registry rather than keeping a list here.
+            // See RFC 0007.
             if trimmed.contains("ai.classify(") {
                 let args = trimmed
                     .split("ai.classify(")
@@ -337,16 +360,14 @@ impl DiagnosticsEngine {
 
                 if args.contains(',') {
                     if let Some(col) = line.find("ai.classify") {
-                        errors.push(
-                            self.create_diagnostic(
-                                line_num,
-                                col as u32,
-                                col as u32 + 11,
-                                "ai.classify() takes one argument. For a model, use ai.generate() or ai.embed()"
-                                    .to_string(),
-                                DiagnosticSeverity::ERROR,
-                            ),
-                        );
+                        errors.push(self.create_diagnostic(
+                            line_num,
+                            col as u32,
+                            col as u32 + 11,
+                            "ai.classify() takes one argument. For a model, use ai.generate() or ai.embed()"
+                                .to_string(),
+                            DiagnosticSeverity::HINT,
+                        ));
                     }
                 }
             }
@@ -449,4 +470,90 @@ impl DiagnosticsEngine {
             ..Default::default()
         }
     }
+}
+
+/// A compiler error as an LSP diagnostic.
+///
+/// **The base conversion, which is the whole reason this needed writing down:**
+/// an LSP `Position` is 0-based and `CompileError` is 1-based, so both the line and
+/// the character are decremented. The editor's own checks already pass 0-based
+/// values — they come from `lines().enumerate()` and from `str::find` — so
+/// without this the two layers would disagree about every line by one and the
+/// squiggles would sit on the wrong line while looking right.
+///
+/// The end character is the start plus the length of the message, which is wrong
+/// as a span and right as a squiggle: the compiler does not record where an
+/// expression *ends* in anything an editor can use, so a fixed-width underline is
+/// honest. A squiggle the width of the message reads as "this whole line is
+/// implicated", which is the truth for a line-scoped type error.
+fn from_compile_error(error: &CompileError) -> Diagnostic {
+    // `saturating_sub`, not `- 1`. A compiler that ever reported line 0 again —
+    // which is what this whole arrangement exists to prevent — should produce a
+    // diagnostic on the first line, not a debug-build panic inside the editor.
+    let line = error.line.saturating_sub(1) as u32;
+    let start = error.column.saturating_sub(1) as u32;
+
+    Diagnostic {
+        range: Range {
+            start: Position {
+                line,
+                character: start,
+            },
+            end: Position {
+                line,
+                character: start + error.message.chars().count().max(1) as u32,
+            },
+        },
+        severity: Some(DiagnosticSeverity::ERROR),
+        message: error.message.clone(),
+        source: Some("astrixa".to_string()),
+        ..Default::default()
+    }
+}
+
+/// Combine the compiler's diagnostics with the editor's, by the four rules in
+/// RFC 0007.
+///
+/// The load-bearing decision is that this takes the compiler's **verdict** and
+/// never its message text. The two layers do not describe the same problems in
+/// the same words — the compiler reports a *type* error for `var` where this file
+/// reports a *syntax* one — so matching messages would need a translation table
+/// that is wrong the first time either side rewords something. Matching "the
+/// compiler also has something on this line" needs no correspondence at all.
+fn merge(mut from_compiler: Vec<Diagnostic>, mut from_editor: Vec<Diagnostic>) -> Vec<Diagnostic> {
+    let compiler_is_happy = from_compiler.is_empty();
+
+    // **Rule 1.** A program the compiler accepts has no errors in it. An editor
+    // ERROR on one is a false positive, and a false positive is the direction that
+    // teaches a user to ignore squiggles — the four bugs
+    // `tests/differential.rs` was written to find were all this shape. HINTs
+    // survive: a hint about a valid program is advice, and the ambient and
+    // style checks are hints by design.
+    //
+    // This is a no-op on the corpus today, which is the point of it being here
+    // rather than in the test: the test says the corpus agrees, and this says the
+    // editor stops if it stops agreeing.
+    from_editor.retain(|d| !compiler_is_happy || d.severity != Some(DiagnosticSeverity::ERROR));
+
+    // **Rule 2.** One diagnostic per line, carrying the better wording. Where the
+    // editor has an ERROR on a line the compiler also flagged, the editor's
+    // message wins and the compiler's is dropped — `Use 'let' instead of 'var' in
+    // ASTRIXA` beats `'var' is not declared`, and `Unclosed string literal` beats
+    // `Expected '}' to close the function body`.
+    //
+    // A cost, recorded in the RFC: two distinct problems on one line show as one.
+    // The alternative is two overlapping squiggles, which is worse to read.
+    let editor_error_lines: Vec<u32> = from_editor
+        .iter()
+        .filter(|d| d.severity == Some(DiagnosticSeverity::ERROR))
+        .map(|d| d.range.start.line)
+        .collect();
+
+    from_compiler.retain(|d| !editor_error_lines.contains(&d.range.start.line));
+
+    // **Rules 3 and 4.** The compiler's remaining diagnostics — the type errors
+    // this file could not see, which is the reason for all of it — plus every
+    // editor HINT, unconditionally.
+    from_compiler.append(&mut from_editor);
+    from_compiler
 }

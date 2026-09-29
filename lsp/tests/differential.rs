@@ -178,12 +178,13 @@ fn the_editor_does_not_recommend_an_api_that_does_not_exist() {
         .map(|(_, m)| m)
         .collect();
 
-    for message in &messages {
-        assert!(
-            !message.contains("ai.model"),
-            "the editor still recommends a function that does not exist: {message}"
-        );
-    }
+    // Narrowed once already and now generalised. The original forbade the *name*
+    // `ai.model` appearing anywhere, which stopped being right the moment the
+    // editor started reporting what the compiler says: `ai_test.ax` really does
+    // call `ai.model`, and "no function named 'ai.model'" is the correct thing to
+    // say about it. Naming the function again would keep a test that passes by
+    // accident the next time the editor invents a *different* one.
+    assert_recommends_only_real_functions(&messages, "the editor");
 
     // And the fix names a real one instead, so the hint is not merely removed.
     let two_args = "fn main {\n  let r = ai.classify(\"a\", \"b\")\n  println(r)\n}\n";
@@ -250,13 +251,10 @@ fn a_program_the_compiler_rejects_is_reported_as_an_error_sometime() {
             .map(|(_, m)| m)
             .collect();
 
-        for message in &errors {
-            assert!(
-                !message.contains("ai.model"),
-                "{name} is uncompilable and the editor also recommends a function \
-                 that does not exist: {message}"
-            );
-        }
+        // Generalised for the same reason: a message may *name* a missing
+        // function — that is the compiler doing its job — but must never tell the
+        // user to call one.
+        assert_recommends_only_real_functions(&errors, &name);
     }
 }
 
@@ -300,5 +298,204 @@ fn the_compiler_points_at_the_line_of_the_mistake() {
         error.line, 0,
         "every type error reported line 0 before RFC 0006; this is the check that \
          was missing while that was true"
+    );
+}
+
+/// Every function name a message tells the reader to call.
+///
+/// A recommendation, not a mention. "no function named 'ai.model'" names a
+/// function that is missing and is the compiler doing its job; "Use
+/// ai.infer(ai.model(\"name\"), text)" tells a reader to call one that does not
+/// exist and is the editor inventing an API. The imperative is the whole
+/// difference, so it is what this looks for.
+///
+/// The original version of this check named `ai.model` explicitly, because that
+/// was the one bug found. Naming it again would keep a test that passes by
+/// accident the next time the editor invents a different function.
+fn recommended_functions(message: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for lead in ["Use ", "use ", "Try ", "try ", "instead use ", "or use "] {
+        let mut rest = message;
+        while let Some(at) = rest.find(lead) {
+            rest = &rest[at + lead.len()..];
+            let name: String = rest
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '.')
+                .collect();
+            if name.contains('.') && !name.ends_with('.') {
+                out.push(name);
+            }
+        }
+    }
+    out
+}
+
+/// Assert that nothing in these messages tells the reader to call a function that
+/// is not a builtin.
+///
+/// `astrixa::stdlib::is_stdlib` is reachable here because RFC 0007 made the
+/// compiler a run-time dependency, so this can ask the language rather than keep
+/// its own list of what exists — which is the mistake the original check made, and
+/// the reason the grammar test in the compiler exists at all.
+fn assert_recommends_only_real_functions(messages: &[String], context: &str) {
+    for message in messages {
+        for name in recommended_functions(message) {
+            assert!(
+                astrixa::stdlib::is_stdlib(&name),
+                "{context}: a message recommends calling '{name}', which is not a builtin.\n\
+                 The three that exist under `ai` are generate, embed and classify.\n  \
+                 message: {message}"
+            );
+        }
+    }
+}
+
+/// The check this file's module comment used to say it could not make, now that
+/// the compiler has positions.
+///
+/// Both directions over the whole corpus, which is the only way to say "the editor
+/// and the compiler agree" without it meaning "they agree on the three programs
+/// whose type errors happen to be about `+`":
+///
+/// - the editor reports no ERROR on a program the compiler accepts
+/// - the editor reports an ERROR on a line the compiler also reported, for every
+///   program the compiler rejects
+///
+/// The second is the one that could not be written before RFC 0006, and it is the
+/// one that finds things: writing it found three error sites in the module loader
+/// that still reported line 0, on a program the editor placed at line 1 and the
+/// compiler at line 0. An import that cannot be resolved is the most common first
+/// error a person meets when writing an import, and the message does not say which
+/// import failed.
+#[test]
+fn the_editor_and_the_compiler_agree_on_which_line() {
+    let mut checked = 0;
+    let mut agreed = 0;
+
+    for (name, source) in corpus() {
+        let compiler_lines: Vec<usize> = match astrixa::pipeline::compile_to_wat(&source, None) {
+            Ok(_) => Vec::new(),
+            Err(astrixa::pipeline::CompileError_::Type(errors)) => {
+                errors.iter().map(|e| e.line).collect()
+            }
+            Err(astrixa::pipeline::CompileError_::Parse(error)) => vec![error.line],
+        };
+
+        // The editor's 0-based LSP line, back to the compiler's 1-based source
+        // line, so the two are comparable. Getting this conversion wrong would
+        // make every assertion here pass by accident on a one-line program, which
+        // is why the offsets are explicit rather than compared as they arrive.
+        let editor_lines: Vec<usize> = DiagnosticsEngine::new()
+            .analyse(&source)
+            .into_iter()
+            .filter(|d| d.severity == Some(lsp_types::DiagnosticSeverity::ERROR))
+            .map(|d| d.range.start.line as usize + 1)
+            .collect();
+
+        checked += 1;
+
+        if compiler_lines.is_empty() {
+            assert!(
+                editor_lines.is_empty(),
+                "{name} compiles, so the editor has nothing to object to, but it reported \\
+                 errors on lines {editor_lines:?}. A false positive is the direction a \\
+                 user pays for most: it teaches them to ignore squiggles."
+            );
+            agreed += 1;
+            continue;
+        }
+
+        assert!(
+            !editor_lines.is_empty(),
+            "{name} does not compile — the compiler reported line(s) {compiler_lines:?} — \\
+             and the editor reported nothing at all. This is the gap RFC 0007 exists \\
+             to close: a type error the editor's text rules do not recognise was \\
+             invisible until the build."
+        );
+
+        for line in &editor_lines {
+            assert!(
+                compiler_lines.contains(line),
+                "{name}: the editor reported an error on line {line} and the compiler \\
+                 reported {compiler_lines:?}. Either one is misplaced."
+            );
+        }
+        agreed += 1;
+    }
+
+    assert!(
+        checked >= 20 && agreed == checked,
+        "expected at least 20 corpus programs and full agreement, checked {checked}, \\
+         agreed {agreed}"
+    );
+}
+
+/// The compiler never reports line 0 for a program it managed to parse.
+///
+/// A direct statement of the invariant RFC 0006 restored and the loader work
+/// finished. Kept as its own test because it is the one property that is true of
+/// *every* diagnostic rather than of a sample, and because it can be violated by
+/// a new error site that the corpus does not happen to reach.
+#[test]
+fn no_diagnostic_is_placed_at_line_zero() {
+    for (name, source) in corpus() {
+        let errors = match astrixa::pipeline::compile_to_wat(&source, None) {
+            Ok(_) => continue,
+            Err(astrixa::pipeline::CompileError_::Type(errors)) => errors,
+            Err(astrixa::pipeline::CompileError_::Parse(error)) => vec![error],
+        };
+        for error in &errors {
+            assert_ne!(
+                error.line, 0,
+                "{name} produced a diagnostic on line 0: {error}\\n\\
+                 Every one of the 52 type-error sites and the 4 in the module loader \\
+                 was converted from a literal 0 to a span. A new site has not been."
+            );
+        }
+    }
+}
+
+/// Delegation is a floor, not a replacement: the editor's better wording survives.
+///
+/// A test that only counted diagnostics would not notice losing this, and losing
+/// it would be a silent regression in the thing RFC 0007 was for. The compiler's
+/// message here is `var` is not declared — true, and no help at all to someone
+/// who has written JavaScript their whole life.
+#[test]
+fn the_editor_explains_what_the_compiler_only_states() {
+    let source = "fn main {\n    var count = 42\n    println(count)\n}\n";
+    let messages: Vec<String> = DiagnosticsEngine::new()
+        .analyse(source)
+        .into_iter()
+        .map(|d| d.message)
+        .collect();
+
+    assert!(
+        messages
+            .iter()
+            .any(|m| m.contains("Use 'let' instead of 'var'")),
+        "the editor's explanation of `var` should survive delegation. Got: {messages:?}"
+    );
+}
+
+/// And the check it replaced was removed, so the two are not both reporting.
+///
+/// The editor used to count commas in `ai.classify(...)` to get an arity, and the
+/// compiler has builtin arity checking. Two sources for one fact is how the
+/// `fn main {` false positive happened.
+#[test]
+fn the_arity_is_reported_once_by_the_compiler() {
+    let source = "fn main {\n    let c = ai.classify(\"a\", \"b\")\n    println(c)\n}\n";
+    let arity_messages: Vec<String> = DiagnosticsEngine::new()
+        .analyse(source)
+        .into_iter()
+        .map(|d| d.message)
+        .filter(|m| m.contains("expects 1 argument"))
+        .collect();
+
+    assert_eq!(
+        arity_messages.len(),
+        1,
+        "the arity should be reported by the compiler alone. Got: {arity_messages:?}"
     );
 }

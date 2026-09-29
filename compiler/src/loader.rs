@@ -1,4 +1,4 @@
-use crate::ast::{Expr, ExprKind, Module, Stmt, StmtKind};
+use crate::ast::{Expr, ExprKind, Module, Span, Stmt, StmtKind};
 use crate::error::{CompileError, ErrorKind};
 use crate::lexer::Lexer;
 use crate::parser::Parser;
@@ -41,20 +41,30 @@ impl ModuleLoader {
     }
 
     /// Load a module by name (e.g., "math" loads "math.ax")
-    pub fn load_module(&mut self, name: &str) -> Result<&Module, CompileError> {
+    /// The span of the `import` that asked for this module, threaded in.
+    ///
+    /// Passed rather than looked up, because the two errors below happen while
+    /// resolving a name the user wrote, and the only position that identifies it
+    /// is the statement naming it. Before RFC 0006 these reported line 0, and an
+    /// unresolvable import is exactly the error where a line matters: a file may
+    /// import several modules and the message does not say which one it could not
+    /// find. `lsp/tests/differential.rs` found this — it is the one corpus
+    /// program where the editor and the compiler disagreed about a line, because
+    /// the editor said 1 and the compiler said 0.
+    pub fn load_module(&mut self, name: &str, span: Span) -> Result<&Module, CompileError> {
         if self.loaded_modules.contains_key(name) {
             return Ok(&self.loaded_modules[name]);
         }
 
-        let module_file = self.find_module_file(name)?;
+        let module_file = self.find_module_file(name, span)?;
 
         let source = fs::read_to_string(&module_file).map_err(|e| {
             CompileError::new(
                 ErrorKind::ImportError,
                 &format!("Failed to read module '{}': {}", name, e),
                 None,
-                0,
-                0,
+                span.start.line,
+                span.start.column,
             )
         })?;
 
@@ -66,7 +76,7 @@ impl ModuleLoader {
     }
 
     /// Find the module file in search paths
-    fn find_module_file(&self, name: &str) -> Result<PathBuf, CompileError> {
+    fn find_module_file(&self, name: &str, span: Span) -> Result<PathBuf, CompileError> {
         let filename = format!("{}.ax", name);
 
         for search_path in &self.search_paths {
@@ -80,8 +90,8 @@ impl ModuleLoader {
             ErrorKind::ImportError,
             &format!("Module '{}' not found in search paths", name),
             None,
-            0,
-            0,
+            span.start.line,
+            span.start.column,
         )
         .help(&format!(
             "Searched for '{}' in: {:?}",
@@ -147,8 +157,14 @@ impl ModuleLoader {
 
         for stmt in stmts {
             if let StmtKind::Import(name) = &stmt.kind {
+                // The entry point's own import, at the line it is written on. A
+                // module that cannot be found is the most common first error a
+                // person writing an import meets, and "Module 'x' not found" with
+                // no line is a message that has to be matched to a statement by
+                // eye.
                 self.resolve_one(
                     name,
+                    stmt.span,
                     &mut exported,
                     &mut private,
                     &mut private_owners,
@@ -171,9 +187,11 @@ impl ModuleLoader {
     }
 
     /// Load one module and append its functions, prefixed.
+    #[allow(clippy::too_many_arguments)]
     fn resolve_one(
         &mut self,
         name: &str,
+        span: Span,
         exported: &mut Vec<Stmt>,
         private: &mut Vec<Stmt>,
         private_owners: &mut std::collections::HashMap<String, String>,
@@ -186,13 +204,18 @@ impl ModuleLoader {
         }
         seen.push(name.to_string());
 
-        let module = self.load_module(name)?.clone();
+        let module = self.load_module(name, span)?.clone();
 
         // A module may import further modules, and they are prefixed with their
         // own name so `a.b.fn` is reachable from the importing file.
+        //
+        // A nested import is reported at its *own* statement, not at the import
+        // that led here. A file whose module `a` imports a missing `b` should
+        // point at the `import b` inside `a.ax` — a different file, and a
+        // different line from the `import a` in the entry point.
         for stmt in &module.statements {
             if let StmtKind::Import(nested) = &stmt.kind {
-                self.resolve_one(nested, exported, private, private_owners, seen)?;
+                self.resolve_one(nested, stmt.span, exported, private, private_owners, seen)?;
             }
         }
 
@@ -242,8 +265,8 @@ impl ModuleLoader {
                                 owner, name, fn_name
                             ),
                             None,
-                            0,
-                            0,
+                            span.start.line,
+                            span.start.column,
                         )
                         .help("rename one of them, or mark it 'export' and call it as module.name"));
                     }
