@@ -28,6 +28,7 @@ Or let a script do both steps:
 | [`run.js`](run.js) — 623 lines | The open runtime. Every builtin is available. |
 | [`run_secure.js`](run_secure.js) — 869 lines | Capability-gated. Nothing outside `io.print` is permitted unless you opt in with an environment variable. |
 | [`ai_provider.js`](ai_provider.js) — 372 lines | The mock/live AI split, shared by both runtimes. |
+| [`web3_provider.js`](web3_provider.js) | The local/live Web3 split, also shared by both runtimes. |
 | [`test_support/stub_openai.js`](test_support/stub_openai.js) | An OpenAI-shaped HTTP stub, so the live path is testable without a key. |
 
 They are not interchangeable. `run_secure.js` provides `fs.read`/`fs.write`/
@@ -87,18 +88,62 @@ and returns 0), plus legacy `print`/`println`
 **Web3** — `web3_wallet`, `web3_sign`, `web3_verify`, `web3_keccak`,
 `web3_balance`, `web3_send`
 
-Two of these do not do what their name says, and both are worth knowing before
-trusting a result:
+Things that do not do what their name says, worth knowing before trusting a
+result:
 
 - **`keccak` is not Keccak-256.** It returns SHA-256 and prints
   `[keccak256] ... (using SHA256 approximation)` when it does. Anything
   depending on Ethereum-compatible hashing cannot use it. `sha256` is genuine.
-  (`web3_keccak` is a separate host function and returns SHA3-256 — also not
-  Keccak-256.)
-- **The `web3.*` functions are fixtures.** `web3_wallet` returns a hardcoded
-  address, `web3_verify` always returns 1, `web3_balance` returns 1 ETH
-  truncated to 32 bits, `web3_send` returns random bytes. They exercise the
-  calling convention; they do not reach a chain.
+  `web3_keccak` is a separate host function: it reaches a node's `web3_sha3`
+  when one is configured, which *is* Keccak-256, and falls back to SHA3-256 with
+  a warning when one is not.
+- **The `web3.*` functions reach a chain only if you point them at one.** With
+  no `ASTRIXA_WEB3_RPC_URL` they are constants from this process, and the banner
+  says so. See below.
+- **`web3.verify` cannot be called, and this is a compile error rather than a
+  runtime failure.** It is a message and a signature, both source-level strings; a
+  literal is a `(ptr, len)` pair and a host string is one pointer, and no single
+  import signature accepts both. Verifying a signature properly is secp256k1
+  `ecrecover`, which JSON-RPC does not expose anyway. The host function is still
+  here and is still wired up — it is simply not reachable from ASTRIXA, which is
+  why its always-1 implementation in the secure runtime could look harmless.
+- **A balance is truncated to 32 bits** because that is what the builtin returns
+  and a balance is 256-bit wei. The runtime announces it when it happens.
+
+## Web3 provider
+
+`runtime/web3_provider.js` is the local/live split for chain answers, in the same
+shape as `ai_provider.js`. Set `ASTRIXA_WEB3_RPC_URL` and the six functions make
+real JSON-RPC calls; leave it unset and they are local constants. The runtime
+prints which, before the program runs:
+
+```
+🔗 Web3 provider: live (http://127.0.0.1:8545)
+   local regardless of mode: web3.verify
+   balances are 256-bit and this builtin returns one 32-bit integer, so a live balance is truncated. The runtime says so when it happens.
+```
+
+| Env var | Default | |
+|---|---|---|
+| `ASTRIXA_WEB3_RPC_URL` | unset | unset ⇒ local constants. Set ⇒ live JSON-RPC |
+| `ASTRIXA_WEB3_ADDRESS` | the node's first account | for `web3.wallet` and a default `web3.balance` |
+| `ASTRIXA_WEB3_TIMEOUT_MS` | `15000` | |
+| `ASTRIXA_WEB3_MOCK_WALLET` | a fixed `0x…` address | the local answer |
+| `ASTRIXA_WEB3_MOCK_BALANCE` | `1000000000000000000` | the local answer, in wei |
+| `ASTRIXA_WEB3_MOCK_SIGN` | SHA-256 of the message | the local answer — **not a signature** |
+| `ASTRIXA_WEB3_MOCK_SEND` | derived from the transaction | the local answer |
+
+**A configured provider never falls back to the local answers.** An unreachable
+endpoint, a node that refuses, and an HTTP error all fail the program, and no
+value is reported. The fallback would be a balance invented underneath a workflow
+that believed it had consulted a chain.
+
+`web3.wallet` → `eth_accounts`, `web3.sign` → `personal_sign`, `web3.balance` →
+`eth_getBalance`, `web3.send` → `eth_sendTransaction`, `web3.keccak` →
+`web3_sha3`. `web3.verify` is local in both modes and is not callable.
+
+None of this deploys anything: nothing emits EVM bytecode, so there is no contract
+to send. The provider is the plumbing, not the product.
 
 ---
 
@@ -122,11 +167,14 @@ Anything else is denied with a `SecurityError` until you ask for it:
 | `ASTRIXA_ALLOW_NETWORK` | `net.http` |
 | `ASTRIXA_CAPABILITIES` | a raw comma-separated list — the only way to reach `io.input`, `fs.stat`, `net.connect`, `net.listen`, `process.exec`, `crypto.sign`, `crypto.verify`, `mem.unsafe` |
 
-There are no network host functions. The only egress path is `ai_provider.js`,
-which is handed an authorizer callback that requires `net.http`. That check runs
-**per request**, not once at startup, so a program without the capability fails
-at the call that would have left the machine — and CI asserts that no decision
-line is printed when that happens.
+There are no network host functions. The only egress paths are
+`ai_provider.js` and `web3_provider.js`, each handed an authorizer callback that
+requires `net.http`. That check runs **per request**, not once at startup, so a
+program without the capability fails at the call that would have left the machine
+— and CI asserts that no value is printed when that happens. A live Web3 call
+without `net.http` is refused rather than answered from the local constants,
+which is the case that matters: the alternative is a balance invented under a
+program that thought it had reached a chain.
 
 Not gated, though it may look like it should be: `panic` (deliberate — a program
 must always be able to fail loudly), the math and time functions, the three
