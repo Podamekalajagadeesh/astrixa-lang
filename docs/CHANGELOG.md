@@ -197,6 +197,36 @@ sensitive to the scope being right rather than merely present.
 
 ### Language
 
+- **`struct` declarations and field access.** `struct Point { x: int, y: int }`,
+  built with `Point { x: 3, y: 4 }`, read with `p.x` and written with `p.x = 10`.
+  See RFC 0004. A record is a block of one `i32` per field, allocated by the same
+  bump allocator arrays use, and a record value is the address of its first field
+  — so no host function is involved, no runtime changed, and a record crosses a
+  function boundary like any other value.
+
+  Four properties worth stating, three of which are limits:
+
+  - **Reference semantics.** `let q = p` binds the same block, so a write through
+    `q` is visible through `p`. Chosen because arrays already behave this way and
+    the allocator has no `free`, so copying on every binding would leak. It means
+    there is no ownership and no borrow checking.
+  - **Every field is annotated, and every field is named at construction.** A
+    field's position in the block is its address, so its type cannot be inferred
+    and the block's size is fixed before any value exists. A field left out of a
+    literal is an error rather than a zero.
+  - **Nominal, not structural.** Two records with identical fields are different
+    types, and a value of one is not accepted where the other is expected.
+  - **A field cannot hold text.** One slot, and a string is a `(ptr, len)` pair —
+    the same limit an array element has. An array of records is refused for the
+    same reason: `a[0]` is typed an integer, so `.x` on it would be reading a
+    field of an integer.
+
+  `a.b` is a module-qualified call when a parenthesis follows and a field read
+  when one does not. That needs no disambiguating rule beyond the parenthesis,
+  because the language has no function values and a field can never be called. A
+  record literal is harder: `if ok { ... }` is an identifier followed by a brace
+  too, so the literal needs a name and a colon after the brace before it is one.
+
 - **`break` and `continue`**, in any loop including nested ones. `break` leaves
   the innermost loop only, resolved against the label depth each loop was entered
   at rather than a fixed depth. `continue` in a `for` loop still advances its
@@ -243,11 +273,18 @@ sensitive to the scope being right rather than merely present.
 - Five of the six examples in `examples/` compile; the five in `examples/wip/`
   do not. They are listed, with the reason for each, in
   `KNOWN_UNCOMPILABLE_EXAMPLES` in `compiler/tests/wat_validity.rs`, and that
-  test fails if the list goes stale. The reasons are objects and field access
-  (`msg.sender`, string-keyed `state`), a `u256` type with no 32-bit
-  representation, calling an imported function without qualifying it, and an
-  import of a module that does not exist.
-- No objects, no 64- or 256-bit integers, and no freeing of array memory.
+  test fails if the list goes stale. Records did not change this: four of the five
+  need a `contract` declaration form, which the language still has no way to
+  write, and the fifth needs a module that does not exist. `ROADMAP.md` item 1
+  now says what each one needs, verified against the source rather than the list.
+- No 64- or 256-bit integers, no freeing of array or record memory, no
+  `contract` declaration, and no ambient values such as `msg` or `tx`.
+- A record field cannot hold text, and an array cannot hold records. Both are the
+  same limit: one slot, and a string is a `(ptr, len)` pair.
+- A `match` arm whose body is a void call — `match x { 2 => println(1) }` —
+  compiles to a module that fails WebAssembly validation, because the lowering
+  stores an arm result the call never leaves. Pre-existing and unrelated to
+  records; a value-producing arm is fine.
 - The two directories under `examples/` that look like installable packages —
   `math-package` and `ai-tools-package` — are not usable. Their `astrixa.toml`
   lacks the `[package]` table the CLI's config loader requires, their `.ax`

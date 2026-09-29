@@ -174,8 +174,16 @@ fn main {
   }
 
   {
-    const { output } = await runSource('fn main {\n  let x: i64 = 5\n  println(x)\n}');
-    check('a type annotation is rejected', /^SyntaxError/.test(output), true);
+    const { output, status } = await runSource('fn main {\n  let x: i64 = 5\n  println(x)\n}');
+    // A `Type` error, not a `Syntax` one. `i64` is not one of the five primitive
+    // names, and it is not a declared record either - but the parser cannot tell
+    // a record name from a typo, because a record may be declared after the
+    // annotation that names it, so the decision moved to the type checker. What
+    // matters here is that it is refused, and that the message names the type.
+    check('a type annotation is rejected', /^(Syntax|Type)Error/.test(output), true);
+    check('the message names the type', output.includes('i64'), true);
+    check('a bad annotation does not claim success', output.includes('Compilation successful'), false);
+    check('a bad annotation fails to run', status, 'failed');
   }
 
   // Two programs that used to compile to a valid module and run, producing

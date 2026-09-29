@@ -16,6 +16,8 @@ pub enum Token {
     FatArrow,
     Import,
     Export,
+    /// `struct` - a record declaration. See RFC 0004.
+    Struct,
     True,
     False,
 

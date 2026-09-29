@@ -30,6 +30,20 @@ pub enum Expr {
     /// `base[index]`
     Index(Box<Expr>, Box<Expr>),
 
+    /// `Name { field: value, ... }`
+    ///
+    /// A record is built by naming every field, so a missing one is a missing
+    /// name rather than a value that quietly defaults. See RFC 0004.
+    RecordLit(String, Vec<(String, Expr)>),
+
+    /// `base.field`
+    ///
+    /// A field read. Distinct from `ModuleCall`, which is `a.b(...)` with a
+    /// parenthesis; the parenthesis is what tells them apart, and it is
+    /// unambiguous because the language has no function values, so a field can
+    /// never be called.
+    Field(Box<Expr>, String),
+
     // Logical operators.
     //
     // `And` and `Or` short-circuit: the right operand is not evaluated when the
@@ -78,6 +92,19 @@ pub struct Param {
 #[derive(Debug, Clone)]
 pub enum Stmt {
     Import(String), // STEP 49: import module_name
+
+    /// `struct Name { field: type, ... }`
+    ///
+    /// The first declaration in the language that groups values under a name.
+    /// Every field is annotated, because the block's layout is fixed by
+    /// declaration order and a field's offset has to be known before any value
+    /// of the record exists.
+    Struct {
+        name: String,
+        /// Field name and declared type, in declaration order. The position *is*
+        /// the offset, so this is never reordered.
+        fields: Vec<(String, Type)>,
+    },
     /// A nested sequence of statements, used for scoping.
     ///
     /// `for` desugars into a binding, a `while` and an increment - three
@@ -117,6 +144,16 @@ pub enum Stmt {
     Assign {
         // Variable assignment (NEW)
         name: String,
+        value: Expr,
+    },
+    /// `base.field = value`
+    ///
+    /// A field is not a name in the enclosing scope, so it cannot go through
+    /// `Assign`. Kept as its own form rather than folded into `Assign` so that
+    /// the base expression is evaluated once.
+    FieldAssign {
+        base: Box<Expr>,
+        field: String,
         value: Expr,
     },
     If {

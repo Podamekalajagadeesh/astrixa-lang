@@ -179,10 +179,15 @@ that into an error that names the annotation.
 - **Static type checking** — type errors are caught at compile time
 - **Type inference** — for a `let` with no annotation, and for a parameter with
   no annotation, from the calls that reach it
-- **Optional annotations** — `fn f(n: int, xs: array)` and `let t: int = 0`. The
-  five names are `int`, `float`, `bool`, `string`, `array`, in any capitalisation
+- **Optional annotations** — `fn f(n: int, xs: array)`, `fn f(p: Point)` and
+  `let t: int = 0`. The five primitive names are `int`, `float`, `bool`, `string`,
+  `array`, in any capitalisation, plus any declared record. An unrecognised name
+  is a type error listing what exists, so `let x: i64 = 5` and `let a: Address =
+  5` are both refused
 - **Core types**: `Int`, `Bool`, `String` (as a `(ptr, len)` pair), `HostString`
-  (one pointer to host memory), `Array`, `Float`, `Void`
+  (one pointer to host memory), `Array`, `Float`, `Record(name)`, `Void`
+- **Records** — `struct Point { x: int, y: int }`, `Point { x: 3, y: 4 }`, `p.x`
+  and `p.x = 10`. See `rfcs/0004-records-and-field-access.md`
 - **Collections**: arrays of integers
 
 The split between `String` and `HostString` is the one that matters in practice.
@@ -190,21 +195,39 @@ A literal is a pair; a host function that returns text returns one pointer.
 Lowering picks a different `print` import for each, and getting it wrong prints
 an address instead of the text.
 
+A record is nominal and referenced. Two declarations with the same fields are
+different types, and `let q = p` binds the same block rather than copying it, so
+a write through `q` is visible through `p` — there is no ownership and no borrow
+checking. Every field is annotated, because a field's position in the block is
+its address, and a literal must name every field rather than defaulting a missing
+one to zero. See the RFC for why each of those was chosen.
+
 ### What's NOT Implemented
 
 - ❌ Generic types (`Array<T>`, `Map<K, V>`)
 - ❌ Union types (`Type1 | Type2`)
 - ❌ Nullable types
-- ❌ Struct/record types, and field access — `a.b` is module access
+- ❌ Methods, `self`, `this`, or a `contract` declaration. `contract` is not a
+  keyword, so contract-shaped source is a syntax error rather than a contract —
+  but a *record* is now a real thing, which is the substrate a contract needs
+- ❌ Ambient values such as `msg` or `tx`. A record field read is all that is
+  missing; nothing supplies one
+- ❌ String-keyed maps, and text in a field or an array element — one slot, and a
+  string is a `(ptr, len)` pair
+- ❌ Arrays of records. `a[0]` is typed an integer, so `[P { x: 1 }][0].x` is
+  refused rather than reading a field of an integer
 - ❌ Enum types
 - ❌ Type classes/traits
 - ❌ `Address` and `U256`. Both are unknown type names: `let a: Address = 5` is a
-  syntax error that lists what exists
+  type error that lists what exists
+- ❌ 64- and 256-bit integers
+- ❌ Freeing a record or an array. The allocator is a bump with no `free`, so a
+  record built in a loop exhausts memory
 - ❌ Arithmetic on `Float` or `Bool`. `1.5 + 1.5` is a type error, and `true ==
   true` is too — comparisons accept two integers or two text operands. A `float`
   annotation parses and then has almost nothing you can do with it
-- ❌ `print`/`println` of a `Float` or an `Array` — the builtins take a string or
-  an integer
+- ❌ `print`/`println` of a `Float`, an `Array` or a `Record` — the builtins take
+  a string or an integer
 
 ### Type Safety Guarantees
 

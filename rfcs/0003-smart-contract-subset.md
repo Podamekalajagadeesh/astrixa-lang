@@ -2,8 +2,27 @@
 
 - **Start Date:** 2025-01-06
 - **Author:** Core Team
-- **Status:** Accepted
+- **Status:** Accepted — aspirational, not a specification of what exists
 - **Tracking Issue:** #TBD
+
+> **Read this before implementing against this document.**
+>
+> This RFC describes a language the compiler does not have. Its examples use
+> `contract SafeToken { ... }`, `state: ["balances"]`, `U256`, `Address`,
+> `require(...)`, `emit(...)`, `-> bool` and `or 0`, none of which parse. A
+> contract-shaped program is a syntax error, and `docs/STATUS_REFERENCE.md`
+> previously called that a proof-of-concept for a long time before anyone checked.
+>
+> What exists underneath it now: `struct` declarations, `Name { field: value }`
+> construction, and `p.x` reads and writes — `rfcs/0004-records-and-field-access.md`,
+> implemented. That is the substrate this RFC assumed. Still missing, and named in
+> `docs/ROADMAP.md` item 1: a `contract` declaration form, ambient values (`msg`,
+> `tx`), a string-keyed `state` map, 64- and 256-bit integers, and `emit`/`require`.
+>
+> So the "Forbidden Operations" sections below are a real and reasonable design
+> intent. The syntax they are written in is not. Treat this as a statement of what
+> a contract subset should be *for*, and expect it to be amended against whatever
+> is actually built rather than implemented as written.
 
 ## Summary
 

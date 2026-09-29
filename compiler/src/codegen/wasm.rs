@@ -76,7 +76,13 @@ fn uses_arrays(module: &IRModule) -> bool {
         f.instructions.iter().any(|i| {
             matches!(
                 i,
-                IRInstr::NewArray | IRInstr::StoreElem | IRInstr::LoadElem | IRInstr::ArrayLen
+                IRInstr::NewArray
+                    | IRInstr::StoreElem
+                    | IRInstr::LoadElem
+                    | IRInstr::ArrayLen
+                    | IRInstr::NewRecord { .. }
+                    | IRInstr::LoadField { .. }
+                    | IRInstr::StoreField { .. }
             )
         })
     })
@@ -713,6 +719,36 @@ fn generate_body(instrs: &[IRInstr], allocator: &MemoryAllocator, scratch: usize
             IRInstr::ArrayLen => {
                 // base -> length, which is the first word of the header.
                 body.push_str("    i32.load offset=0\n");
+            }
+            IRInstr::NewRecord { name, arity } => {
+                // -> address
+                //
+                // Four bytes per field and no header: a record's address is its
+                // first field, so `p.x` is `i32.load offset=0` and there is no
+                // length to write. The same `$__alloc` arrays use, so a module
+                // that builds a record and a module that builds an array share
+                // one heap.
+                //
+                // The size comes from the instruction rather than the stack: an
+                // arity pushed by the caller would sit under the returned address
+                // and be consumed as an operand by the first store.
+                body.push_str(&format!("    ;; record {name}, {} field(s)\n", arity));
+                body.push_str(&format!("    i32.const {}\n", arity * 4));
+                body.push_str("    call $__alloc\n");
+            }
+            IRInstr::LoadField { offset } => {
+                // base -> value
+                body.push_str(&format!("    i32.load offset={offset}\n"));
+            }
+            IRInstr::StoreField { offset } => {
+                // base, value -> ()
+                //
+                // `i32.store` wants the value on top of the address and the value
+                // is already on top of the base, so it goes through the same
+                // scratch local `StoreElem` uses. WebAssembly has no way to swap.
+                body.push_str(&format!("    local.set {value}\n"));
+                body.push_str(&format!("    local.get {value}\n"));
+                body.push_str(&format!("    i32.store offset={offset}\n"));
             }
 
             IRInstr::Nop => {

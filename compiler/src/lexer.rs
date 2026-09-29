@@ -1,5 +1,11 @@
 use crate::token::Token;
 
+/// Turns source into tokens.
+///
+/// `Clone` is derived because the parser looks ahead two tokens to tell a record
+/// literal from a block, and restoring a saved lexer is cheaper and clearer than
+/// threading a peek buffer through every call.
+#[derive(Debug, Clone)]
 pub struct Lexer {
     input: Vec<char>,
     position: usize,
@@ -157,6 +163,9 @@ impl Lexer {
             "match" => Token::Match,
             "import" => Token::Import, // STEP 49: Import keyword
             "export" => Token::Export, // STEP 49: Export keyword
+            // RFC 0004. A reserved word, so a program with a variable named
+            // `struct` stops compiling. None in this repository does.
+            "struct" => Token::Struct,
             "true" => Token::True,
             "false" => Token::False,
             _ => Token::Identifier(text),

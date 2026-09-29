@@ -43,6 +43,22 @@ pub struct TypeChecker {
     /// locals, which is why removing the leak surfaced as a `println` picking the
     /// wrong host import.
     scopes: HashMap<String, HashMap<String, Type>>,
+    /// Every declared record, as its fields in declaration order.
+    ///
+    /// The position in the vector *is* the field's offset, so this is never
+    /// reordered or searched by name: lowering and codegen both read the index.
+    /// Names are kept alongside because a field read names its field and has to
+    /// become an index before anything is emitted.
+    records: HashMap<String, Vec<(String, Type)>>,
+    /// Type annotations that name a record, as the record name, collected while
+    /// checking so they can be resolved once every declaration is known.
+    ///
+    /// A record may be declared after the annotation that names it, and the parser
+    /// cannot tell a record name from a typo - it has no list of declarations to
+    /// check against - so `unknown type` is decided here rather than there.
+    ///
+    /// The first field is where it was written, so the message can say which.
+    pending_record_refs: Vec<(String, String)>,
     /// How many loops the current body is inside.
     ///
     /// Reset at each function, because a `break` in a function called from
@@ -67,6 +83,8 @@ impl TypeChecker {
             current_module: None,
             loop_depth: 0,
             scopes: HashMap::new(),
+            records: HashMap::new(),
+            pending_record_refs: Vec::new(),
         }
     }
 
@@ -83,6 +101,14 @@ impl TypeChecker {
         }
     }
 
+    /// The record a type names, if it is one.
+    fn record_name_of(&self, ty: &Type) -> Option<String> {
+        match ty {
+            Type::Record(name) => Some(name.clone()),
+            _ => None,
+        }
+    }
+
     pub fn check(&mut self, stmts: &[Stmt]) -> Result<(), Vec<CompileError>> {
         // Parameter types have no annotation to read, so they are inferred from
         // the calls. That has to happen before any body is checked: a body that
@@ -90,14 +116,89 @@ impl TypeChecker {
         // function is usually defined before it is first called.
         self.infer_param_types_from_calls(stmts);
 
+        // Records are registered before anything is checked, so a field may name
+        // a record declared later in the file and a literal may name a record
+        // declared before the function that builds it.
+        self.collect_records(stmts);
+
         for stmt in stmts {
             self.check_stmt(stmt);
         }
+
+        // Field types that name a record are resolved here rather than at the
+        // declaration, so declaration order does not matter.
+        self.resolve_record_refs();
 
         if self.errors.is_empty() {
             Ok(())
         } else {
             Err(self.errors.clone())
+        }
+    }
+
+    /// Register every record declaration, at any depth.
+    ///
+    /// A declaration is a fact about the module rather than about a function, so
+    /// this runs over the whole program before checking rather than as a
+    /// statement. Doing it first is what lets a record be used before the line
+    /// that declares it.
+    fn collect_records(&mut self, stmts: &[Stmt]) {
+        for stmt in stmts {
+            match stmt {
+                Stmt::Struct { name, fields } => {
+                    if self.records.contains_key(name) {
+                        self.errors.push(CompileError::type_error(
+                            &format!("record '{name}' is declared more than once"),
+                            self.file.clone(),
+                            0,
+                            0,
+                        ));
+                        continue;
+                    }
+                    self.records.insert(name.clone(), fields.clone());
+                }
+                Stmt::Function { body, .. } => self.collect_records(body),
+                Stmt::Block(body) => self.collect_records(body),
+                Stmt::If {
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    self.collect_records(then_body);
+                    if let Some(else_body) = else_body {
+                        self.collect_records(else_body);
+                    }
+                }
+                Stmt::While { body, .. } => self.collect_records(body),
+                _ => {}
+            }
+        }
+    }
+
+    /// Report an annotation that names a record that was never declared.
+    ///
+    /// The message is the same shape the parser used to produce, listing the five
+    /// primitives and any record that does exist, so `let x: Bogus = 1` reads as it
+    /// always did - only now a program that names a real record gets through.
+    fn resolve_record_refs(&mut self) {
+        if self.pending_record_refs.is_empty() {
+            return;
+        }
+
+        let mut declared: Vec<String> = self.records.keys().cloned().collect();
+        declared.sort();
+        let known = crate::types::Type::known_type_names(&declared);
+
+        for (where_written, target) in std::mem::take(&mut self.pending_record_refs) {
+            if self.records.contains_key(&target) {
+                continue;
+            }
+            self.errors.push(CompileError::type_error(
+                &format!("unknown type '{target}' in {where_written}; expected one of {known}"),
+                self.file.clone(),
+                0,
+                0,
+            ));
         }
     }
 
@@ -201,6 +302,34 @@ impl TypeChecker {
             Stmt::Import(_) => {
                 // Imports are handled at module level, not type-checked here
             }
+            Stmt::Struct { name, fields } => {
+                // Registered by `collect_records` before any of this ran, so the
+                // duplicate check and the field validation happen there. What is
+                // left is to note which field types name a record, so
+                // `resolve_record_refs` can reject the ones that do not exist.
+                for (field, ty) in fields {
+                    if let Type::Record(target) = ty {
+                        self.pending_record_refs
+                            .push((format!("field '{name}.{field}'"), target.clone()));
+                    }
+                    if ty.is_text() {
+                        // A field is one slot. A string is a `(ptr, len)` pair, so
+                        // there is no representation for text in a field - the
+                        // same limit an array element has, for the same reason.
+                        self.errors.push(CompileError::type_error(
+                            &format!(
+                                "field '{}.{}' cannot be of type {}: a field holds one value, and text is a (ptr, len) pair",
+                                name,
+                                field,
+                                Self::type_to_readable_name(ty)
+                            ),
+                            self.file.clone(),
+                            0,
+                            0,
+                        ));
+                    }
+                }
+            }
             Stmt::Function {
                 name,
                 params,
@@ -259,6 +388,17 @@ impl TypeChecker {
                         .clone()
                         .or_else(|| param_types.get(i).cloned())
                         .unwrap_or(Type::Int);
+
+                    // A written annotation is the type. If it names a record, the
+                    // name is not checked here - a record may be declared later in
+                    // the file - so it is queued for `resolve_record_refs`.
+                    if let Some(Type::Record(target)) = &param.ty {
+                        self.pending_record_refs.push((
+                            format!("parameter '{}' of '{name}'", param.name),
+                            target.clone(),
+                        ));
+                    }
+
                     self.symbols.insert(param.name.clone(), param_type);
                 }
 
@@ -347,6 +487,13 @@ impl TypeChecker {
 
                 let declared = ty.clone();
                 if let Some(declared) = declared {
+                    // As with a parameter: a written annotation may name a record,
+                    // and whether it does is not known until every declaration is.
+                    if let Type::Record(target) = &declared {
+                        self.pending_record_refs
+                            .push((format!("the declaration of '{name}'"), target.clone()));
+                    }
+
                     if value_type != Type::Unknown && value_type != declared {
                         self.errors.push(CompileError::type_error(
                             &format!(
@@ -425,6 +572,65 @@ impl TypeChecker {
                 if value_type != Type::Int && value_type != Type::Unknown {
                     self.errors.push(CompileError::type_error(
                         "array elements must be integers",
+                        self.file.clone(),
+                        0,
+                        0,
+                    ));
+                }
+            }
+
+            Stmt::FieldAssign { base, field, value } => {
+                // `r.f = v` needs `r` to be a record with a field `f`, and `v` to
+                // be of that field's declared type. The base is checked as an
+                // expression, so `f().x = 1` type-checks the same way it lowers.
+                let base_type = self.check_expr(base);
+                let Some(record_name) = self.record_name_of(&base_type) else {
+                    if base_type != Type::Unknown {
+                        self.errors.push(CompileError::type_error(
+                            &format!(
+                                "cannot assign to a field of a value of type {}: it is not a record",
+                                Self::type_to_readable_name(&base_type)
+                            ),
+                            self.file.clone(),
+                            0,
+                            0,
+                        ));
+                    }
+                    self.check_expr(value);
+                    return;
+                };
+
+                let declared = self.records.get(&record_name).and_then(|fields| {
+                    fields
+                        .iter()
+                        .find(|(name, _)| name == field)
+                        .map(|(_, ty)| ty.clone())
+                });
+
+                let Some(declared) = declared else {
+                    self.errors.push(CompileError::type_error(
+                        &format!("'{record_name}' has no field '{field}'"),
+                        self.file.clone(),
+                        0,
+                        0,
+                    ));
+                    self.check_expr(value);
+                    return;
+                };
+
+                let value_type = self.check_expr(value);
+                if value_type != Type::Unknown
+                    && declared != Type::Unknown
+                    && !types_agree(&value_type, &declared)
+                {
+                    self.errors.push(CompileError::type_error(
+                        &format!(
+                            "cannot assign {} to field '{}.{}', which is {}",
+                            Self::type_to_readable_name(&value_type),
+                            record_name,
+                            field,
+                            Self::type_to_readable_name(&declared)
+                        ),
                         self.file.clone(),
                         0,
                         0,
@@ -618,6 +824,118 @@ impl TypeChecker {
                 }
 
                 Type::Int
+            }
+            Expr::RecordLit(name, fields) => {
+                // A record is built by naming every field. A field the record does
+                // not declare, one given twice, and one left out are all errors
+                // rather than a zero: a field that silently defaults is a value
+                // that looks right and is not, which is the failure this language
+                // keeps refusing to produce.
+                let Some(declared) = self.records.get(name).cloned() else {
+                    self.errors.push(CompileError::type_error(
+                        &format!("no record named '{name}' is declared"),
+                        self.file.clone(),
+                        0,
+                        0,
+                    ));
+                    for (_, value) in fields {
+                        self.check_expr(value);
+                    }
+                    return Type::Unknown;
+                };
+
+                let mut seen: Vec<&str> = Vec::new();
+                for (field, value) in fields {
+                    if seen.contains(&field.as_str()) {
+                        self.errors.push(CompileError::type_error(
+                            &format!("field '{field}' is given twice in '{name}'"),
+                            self.file.clone(),
+                            0,
+                            0,
+                        ));
+                    }
+                    seen.push(field);
+
+                    let Some((_, field_type)) = declared
+                        .iter()
+                        .find(|(declared_name, _)| declared_name == field)
+                    else {
+                        self.errors.push(CompileError::type_error(
+                            &format!("'{name}' has no field '{field}'"),
+                            self.file.clone(),
+                            0,
+                            0,
+                        ));
+                        self.check_expr(value);
+                        continue;
+                    };
+
+                    let value_type = self.check_expr(value);
+                    if value_type != Type::Unknown && !types_agree(&value_type, field_type) {
+                        self.errors.push(CompileError::type_error(
+                            &format!(
+                                "field '{}.{}' is {}, given {}",
+                                name,
+                                field,
+                                Self::type_to_readable_name(field_type),
+                                Self::type_to_readable_name(&value_type)
+                            ),
+                            self.file.clone(),
+                            0,
+                            0,
+                        ));
+                    }
+                }
+
+                for (declared_name, _) in &declared {
+                    if !seen.contains(&declared_name.as_str()) {
+                        self.errors.push(CompileError::type_error(
+                            &format!("field '{}.{}' is not given", name, declared_name),
+                            self.file.clone(),
+                            0,
+                            0,
+                        ));
+                    }
+                }
+
+                Type::Record(name.clone())
+            }
+            Expr::Field(base, field) => {
+                let base_type = self.check_expr(base);
+
+                let Some(record_name) = self.record_name_of(&base_type) else {
+                    if base_type != Type::Unknown {
+                        self.errors.push(CompileError::type_error(
+                            &format!(
+                                "cannot read field '{}' of a value of type {}: it is not a record",
+                                field,
+                                Self::type_to_readable_name(&base_type)
+                            ),
+                            self.file.clone(),
+                            0,
+                            0,
+                        ));
+                    }
+                    return Type::Unknown;
+                };
+
+                match self.records.get(&record_name).and_then(|fields| {
+                    fields
+                        .iter()
+                        .find(|(name, _)| name == field)
+                        .map(|(_, ty)| ty.clone())
+                }) {
+                    Some(field_type) => field_type,
+                    None => {
+                        self.errors.push(CompileError::type_error(
+                            &format!("'{record_name}' has no field '{field}'"),
+                            self.file.clone(),
+                            0,
+                            0,
+                        ));
+                        Type::Unknown
+                    }
+                }
             }
             Expr::Float(_) => Type::Float,
             Expr::Bool(_) => Type::Bool,
@@ -1126,6 +1444,11 @@ impl TypeChecker {
             Type::Bool => "Bool",
             Type::String => "String",
             Type::HostString => "a string returned by the host",
+            // Leaked so the signature can stay `&'static str`. Only ever a name
+            // for a diagnostic, and there is one of these per record type in the
+            // program, so it cannot grow with anything the program does at run
+            // time.
+            Type::Record(name) => Box::leak(name.clone().into_boxed_str()),
             Type::Void => "Void",
             Type::Unknown => "Unknown",
         }
@@ -1213,6 +1536,7 @@ impl TypeChecker {
         TypeEnv {
             scopes: self.scopes.clone(),
             function_returns,
+            records: self.records.clone(),
         }
     }
 }
@@ -1229,9 +1553,26 @@ pub struct TypeEnv {
     pub scopes: HashMap<String, HashMap<String, Type>>,
     /// Declared or inferred return type of each function.
     pub function_returns: HashMap<String, Type>,
+    /// Every declared record's fields, in declaration order.
+    ///
+    /// Lowering needs this to turn a field *name* into the offset it was
+    /// declared at, which is the only place a name and an address are connected.
+    /// The type checker has already rejected a field a record does not declare,
+    /// so the lookup here is expected to succeed and falls back to offset 0 if it
+    /// somehow does not - emitting a wrong address silently would be worse than
+    /// reading the first field, and the checker has already said the program is
+    /// well formed by the time this runs.
+    pub records: HashMap<String, Vec<(String, Type)>>,
 }
 
 impl TypeEnv {
+    /// The byte offset of `field` in `record`, or `None` if it has no such field.
+    pub fn field_offset(&self, record: &str, field: &str) -> Option<u32> {
+        let fields = self.records.get(record)?;
+        let index = fields.iter().position(|(name, _)| name == field)?;
+        Some((index * 4) as u32)
+    }
+
     /// The type of `name` as seen from inside `function`.
     ///
     /// `None` when the function has no recorded scope — which is the normal
@@ -1278,6 +1619,28 @@ pub fn infer_type_in(env: &TypeEnv, function: Option<&str>, expr: &Expr) -> Type
         Expr::Bool(_) => Type::Bool,
         Expr::String(_) => Type::String,
         Expr::Identifier(name) => env.lookup(function, name).unwrap_or(Type::Unknown),
+        Expr::RecordLit(name, _) => Type::Record(name.clone()),
+        // The field's declared type, found through the base's type. Without this
+        // it came back `Unknown`, which lowering reads as "might be text", and it
+        // chose the two-value `println_str` import for an integer - a module that
+        // fails validation with one value on the stack, which is the same shape
+        // the `ModuleCall` arm below records.
+        Expr::Field(base, field) => {
+            let base_type = infer_type_in(env, function, base);
+            match base_type {
+                Type::Record(record) => env
+                    .records
+                    .get(&record)
+                    .and_then(|fields| {
+                        fields
+                            .iter()
+                            .find(|(name, _)| name == field)
+                            .map(|(_, ty)| ty.clone())
+                    })
+                    .unwrap_or(Type::Unknown),
+                _ => Type::Unknown,
+            }
+        }
         Expr::Call(name, _) => {
             if let Some(sig) = env.function_returns.get(name) {
                 sig.clone()
@@ -1436,4 +1799,20 @@ fn is_array_expression(expr: &Expr, locals: &HashMap<String, bool>) -> bool {
         Expr::Identifier(name) => locals.get(name).copied().unwrap_or(false),
         _ => false,
     }
+}
+
+/// Whether a value of `value` may be stored where `declared` is expected.
+///
+/// Today only exact agreement counts, and this is the one place that says so, so
+/// that widening it later is a single deliberate change rather than a sweep.
+///
+/// The tempting candidates are all wrong here. `String` and `HostString` are both
+/// text to a reader and different things on the stack — one is a `(ptr, len)`
+/// pair, the other a single pointer — so a host string is not a string, which is
+/// the distinction `is_string_param_builtin` also turns on. `Bool` and `Int` are
+/// both `i32` and a program that assigns one to the other has made a mistake the
+/// checker can still catch. And `Float` is not `Int` even though both are
+/// numbers, because the value stored would be read back through the wrong one.
+fn types_agree(value: &Type, declared: &Type) -> bool {
+    value == declared
 }

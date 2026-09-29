@@ -40,7 +40,7 @@ test, and the test asserts on behaviour rather than on a substring.
 ## Current status
 
 **Version:** 0.2.0-dev (pre-release)
-**Tests:** 200 compiler (172 integration in `compiler/tests/`, 28 unit in
+**Tests:** 233 compiler (205 integration in `compiler/tests/`, 28 unit in
 `compiler/src/`), 5 language server, 0 CLI
 **CI:** 5 jobs — compiler, language server, CLI, runtime, playground — all gating
 **Coverage measurement:** none configured, so no coverage claim is made
@@ -73,9 +73,18 @@ Implemented: functions, `let`, assignment, `if`/`else`, `while`, `for i in a..b`
 `== != < <= > >=`, short-circuiting `&& || !`, `//` and `/* */` comments,
 optional `;`, `print`, `println`, `panic`, and comparisons in conditions.
 
-Types are inferred, and may also be written: `fn f(n: int)` and `let t: int = 0`.
-The names that exist are `int`, `float`, `bool`, `string` and `array`, in any
-capitalisation. `let x: i64 = 5` is a syntax error.
+Also: `struct` declarations with `Name { field: value }` construction and `p.x`
+reads and writes (RFC 0004). A record is a block of one `i32` per field, a value
+is its address, and it shares the array allocator — so no runtime changed. It
+has **reference** semantics (`let q = p` aliases, and a write through `q` shows
+up through `p`), its fields are all annotated and all named at construction, and
+two records with the same fields are different types. A field cannot hold text
+and an array cannot hold records: one slot, and a string is a `(ptr, len)` pair.
+
+Types are inferred, and may also be written: `fn f(n: int)`, `fn f(p: Point)` and
+`let t: int = 0`. The names that exist are `int`, `float`, `bool`, `string`,
+`array`, and any declared record, in any capitalisation. `let x: i64 = 5` is a
+type error, and says so at the type checker rather than the parser.
 
 ### Standard library
 
@@ -183,14 +192,24 @@ No code, no design document. Listed so the gap is explicit.
 ENS resolution · multi-chain (Polygon, Arbitrum, Solana, Aptos, Cosmos) · event
 listening and logs · EVM bytecode generation · gas metering · native and
 contract compilation targets · HTTP server, routing, middleware, CORS · real
-Web3 RPC access · objects and field access · 64-bit integers · freeing array
-memory · closures and first-class functions · generics, traits ·
-nullability · sum types · `try`/`catch` · macros · concurrency ·
+Web3 RPC access · a `contract` declaration form · ambient values (`msg`, `tx`) ·
+string-keyed maps · text in a field or an array element · 64-bit integers ·
+freeing record or array memory · closures and first-class functions · generics,
+traits · nullability · sum types · `try`/`catch` · macros · concurrency ·
 find-references in the LSP · debugger · profiler · benchmark suite ·
 performance regression testing · security audit
 
-`match` is not on this list because it parses and lowers to an if/else chain;
-what it cannot do is a block body — `5 => { ... }` is a syntax error.
+`match` is not on this list because it parses and lowers to an if/else chain.
+Two things about it are worth recording rather than listing: it cannot take a
+block body — `5 => { ... }` is a syntax error — and an arm whose body is a void
+call, `2 => println(1)`, compiles to a module that fails WebAssembly validation,
+because the lowering stores an arm result the call never leaves. A
+value-producing arm is fine. Pre-existing, and independent of records.
+
+Objects and field access are no longer on this list: RFC 0004 is implemented.
+What it left out is on it — a `contract` declaration, ambient values, text in a
+slot, and freeing memory — because a record is the substrate for those and not a
+substitute for them.
 
 ---
 
@@ -203,16 +222,16 @@ unblocks what.
 **1. Make the language usable for real programs**
 Done so far: `for` loops, `break`/`continue`, logical operators (`&&`, `||`,
 `!`) that short-circuit, arrays of integers, type annotations, an optional
-statement terminator, and imports that can be called without qualifying. Still
-missing: **objects and field access**, then wider integers, string locals as
-values, and freeing array memory.
+statement terminator, imports that can be called without qualifying, and
+**records and field access** — `struct` declarations, `Name { field: value }`
+construction, `p.x` reads and writes (RFC 0004, implemented).
 
 An earlier version of this entry called field access *the* blocker and said the
 five examples in `examples/wip/` were each blocked on it, on `U256`, or on a
-missing module. Having read all five, that is wrong in a way that would misorder
-the work. Field access is **necessary but nowhere near sufficient**; delivering
-it would leave all five still uncompilable. What they actually need, each
-verified against the source rather than the list:
+missing module. Having read all five, that was wrong in a way that would
+misorder the work. Field access was **necessary but nowhere near sufficient**:
+implementing it left all five still uncompilable, and it still does. What they
+actually need, each verified against the source rather than the list:
 
 | Example | What is missing |
 |---|---|
@@ -220,20 +239,30 @@ verified against the source rather than the list:
 | `contract_with_ai_advanced.ax` | a `contract` form, a string-keyed `state` map, `emit`, and `ai.model`/`ai.infer` — none of which exist |
 | `smart_contract_token.ax` | a `contract` form, a string-keyed `state` map, `U256` |
 | `defi_portfolio_demo.ax` | an `ai-tools` module that does not exist |
-| `package_usage_example.ax` | `factorial`, `is_even`, `is_odd` in `math`; no field access at all |
+| `package_usage_example.ax` | `factorial`, `is_even`, `is_odd` in `math` |
 
-So the actual first blocker is a **`contract` declaration form** — there is no
-declaration in the language that groups fields and methods, and `contract` is
-not a keyword. Field access is the second piece of the same change, not the whole
-of it, and `U256` needs 64-bit integers, which is item 1's other half.
+So the first remaining blocker is a **`contract` declaration form** — there is no
+declaration in the language that groups functions and ambient state, and
+`contract` is not a keyword. Records are the other half of that change and are
+now done; what is missing on top of them is:
+
+- **`msg` and `tx`.** Ambient values the host supplies. A record type with a
+  field read, and nothing supplies one.
+- **A string-keyed `state`.** A record field cannot hold text — one slot, and a
+  string is a `(ptr, len)` pair — and a map needs keys. Answering the
+  string-in-a-slot question is a separate RFC and unblocks this.
+- **`U256`**, which needs 64-bit integers first.
+- **Freeing record and array memory.** The allocator has no `free`, so a record
+  built in a loop exhausts memory.
+
 `compiler/tests/wat_validity.rs` still names which examples are uncompilable and
 fails if the list goes stale.
 
 Both need an RFC: new syntax and a type system change, per
 `rfcs/RFC_PROCESS.md`. RFC 0003 already sketches a contract subset, over a
 language that does not exist — `state: [...]`, `U256`, `Address`, `require`,
-`emit`, `-> bool` — so it should be reconciled with whatever is actually built
-rather than treated as a spec to implement against.
+`emit`, `-> bool` — so it should be reconciled with what is actually built rather
+than treated as a spec to implement against.
 
 **2. Let text cross a function boundary — done for modules, not for functions**
 `import` now resolves, `export` is enforced, an imported function can be called
@@ -260,7 +289,7 @@ in line or mark it historical — `docs/ROADMAP.md` and `docs/STATUS_REFERENCE.m
 are the two that are load-bearing.
 
 **4. Test depth**
-The CLI has no tests; the compiler's 200 cover the pipeline well and the LSP's 5
+The CLI has no tests; the compiler's 233 cover the pipeline well and the LSP's 5
 cover the protocol. The 28 programs in `tests/` are orphaned — nothing compiles
 them, and 12 of them fail. Either wire them into CI as a tracked baseline or
 delete them; an invisible corpus is neither. Add coverage measurement before

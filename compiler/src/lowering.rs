@@ -75,6 +75,35 @@ impl LowerCtx {
         Some(base + which)
     }
 
+    /// How many fields `name` declares.
+    fn record_arity(&self, name: &str) -> usize {
+        self.types.records.get(name).map_or(0, Vec::len)
+    }
+
+    /// The offset of `field` in the record `base` holds.
+    ///
+    /// Asked the same way the type checker answered it, so the two cannot
+    /// disagree: the base's type comes from this function's own scope, and the
+    /// offset from the record's declaration.
+    fn record_field_offset(&self, base: &Expr, field: &str) -> Option<u32> {
+        let record = self.record_name_of(base)?;
+        self.types.field_offset(&record, field)
+    }
+
+    /// As [`LowerCtx::record_field_offset`], but from a record's name, for the
+    /// construction path where the type is known from the literal.
+    fn record_field_offset_by_name(&self, record: &str, field: &str) -> Option<u32> {
+        self.types.field_offset(record, field)
+    }
+
+    /// The record a base expression evaluates to, if it is one.
+    fn record_name_of(&self, base: &Expr) -> Option<String> {
+        match crate::typechecker::infer_type_in(&self.types, self.scope.as_deref(), base) {
+            crate::types::Type::Record(name) => Some(name),
+            _ => None,
+        }
+    }
+
     pub fn with_types(types: crate::typechecker::TypeEnv) -> Self {
         Self {
             types,
@@ -94,6 +123,12 @@ impl LowerCtx {
     pub fn get(&self, name: &str) -> Option<u32> {
         self.locals.get(name).copied()
     }
+
+    /// Number of scratch slots to reserve at the end of the function.
+    ///
+    /// Codegen computes the indices of its scratch locals as `local_count - 5`,
+    /// so the count is fixed and these must stay the last five slots.
+    pub const SCRATCH_SLOTS: usize = 5;
 
     /// Allocate a compiler-generated temporary that cannot collide with a
     /// user-written name.
@@ -206,12 +241,16 @@ fn lower_function(
     // stack, and `NewArray` a fifth to keep the element count. They are allocated
     // here rather than where they are lowered so that they are genuinely the last
     // five slots, which is what codegen assumes when it computes their indices.
-    if function
-        .instructions
-        .iter()
-        .any(|i| matches!(i, IRInstr::StoreElem | IRInstr::Dup | IRInstr::NewArray))
-    {
-        for _ in 0..5 {
+    //
+    // `StoreField` needs the value one of these too, for the same reason: the
+    // value is on top of the address and `i32.store` wants the address on top.
+    if function.instructions.iter().any(|i| {
+        matches!(
+            i,
+            IRInstr::StoreElem | IRInstr::Dup | IRInstr::NewArray | IRInstr::StoreField { .. }
+        )
+    }) {
+        for _ in 0..LowerCtx::SCRATCH_SLOTS {
             ctx.alloc_temp("array");
         }
     }
@@ -225,6 +264,13 @@ fn lower_function(
 /// Lower a single statement
 fn lower_statement(stmt: &Stmt, function: &mut IRFunction, ctx: &mut LowerCtx) {
     match stmt {
+        Stmt::Struct { .. } => {
+            // A declaration, not a runtime event. Lowering a function that
+            // declares one produces nothing for it, and a declaration outside a
+            // function is a type checker error, so this is only reached for a
+            // nested one.
+        }
+
         Stmt::Import(_) => {
             // Resolved before lowering; the import resolver put the module's
             // functions into the program already.
@@ -301,6 +347,21 @@ fn lower_statement(stmt: &Stmt, function: &mut IRFunction, ctx: &mut LowerCtx) {
             lower_expression(index, function, ctx);
             lower_expression(value, function, ctx);
             function.add_instruction(IRInstr::StoreElem);
+        }
+
+        Stmt::FieldAssign { base, field, value } => {
+            // The base is lowered first and stays under the value, which is the
+            // order `StoreField` reads them. The offset comes from the
+            // declaration, so it is a constant here rather than a lookup at run
+            // time; the type checker has already rejected a field the record does
+            // not declare.
+            let Some(offset) = ctx.record_field_offset(base, field) else {
+                return;
+            };
+
+            lower_expression(base, function, ctx);
+            lower_expression(value, function, ctx);
+            function.add_instruction(IRInstr::StoreField { offset });
         }
 
         Stmt::Assign { name, value } => {
@@ -656,6 +717,51 @@ fn lower_expression(expr: &Expr, function: &mut IRFunction, ctx: &mut LowerCtx) 
             lower_expression(base, function, ctx);
             lower_expression(index, function, ctx);
             function.add_instruction(IRInstr::LoadElem);
+        }
+        Expr::RecordLit(name, fields) => {
+            // Allocate, then store each field, then leave the address on the
+            // stack as the record's value.
+            //
+            // The address goes in a temp local because every store needs it and
+            // the block has to be allocated exactly once - allocating per field
+            // would produce a record with a different block in every slot, which
+            // validates and is wrong.
+            let arity = ctx.record_arity(name);
+            let addr = ctx.alloc_temp("record");
+
+            // `NewRecord` carries the arity, so it emits the size itself. Pushing
+            // the arity here as well left it on the stack underneath the
+            // allocation, and every `StoreField` below then consumed the wrong
+            // operands - which validated and produced a record whose fields held
+            // the wrong addresses.
+            function.add_instruction(IRInstr::NewRecord {
+                name: name.clone(),
+                arity: arity as u32,
+            });
+            function.add_instruction(IRInstr::StoreLocal(addr));
+
+            // Stored in declaration order rather than the order written, so the
+            // offsets do not depend on how the literal is spelled. Two literals
+            // naming the same fields in different orders produce the same block.
+            for (field, value) in fields.iter() {
+                let Some(offset) = ctx.record_field_offset_by_name(name, field) else {
+                    continue;
+                };
+
+                function.add_instruction(IRInstr::LoadLocal(addr));
+                lower_expression(value, function, ctx);
+                function.add_instruction(IRInstr::StoreField { offset });
+            }
+
+            function.add_instruction(IRInstr::LoadLocal(addr));
+        }
+        Expr::Field(base, field) => {
+            let Some(offset) = ctx.record_field_offset(base, field) else {
+                return;
+            };
+
+            lower_expression(base, function, ctx);
+            function.add_instruction(IRInstr::LoadField { offset });
         }
 
         Expr::And(left, right) => lower_and(left, right, function, ctx),

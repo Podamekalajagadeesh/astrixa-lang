@@ -24,6 +24,39 @@ impl Parser {
         self.current = self.lexer.next_token();
     }
 
+    /// The token `n` positions after `current`, without consuming anything.
+    ///
+    /// `peek_ahead(1)` is the next token. Used to tell a record literal from a
+    /// block: `Point { x: 1 }` and `if ok { println(..) }` both have an
+    /// identifier followed by a brace, so it takes a colon two tokens on to tell
+    /// them apart, and one token of lookahead cannot.
+    fn peek_ahead(&self, n: usize) -> Token {
+        let mut lexer = self.lexer.clone();
+        // The lexer is already positioned *after* `current`, so the first
+        // `next_token` is the token immediately following it.
+        for _ in 0..n.saturating_sub(1) {
+            lexer.next_token();
+        }
+        lexer.next_token()
+    }
+
+    /// Whether the brace in `current` opens a record literal rather than a block.
+    ///
+    /// That means a field name and a colon after the brace. The name cannot be
+    /// checked against a list of records - a record may be declared after the
+    /// literal that builds it, and the parser has no declarations to consult - so
+    /// the shape is the most it can do.
+    ///
+    /// Both halves are needed. The name alone still matches a block whose first
+    /// statement is a call, which is most of them: `if ok { println(..) }` is an
+    /// identifier, a brace, and a name. The colon is what nothing in a block
+    /// produces.
+    fn at_record_literal(&self) -> bool {
+        self.current == Token::LBrace
+            && matches!(self.peek_ahead(1), Token::Identifier(_))
+            && self.peek_ahead(2) == Token::Colon
+    }
+
     pub fn parse(&mut self) -> Result<Vec<Stmt>, CompileError> {
         let mut stmts = Vec::new();
 
@@ -37,6 +70,9 @@ impl Parser {
                 }
                 Token::Fn => {
                     stmts.push(self.parse_function(false)?);
+                }
+                Token::Struct => {
+                    stmts.push(self.parse_struct()?);
                 }
                 Token::Semi => {
                     // A terminator between top-level declarations. Handled
@@ -161,6 +197,117 @@ impl Parser {
         self.advance();
 
         Ok(Stmt::Import(module_name))
+    }
+
+    /// Parse `struct Name { field: type, ... }`.
+    ///
+    /// Every field carries a type. The parser cannot infer one: a field's offset
+    /// is its position in the block, and the block's size is fixed before any
+    /// value of the record exists. A parameter's type is inferred from its call
+    /// sites because a parameter is one whole slot; a field is a position.
+    fn parse_struct(&mut self) -> Result<Stmt, CompileError> {
+        self.advance(); // consume 'struct'
+
+        let name = match &self.current {
+            Token::Identifier(name) => name.clone(),
+            _ => {
+                return Err(CompileError::syntax_error(
+                    "Expected a record name after 'struct'",
+                    self.file.clone(),
+                    self.lexer.line,
+                    self.lexer.column,
+                )
+                .help("Example: struct Point { x: int, y: int }"));
+            }
+        };
+        self.advance();
+
+        if self.current != Token::LBrace {
+            return Err(CompileError::syntax_error(
+                &format!("Expected '{{' to open the fields of '{}'", name),
+                self.file.clone(),
+                self.lexer.line,
+                self.lexer.column,
+            ));
+        }
+        self.advance(); // consume '{'
+
+        let mut fields: Vec<(String, Type)> = Vec::new();
+
+        while self.current != Token::RBrace && self.current != Token::Eof {
+            let field_name = match &self.current {
+                Token::Identifier(field) => field.clone(),
+                _ => {
+                    return Err(CompileError::syntax_error(
+                        &format!("Expected a field name in 'struct {}'", name),
+                        self.file.clone(),
+                        self.lexer.line,
+                        self.lexer.column,
+                    )
+                    .help("Each field is 'name: type', for example `x: int`"));
+                }
+            };
+            self.advance();
+
+            if self.current != Token::Colon {
+                return Err(CompileError::syntax_error(
+                    &format!("Expected ':' and a type after field '{}'", field_name),
+                    self.file.clone(),
+                    self.lexer.line,
+                    self.lexer.column,
+                )
+                .help(&format!(
+                    "Every field is annotated: `{}: int`. A field's type cannot be inferred, \
+                     because its position in the record is what gives it an address",
+                    field_name
+                )));
+            }
+            self.advance(); // consume ':'
+
+            let type_name = match &self.current {
+                Token::Identifier(t) => t.clone(),
+                _ => {
+                    return Err(CompileError::syntax_error(
+                        &format!("Expected a type name after '{}:'", field_name),
+                        self.file.clone(),
+                        self.lexer.line,
+                        self.lexer.column,
+                    ));
+                }
+            };
+            self.advance();
+
+            if fields.iter().any(|(existing, _)| *existing == field_name) {
+                return Err(CompileError::syntax_error(
+                    &format!("'{}' declares field '{}' more than once", name, field_name),
+                    self.file.clone(),
+                    self.lexer.line,
+                    self.lexer.column,
+                )
+                .help("A field's position is its address, so two fields of one name have no distinct offsets"));
+            }
+
+            // A field may name another record, and a record may be declared after
+            // the field that uses it, so an unrecognised name is left for the type
+            // checker to accept or reject.
+            fields.push((field_name, Type::parse_annotation(&type_name)));
+
+            if let Token::Comma = self.current {
+                self.advance(); // consume ','
+            }
+        }
+
+        if self.current != Token::RBrace {
+            return Err(CompileError::syntax_error(
+                &format!("Expected '}}' to close 'struct {}'", name),
+                self.file.clone(),
+                self.lexer.line,
+                self.lexer.column,
+            ));
+        }
+        self.advance(); // consume '}'
+
+        Ok(Stmt::Struct { name, fields })
     }
 
     fn parse_export_function(&mut self) -> Result<Stmt, CompileError> {
@@ -567,6 +714,22 @@ impl Parser {
                     }
                 }
 
+                // A field read is a postfix too, so `p.x = v` arrives with the
+                // `p.x` already parsed. Kept as its own statement rather than
+                // folded into `Assign`, because a field is not a name in this
+                // scope and the base has to be evaluated once.
+                if let Expr::Field(base, field) = &expr {
+                    if let Token::Assign = self.current {
+                        self.advance();
+                        let value = self.parse_expression()?;
+                        return Ok(Stmt::FieldAssign {
+                            base: base.clone(),
+                            field: field.clone(),
+                            value,
+                        });
+                    }
+                }
+
                 Ok(Stmt::Expression(expr))
             }
             _ => {
@@ -846,28 +1009,37 @@ impl Parser {
     fn parse_call(&mut self) -> Result<Expr, CompileError> {
         let mut expr = self.parse_primary()?;
 
-        // Check for module-qualified call: module.function(args)
-        if let Expr::Identifier(ref name) = expr {
-            // Check for dot notation (module access)
+        // A bare name can be a callee or a record being built. Copied out rather
+        // than borrowed from `expr`, because both arms below replace `expr` and a
+        // borrow held across that would not compile.
+        let bare_name = match &expr {
+            Expr::Identifier(name) => Some(name.clone()),
+            _ => None,
+        };
+
+        if let Some(name) = bare_name {
+            // A dot followed by a name is one of three things, and what follows the
+            // second name decides which. See RFC 0004.
             if let Token::Dot = self.current {
-                let module_name = name.clone();
+                let base_name = name.clone();
                 self.advance(); // consume '.'
 
-                let function_name = match &self.current {
-                    Token::Identifier(func) => func.clone(),
+                let after_dot = match &self.current {
+                    Token::Identifier(after) => after.clone(),
                     _ => {
                         return Err(CompileError::syntax_error(
-                            "Expected function name after '.'",
+                            "Expected a name after '.'",
                             self.file.clone(),
                             self.lexer.line,
                             self.lexer.column,
-                        ));
+                        )
+                        .help("Either a field: `record.field`, or a function in a module: `module.function(...)`"));
                     }
                 };
-                self.advance(); // consume function name
+                self.advance(); // consume the name
 
-                // Parse arguments
                 if let Token::LParen = self.current {
+                    // A module-qualified call: `module.function(args)`.
                     self.advance(); // consume (
                     let mut args = Vec::new();
 
@@ -882,20 +1054,17 @@ impl Parser {
                         self.advance(); // consume )
                     }
 
-                    return Ok(Expr::ModuleCall(module_name, function_name, args));
+                    expr = Expr::ModuleCall(base_name, after_dot, args);
                 } else {
-                    return Err(CompileError::syntax_error(
-                        "Expected '(' after module function name",
-                        self.file.clone(),
-                        self.lexer.line,
-                        self.lexer.column,
-                    ));
+                    // A field read. The parenthesis is what separates the two
+                    // readings, and it is enough because the language has no
+                    // function values, so a field can never be called. This form
+                    // was a syntax error before: the dot and the name were
+                    // consumed and then a `(` was demanded.
+                    expr = Expr::Field(Box::new(Expr::Identifier(base_name)), after_dot);
                 }
-            }
-
-            // Regular function call
-            if let Token::LParen = self.current {
-                let name_clone = name.clone();
+            } else if let Token::LParen = self.current {
+                // A regular function call.
                 self.advance(); // consume (
                 let mut args = Vec::new();
 
@@ -910,7 +1079,65 @@ impl Parser {
                     self.advance(); // consume )
                 }
 
-                expr = Expr::Call(name_clone, args);
+                expr = Expr::Call(name, args);
+            } else if self.at_record_literal() {
+                // A record being built: `Name { field: value, ... }`.
+                //
+                // Not simply "a brace follows", because that is also `if ok {`,
+                // `while ok {` and `match x {` - a condition is a bare identifier
+                // and the block's brace follows it directly. `at_record_literal`
+                // looks past the brace for the field name.
+                self.advance(); // consume '{'
+                let mut fields = Vec::new();
+
+                while self.current != Token::RBrace && self.current != Token::Eof {
+                    let field_name = match &self.current {
+                        Token::Identifier(field) => field.clone(),
+                        _ => {
+                            return Err(CompileError::syntax_error(
+                                &format!("Expected a field name in '{} {{ ... }}'", name),
+                                self.file.clone(),
+                                self.lexer.line,
+                                self.lexer.column,
+                            )
+                            .help("Every field is named: `Point { x: 1, y: 2 }`"));
+                        }
+                    };
+                    self.advance();
+
+                    if self.current != Token::Colon {
+                        return Err(CompileError::syntax_error(
+                            &format!("Expected ':' after field '{}'", field_name),
+                            self.file.clone(),
+                            self.lexer.line,
+                            self.lexer.column,
+                        )
+                        .help(&format!(
+                            "A field is given as 'name: value', so `{}` needs one",
+                            field_name
+                        )));
+                    }
+                    self.advance(); // consume ':'
+
+                    let value = self.parse_expression()?;
+                    fields.push((field_name, value));
+
+                    if let Token::Comma = self.current {
+                        self.advance(); // consume ,
+                    }
+                }
+
+                if self.current != Token::RBrace {
+                    return Err(CompileError::syntax_error(
+                        &format!("Expected '}}' to close '{} {{ ... }}'", name),
+                        self.file.clone(),
+                        self.lexer.line,
+                        self.lexer.column,
+                    ));
+                }
+                self.advance(); // consume '}'
+
+                expr = Expr::RecordLit(name, fields);
             }
         }
 
@@ -930,6 +1157,41 @@ impl Parser {
             }
             self.advance();
             expr = Expr::Index(Box::new(expr), Box::new(index));
+        }
+
+        // Postfix field reads on anything, so `f().x` and `pairs[0].first` work
+        // as well as `p.x`. Only reached when the base is not a bare name, since
+        // the `a.b` case is settled above where a parenthesis can still be seen.
+        //
+        // `p.x.y` chains: the loop re-reads the dot each time round.
+        while let Token::Dot = self.current {
+            self.advance();
+
+            let field = match &self.current {
+                Token::Identifier(field) => field.clone(),
+                _ => {
+                    return Err(CompileError::syntax_error(
+                        "Expected a field name after '.'",
+                        self.file.clone(),
+                        self.lexer.line,
+                        self.lexer.column,
+                    )
+                    .help("A field read is `record.field`"));
+                }
+            };
+            self.advance();
+
+            if self.current == Token::LParen {
+                return Err(CompileError::syntax_error(
+                    &format!("'{}' is not a function", field),
+                    self.file.clone(),
+                    self.lexer.line,
+                    self.lexer.column,
+                )
+                .help("Functions cannot be passed as values in this language yet, so a field is never callable"));
+            }
+
+            expr = Expr::Field(Box::new(expr), field);
         }
 
         Ok(expr)
@@ -1051,14 +1313,7 @@ impl Parser {
         };
         self.advance();
 
-        let ty = Type::parse(&type_name).map_err(|message| {
-            CompileError::syntax_error(
-                &message,
-                self.file.clone(),
-                self.lexer.line,
-                self.lexer.column,
-            )
-        })?;
+        let ty = Type::parse_annotation(&type_name);
 
         Ok(Param { name, ty: Some(ty) })
     }

@@ -102,6 +102,42 @@ pub enum IRInstr {
     LoadElem,
     /// base -> length
     ArrayLen,
+
+    // Records
+    //
+    // A record is a block of one i32 per field, allocated by the same bump
+    // allocator arrays use, and a record value is the address of its first
+    // field. There is no length word and no header, so the offsets below are
+    // plain byte offsets from the base and are fixed at compile time.
+    //
+    // Construction is split rather than being one instruction that takes every
+    // value: `NewRecord` allocates and leaves the address, and the stores are
+    // separate `StoreField`s. A single instruction taking all the field values
+    // would have to pop them into scratch locals, and there are five of those
+    // whatever the record's size - so a six-field record would not fit. This way
+    // the values are stored one at a time and the only limit is a temp local for
+    // the address.
+    //
+    // `NewRecord` takes nothing off the stack: the arity is in the instruction
+    // and the size is computed from it, so nothing is left underneath the address
+    // it returns.
+    NewRecord {
+        /// The record's declared name, carried so the IR can be read back against
+        /// the source. A field offset is resolved from the declaration, so nothing
+        /// downstream needs this.
+        name: String,
+        /// How many fields, and so how many slots: the size of the allocation.
+        arity: u32,
+    },
+    /// base -> value
+    LoadField {
+        /// Byte offset from the base, four times the field's position.
+        offset: u32,
+    },
+    /// base, value -> ()
+    StoreField {
+        offset: u32,
+    },
 }
 
 #[derive(Debug, Clone)]
