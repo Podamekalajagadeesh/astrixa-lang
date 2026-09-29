@@ -104,6 +104,32 @@ impl LowerCtx {
         }
     }
 
+    /// Whether an expression leaves a value on the stack.
+    ///
+    /// Only the void builtins do not. Every other form in the language pushes
+    /// exactly one value, and that includes a user function with no `return`:
+    /// every generated function is declared `(result i32)`, and lowering appends
+    /// `i32.const 0; return` when the body does not end in a return, so a void
+    /// function still hands back a zero.
+    ///
+    /// A host call is different because it consumes its arguments and produces
+    /// nothing. `println(1)` leaves the stack exactly as it found it.
+    ///
+    /// The registry already records `return_type` as the string `"void"`, and
+    /// `builtin_return_type` deliberately maps that to `Unknown` rather than
+    /// `Void` because lowering asks it a different question. So this reads the
+    /// field directly rather than going through a type that would lose the
+    /// distinction.
+    fn leaves_value(&self, expr: &Expr) -> bool {
+        match expr {
+            Expr::Call(name, _) => !matches!(
+                crate::stdlib::get_stdlib_info(name).map(|f| f.return_type),
+                Some("void")
+            ),
+            _ => true,
+        }
+    }
+
     pub fn with_types(types: crate::typechecker::TypeEnv) -> Self {
         Self {
             types,
@@ -874,8 +900,7 @@ fn lower_expression(expr: &Expr, function: &mut IRFunction, ctx: &mut LowerCtx) 
                     // A catch-all arm needs no condition and terminates the
                     // chain; any arms after it are unreachable.
                     Pattern::Wildcard | Pattern::Variable(_) => {
-                        lower_expression(&arm.body, function, ctx);
-                        function.add_instruction(IRInstr::StoreLocal(result_slot));
+                        lower_arm_result(arm, function, ctx, result_slot);
                         break;
                     }
                     Pattern::Literal(pattern_expr) => {
@@ -886,8 +911,7 @@ fn lower_expression(expr: &Expr, function: &mut IRFunction, ctx: &mut LowerCtx) 
                         function.add_instruction(IRInstr::IfStart);
                         depth += 1;
 
-                        lower_expression(&arm.body, function, ctx);
-                        function.add_instruction(IRInstr::StoreLocal(result_slot));
+                        lower_arm_result(arm, function, ctx, result_slot);
 
                         function.add_instruction(IRInstr::ElseStart);
                     }
@@ -905,6 +929,35 @@ fn lower_expression(expr: &Expr, function: &mut IRFunction, ctx: &mut LowerCtx) 
             function.add_instruction(IRInstr::LoadLocal(result_slot));
         }
     }
+}
+
+/// Lower a `match` arm's body and store the arm's result.
+///
+/// An arm whose body leaves no value is given a zero first, because the store
+/// needs an operand.
+///
+/// This used to emit `local.set` on an empty stack for an arm like
+/// `2 => println(1)`, which no WebAssembly assembler accepts — so `match x { 2 =>
+/// println(1) }` compiled, reported success, and produced a module that failed to
+/// assemble with "type mismatch in local.set, expected [i32] but got []". The
+/// error named a local rather than the `match`, so it read as a codegen fault
+/// rather than a program that had been wrongly accepted.
+///
+/// A `match` used as a statement - which is what an arm holding a void call is -
+/// has no result anyone reads, so the zero is only there to keep the module
+/// well formed. Where the `match` *is* used for its value, the arms produce
+/// values and nothing is added.
+fn lower_arm_result(
+    arm: &crate::ast::MatchArm,
+    function: &mut IRFunction,
+    ctx: &mut LowerCtx,
+    result_slot: u32,
+) {
+    lower_expression(&arm.body, function, ctx);
+    if !ctx.leaves_value(&arm.body) {
+        function.add_instruction(IRInstr::LoadConstInt(0));
+    }
+    function.add_instruction(IRInstr::StoreLocal(result_slot));
 }
 
 /// Check if a function is a standard library function

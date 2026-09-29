@@ -135,6 +135,15 @@ None (initial release)
 
 ### Fixed
 
+- **A `match` arm whose body leaves no value.** Every arm stored its body's value
+  into one result slot, and a void call leaves nothing to store — so
+  `match x { 2 => println(1) }` compiled, reported success, and produced a module
+  that no WebAssembly assembler accepts: `type mismatch in local.set, expected
+  [i32] but got []`. The error named a local rather than the `match`, so it read
+  as a codegen fault rather than a wrongly accepted program. An arm that leaves
+  nothing is given a zero first, which nothing reads when the `match` is in
+  statement position. Nothing caught it because nothing tested a `match` at all;
+  `match_arms.rs` does now.
 - **A builtin's argument count is checked.** `StdlibFunction` has carried a
   `param_count` since the registry was written and nothing read it, so calls to
   builtins were never measured against it while calls to declared functions were.
@@ -281,10 +290,12 @@ sensitive to the scope being right rather than merely present.
   `contract` declaration, and no ambient values such as `msg` or `tx`.
 - A record field cannot hold text, and an array cannot hold records. Both are the
   same limit: one slot, and a string is a `(ptr, len)` pair.
-- A `match` arm whose body is a void call — `match x { 2 => println(1) }` —
-  compiles to a module that fails WebAssembly validation, because the lowering
-  stores an arm result the call never leaves. Pre-existing and unrelated to
-  records; a value-producing arm is fine.
+- A `match` arm whose body is *text* — `2 => "hi"` — still compiles to a module
+  that fails WebAssembly validation, because the arm leaves two values and the
+  result slot stores one. The void-call case above was fixed; this is the
+  remaining half of the same question, and it is the same limitation a string
+  local has. Pinned by a characterisation test in `match_arms.rs` so it is
+  reported rather than rediscovered.
 - The two directories under `examples/` that look like installable packages —
   `math-package` and `ai-tools-package` — are not usable. Their `astrixa.toml`
   lacks the `[package]` table the CLI's config loader requires, their `.ax`

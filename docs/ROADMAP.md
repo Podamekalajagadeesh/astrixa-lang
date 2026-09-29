@@ -40,7 +40,7 @@ test, and the test asserts on behaviour rather than on a substring.
 ## Current status
 
 **Version:** 0.2.0-dev (pre-release)
-**Tests:** 233 compiler (205 integration in `compiler/tests/`, 28 unit in
+**Tests:** 240 compiler (212 integration in `compiler/tests/`, 28 unit in
 `compiler/src/`), 5 language server, 0 CLI
 **CI:** 5 jobs — compiler, language server, CLI, runtime, playground — all gating
 **Coverage measurement:** none configured, so no coverage claim is made
@@ -201,10 +201,15 @@ performance regression testing · security audit
 
 `match` is not on this list because it parses and lowers to an if/else chain.
 Two things about it are worth recording rather than listing: it cannot take a
-block body — `5 => { ... }` is a syntax error — and an arm whose body is a void
-call, `2 => println(1)`, compiles to a module that fails WebAssembly validation,
-because the lowering stores an arm result the call never leaves. A
-value-producing arm is fine. Pre-existing, and independent of records.
+block body — `5 => { ... }` is a syntax error — and an arm whose body is text,
+`2 => "hi"`, leaves two values where the result slot stores one, so the module
+fails WebAssembly validation. The void-call case (`2 => println(1)`, which leaves
+*nothing*) is fixed. Both are the same question — how many values does an
+expression leave, and what happens to the extras — and the string half of it is
+the same limitation a string local has. `compiler/tests/match_arms.rs` pins the
+remaining case as a characterisation test. `match` had no test coverage at all
+before this; a construct that parses, lowers and is documented can still be
+wrong.
 
 Objects and field access are no longer on this list: RFC 0004 is implemented.
 What it left out is on it — a `contract` declaration, ambient values, text in a
@@ -289,7 +294,7 @@ in line or mark it historical — `docs/ROADMAP.md` and `docs/STATUS_REFERENCE.m
 are the two that are load-bearing.
 
 **4. Test depth**
-The CLI has no tests; the compiler's 233 cover the pipeline well and the LSP's 5
+The CLI has no tests; the compiler's 240 cover the pipeline well and the LSP's 5
 cover the protocol. The 28 programs in `tests/` are orphaned — nothing compiles
 them, and 12 of them fail. Either wire them into CI as a tracked baseline or
 delete them; an invisible corpus is neither. Add coverage measurement before
