@@ -986,14 +986,42 @@ impl Parser {
         Ok(left)
     }
 
+    /// Parse a unary minus: `-a`.
+    ///
+    /// Sits between the multiplicative operators and `parse_call`, so it binds
+    /// tighter than every binary operator. `-a * b` is `(-a) * b` and `a * -b` is
+    /// `a * (-b)`, which is what a reader expects from a `-` in any language that
+    /// has one — and it needs no precedence rule of its own, because a production
+    /// further up the chain binds tighter by construction.
+    ///
+    /// It recurses on itself, which is what makes `-a * -b` parse. Without the
+    /// recursion the right-hand side of a binary operator could not begin with a
+    /// minus, so `a - -b` would be a syntax error — the usual reason
+    /// implementations leave unary minus out, and the reason a reader meets it as
+    /// an inconsistency rather than a missing feature.
+    ///
+    /// A negative integer literal is *not* a thing: the lexer rejects a leading
+    /// `-` on a number, so `-42` is this applied to `42`. That is the right
+    /// decomposition — the same one every other language makes — and it means a
+    /// negated literal and a negated variable are the same expression.
+    fn parse_unary(&mut self) -> Result<Expr, CompileError> {
+        if self.current == Token::Minus {
+            self.advance();
+            let operand = self.parse_unary()?;
+            return Ok(Expr::Neg(Box::new(operand)));
+        }
+
+        self.parse_call()
+    }
+
     /// Parse multiplicative expressions (higher precedence): a * b / c % d
     fn parse_multiplicative(&mut self) -> Result<Expr, CompileError> {
-        let mut left = self.parse_call()?;
+        let mut left = self.parse_unary()?;
 
         while matches!(self.current, Token::Star | Token::Slash | Token::Percent) {
             let op = self.current.clone();
             self.advance();
-            let right = self.parse_call()?;
+            let right = self.parse_unary()?;
 
             left = match op {
                 Token::Star => Expr::Mul(Box::new(left), Box::new(right)),

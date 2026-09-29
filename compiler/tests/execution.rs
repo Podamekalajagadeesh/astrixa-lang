@@ -335,20 +335,61 @@ fn print_of_a_non_string_is_rejected_with_a_clear_error() {
     // `print(score)` used to emit a module that failed WebAssembly validation
     // with "expected i32 but nothing on stack". Unsupported types must be
     // caught by the type checker instead of miscompiled.
+    //
+    // The fixture used to be `print(true)`, and that stopped being an error in
+    // RFC 0005: a `Bool` is `i32.const 1` and `print_int` takes one, so printing
+    // it is now legal and correct. A record is the right thing to test with
+    // instead — a record value is an *address*, and printing one would mean
+    // printing whatever happened to be mapped at that address, which is the same
+    // reason `==` on two records is refused.
     let err = astrixa::pipeline::compile_to_wat(
         r#"
+        struct Point { x: int, y: int }
         fn main {
-            print(true)
+            let p = Point { x: 1, y: 2 }
+            print(p)
         }
         "#,
         None,
     )
-    .expect_err("print of a bool should not compile");
+    .expect_err("print of a record should not compile");
 
     let message = err.to_string();
     assert!(
         message.contains("'print' expects a string or int argument"),
         "expected a readable diagnostic, got: {message}"
+    );
+}
+
+#[test]
+fn a_boolean_can_be_printed() {
+    // Added with RFC 0005, and only worth having because of it: `==` on two
+    // booleans was made legal, and with `println` still refusing a `Bool` the
+    // answer could be used in a condition and nowhere else.
+    //
+    // The values are 1 and 0 because that is what a `Bool` is - the compiler
+    // emits `i32.const 1` for `true` - so this asserts the representation as well
+    // as the fact that it prints.
+    let output = run(r#"
+        fn main {
+            let ready = true
+            let done = false
+            println(ready)
+            println(done)
+            println(ready == true)
+            println(ready == false)
+            println(ready != false)
+        }
+        "#);
+
+    assert_eq!(
+        output,
+        "1
+0
+1
+0
+1
+"
     );
 }
 

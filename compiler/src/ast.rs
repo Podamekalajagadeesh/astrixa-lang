@@ -44,6 +44,14 @@ pub enum Expr {
     /// never be called.
     Field(Box<Expr>, String),
 
+    /// `-a`
+    ///
+    /// A prefix minus, and not a negative literal: the lexer rejects a leading `-`
+    /// on a number, so `-42` is this applied to `42`. Which means a negated
+    /// literal and a negated variable are the same expression, and neither needs a
+    /// constant of its own. See RFC 0005.
+    Neg(Box<Expr>),
+
     // Logical operators.
     //
     // `And` and `Or` short-circuit: the right operand is not evaluated when the

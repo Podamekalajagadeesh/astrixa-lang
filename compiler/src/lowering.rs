@@ -503,7 +503,12 @@ fn print_host_import(name: &str, arg: Option<&Expr>, ctx: &LowerCtx) -> Option<&
     match arg {
         Some(arg) => match crate::typechecker::infer_type_in(&ctx.types, ctx.scope.as_deref(), arg)
         {
-            crate::types::Type::Int => Some(int_import),
+            // `Bool` for the same reason as `Int`: a true is `i32.const 1`, so the
+            // one-value import matches the value the compiler already produces.
+            // Without it this fell to the two-value text import and
+            // `println(flag)` produced a module that failed validation with one
+            // value on the stack.
+            crate::types::Type::Int | crate::types::Type::Bool => Some(int_import),
             // The host handed back an address rather than a (ptr, len) pair,
             // so the print has to pass that address on its own and let the
             // runtime read to the NUL terminator.
@@ -818,6 +823,19 @@ fn lower_expression(expr: &Expr, function: &mut IRFunction, ctx: &mut LowerCtx) 
 
             lower_expression(base, function, ctx);
             function.add_instruction(IRInstr::LoadField { offset });
+        }
+
+        Expr::Neg(inner) => {
+            // `-a` as `0 - a`.
+            //
+            // Not a dedicated instruction. `i32.sub` is the same speed as a negate
+            // and the zero costs one `i32.const` in the instruction stream, so a
+            // separate `Negate` would be an IR variant, a codegen case and a test
+            // in exchange for nothing — this language has no optimiser to recover
+            // the difference. See RFC 0005.
+            function.add_instruction(IRInstr::LoadConstInt(0));
+            lower_expression(inner, function, ctx);
+            function.add_instruction(IRInstr::Sub);
         }
 
         Expr::And(left, right) => lower_and(left, right, function, ctx),

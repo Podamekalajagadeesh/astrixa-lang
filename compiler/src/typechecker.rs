@@ -1162,7 +1162,14 @@ impl TypeChecker {
                     // through the single-value import.
                     for (i, arg) in args.iter().enumerate() {
                         let arg_type = self.check_expr(arg);
-                        if !arg_type.is_text() && !matches!(arg_type, Type::Int | Type::Unknown) {
+                        // A `Bool` is one `i32` on the stack - the compiler emits
+                        // `i32.const 1` for `true` - so the integer import takes it.
+                        // It was rejected here, which left `flag == false` usable
+                        // only where the answer is discarded: two booleans could be
+                        // compared in a condition and nowhere else. See RFC 0005.
+                        if !arg_type.is_text()
+                            && !matches!(arg_type, Type::Int | Type::Bool | Type::Unknown)
+                        {
                             self.errors.push(CompileError::type_error(
                                 &format!(
                                     "'{}' expects a string or int argument, got {} (argument {})",
@@ -1314,6 +1321,34 @@ impl TypeChecker {
             // operator off the left operand always reports `==`, even for `!=`.
             Expr::Eq(left, right) => self.check_equality(left, right, "=="),
             Expr::Ne(left, right) => self.check_equality(left, right, "!="),
+
+            Expr::Neg(inner) => {
+                // `-a` where `a` is an integer.
+                //
+                // A record is refused, and the refusal is the point rather than an
+                // oversight: a record is one `i32` on the stack and that `i32` is
+                // an address, so negating one would silently negate a pointer.
+                // That is the worst reading an operator whose job is arithmetic
+                // can have, and it is the same reasoning that keeps `==` off two
+                // records. See RFC 0005.
+                let inner_type = self.check_expr(inner);
+
+                if inner_type != Type::Int && inner_type != Type::Unknown {
+                    self.errors.push(CompileError::type_error(
+                        &format!(
+                            "'-' expects an Int, got {}. A record is an address and negating \
+                             one would negate the pointer",
+                            Self::type_to_readable_name(&inner_type)
+                        ),
+                        self.file.clone(),
+                        0,
+                        0,
+                    ));
+                    return Type::Unknown;
+                }
+
+                Type::Int
+            }
 
             Expr::And(left, right) => self.check_logical(left, right, "&&"),
             Expr::Or(left, right) => self.check_logical(left, right, "||"),
@@ -1559,8 +1594,23 @@ impl TypeChecker {
         let left_type = self.check_expr(left);
         let right_type = self.check_expr(right);
 
+        // Two booleans is a comparison with an obvious answer, so it is allowed.
+        // It was not, and `if f == false` was a type error: "requires two Int
+        // operands or two text operands, got Bool and Bool". One line of
+        // `tests/test_booleans.ax`, and the whole program did not compile.
+        //
+        // It needs no representation work. A `true` is already `i32.const 1` and
+        // a `false` is `i32.const 0`, so this is `i32.eq` on the stack the
+        // compiler already produces. See RFC 0005.
+        //
+        // Two records stays rejected, and the reason is the one that has applied
+        // to every type check here: a record is an address, so `a == b` would
+        // answer "is this the same block" while a reader would take it for "do
+        // these have equal fields".
+        //
         // Same tolerance for an unknown operand as the ordering operators use.
         if (left_type == Type::Int && right_type == Type::Int)
+            || (left_type == Type::Bool && right_type == Type::Bool)
             || (left_type.is_text() && right_type.is_text())
             || left_type == Type::Unknown
             || right_type == Type::Unknown
@@ -1569,7 +1619,7 @@ impl TypeChecker {
         } else {
             self.errors.push(CompileError::type_error(
                 &format!(
-                    "'{}' requires two Int operands or two text operands, got {} and {}",
+                    "'{}' requires two Int, Bool or text operands, got {} and {}",
                     operator,
                     Self::type_to_readable_name(&left_type),
                     Self::type_to_readable_name(&right_type)
@@ -1678,7 +1728,28 @@ pub fn infer_type_in(env: &TypeEnv, function: Option<&str>, expr: &Expr) -> Type
         Expr::Array(_) => Type::Array,
         // All three always produce a 0/1 whatever the operands are, which is
         // what makes them safe to use as a condition.
-        Expr::And(_, _) | Expr::Or(_, _) | Expr::Not(_) => Type::Bool,
+        // Every comparison yields a flag, whatever it compared. None of these had
+        // an arm, so they came back `Unknown`, which lowering reads as "might be
+        // text" - so `println(a == b)` chose the two-value text import and produced
+        // a module that failed validation with one value on the stack. A `Bool` is
+        // `i32.const 0` or `1`, so `print_int` is the import that matches. See
+        // RFC 0005.
+        Expr::Eq(_, _)
+        | Expr::Ne(_, _)
+        | Expr::Lt(_, _)
+        | Expr::Le(_, _)
+        | Expr::Gt(_, _)
+        | Expr::Ge(_, _)
+        | Expr::And(_, _)
+        | Expr::Or(_, _)
+        | Expr::Not(_) => Type::Bool,
+        // A negation is an integer whatever its operand was, and the type checker
+        // has already rejected the cases where it is not. Without this it came back
+        // `Unknown`, which lowering reads as "might be text", so `println(-5)`
+        // chose the two-value `println_str` import and produced a module that
+        // fails validation with one value on the stack — the same shape of mistake
+        // the `Field` arm records.
+        Expr::Neg(_) => Type::Int,
         Expr::Number(_) => Type::Int,
         Expr::Float(_) => Type::Float,
         Expr::Bool(_) => Type::Bool,

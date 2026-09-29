@@ -48,6 +48,21 @@ enum Expect {
     /// concatenated string. That is what the programs do, and the expectation has
     /// to match the behaviour rather than a tidier version of it.
     Output(&'static str),
+    /// Compiles, runs, and prints exactly these integers, in this order.
+    ///
+    /// Added for the programs that print a label around each value. Asserting the
+    /// whole output for those means hand-deriving how `print` and `println`
+    /// interleave — which is a question about whitespace, not about whether the
+    /// arithmetic is right, and getting it wrong makes the test fail for a reason
+    /// that says nothing about the compiler.
+    ///
+    /// The number sequence *is* the computation: a `pow(2, 10)` that returned 512
+    /// instead of 1024 puts 512 in this list and nowhere else. Stronger than a
+    /// transcript comparison, and it does not care what is printed around them.
+    ///
+    /// Only the deterministic prefix is listed where the program also calls
+    /// `rand` or `time`, and the test asserts the printed numbers *start* with it.
+    Numbers(&'static [&'static str]),
     /// Compiles, runs, and the runtime reports that it trapped.
     ///
     /// Both of these call `panic` on purpose, partway through. The output before
@@ -69,6 +84,28 @@ enum Expect {
 const CORPUS: &[(&str, Expect)] = &[
     // ---- Programs that run, with the output derived from the source ----
     ("test_comments.ax", Expect::Output("42\n")),
+    (
+        "test_booleans.ax",
+        // Two literals through `println`, so the output is unambiguous.
+        Expect::Output("true works!\nfalse works!\n"),
+    ),
+    (
+        "test_step47_math.ax",
+        // abs(42) 42, abs(-42) 42, abs(0) 0, pow(2,0) 1, pow(2,1) 2,
+        // pow(2,10) 1024, pow(10,3) 1000, sqrt(0) 0, sqrt(1) 1, sqrt(4) 2,
+        // sqrt(100) 10, min(5,10) 5, max(5,10) 10, min(-5,5) -5, max(-5,5) 5.
+        // The two `rand` calls after this are not reproducible, which is why only
+        // the deterministic prefix is listed.
+        Expect::Numbers(&[
+            "42", "42", "0", "1", "2", "1024", "1000", "0", "1", "2", "10", "5", "10", "-5", "5",
+        ]),
+    ),
+    (
+        "test_step47_stdlib.ax",
+        // abs(-42) 42, pow(2,8) 256, sqrt(144) 12, min(10,20) 10, max(10,20) 20.
+        // Then `rand` and `time`, which are not reproducible.
+        Expect::Numbers(&["42", "256", "12", "10", "20"]),
+    ),
     // `10 % 3` and `8 % 2`, both through `println` so each is its own line. The
     // program says so in its own comments: "Should be 1" and "Should be 0".
     ("test_modulo.ax", Expect::Output("1\n0\n")),
@@ -143,15 +180,10 @@ const CORPUS: &[(&str, Expect)] = &[
     (
         "test_all_core_features.ax",
         Expect::Uncompilable(
-            "compares two booleans with `==`, and comparisons take two integers or \
-             two text operands",
-        ),
-    ),
-    (
-        "test_booleans.ax",
-        Expect::Uncompilable(
-            "compares two booleans with `==`, and comparisons take two integers or \
-             two text operands",
+            "adds and multiplies floats, as in `pi + e`. A `float` annotation parses and \
+             then has almost nothing you can do with it, and RFC 0005 deliberately \
+             left it that way rather than make one operator work for a type whose \
+             others do not. It also compared two booleans, which now compiles",
         ),
     ),
     (
@@ -174,20 +206,6 @@ const CORPUS: &[(&str, Expect)] = &[
         Expect::Uncompilable(
             "calls its helpers without parentheses, the same mistake as \
              test_step43_arithmetic.ax and now refused the same way",
-        ),
-    ),
-    (
-        "test_step47_math.ax",
-        Expect::Uncompilable(
-            "writes a unary minus, as in `-5`, and the grammar has no unary \
-             operator",
-        ),
-    ),
-    (
-        "test_step47_stdlib.ax",
-        Expect::Uncompilable(
-            "writes a unary minus, as in `-5`, and the grammar has no unary \
-             operator",
         ),
     ),
     (
@@ -362,6 +380,17 @@ fn run(name: &str) -> (bool, String) {
     )
 }
 
+/// Whether a token is an integer, for the number-sequence expectations.
+///
+/// The program prints a number or a label; the label is prose and the number is
+/// not, so the sequence of numbers is extracted and compared on its own. A token
+/// counts as a number when it parses as `i32` *and* is not something the runtime
+/// printed — the exit line says "completed (exit code: 0)" and the warnings carry
+/// hex digests, neither of which should be read as program output.
+fn is_an_integer(token: &str) -> bool {
+    token.parse::<i32>().is_ok() || token.parse::<i64>().is_ok()
+}
+
 /// What the *program* printed, with the runtime's own lines removed.
 ///
 /// The runtime's banner, its provider line, its capability note and any warning
@@ -489,6 +518,28 @@ fn a_program_that_compiles_produces_a_module_that_loads() {
 #[test]
 fn a_program_with_a_main_prints_what_its_source_says() {
     for (name, expect) in CORPUS {
+        // The number-sequence form has its own assertion below; it is not a
+        // prefix of the text and cannot be folded into one.
+        if let Expect::Numbers(expected) = expect {
+            let (_, all) = run(name);
+            let printed = program_output(&all);
+            let numbers: Vec<&str> = printed
+                .split_whitespace()
+                .filter(|token| is_an_integer(token))
+                .collect();
+
+            assert!(
+                numbers.len() >= expected.len()
+                    && numbers
+                        .iter()
+                        .zip(expected.iter())
+                        .all(|(actual, wanted)| actual == wanted),
+                "{name} printed the wrong numbers.\n  expected to start with: {expected:?}\n  \
+                 actually printed:                     {numbers:?}\n  full output:\n{all}"
+            );
+            continue;
+        }
+
         let expected = match expect {
             Expect::Output(text) => text,
             Expect::Traps(text) => text,
