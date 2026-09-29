@@ -1002,6 +1002,15 @@ impl TypeChecker {
                 // returns a host string still has to be typed as one, so that the
                 // rest of this match is left as it was.
                 if sig.is_none() {
+                    if let Some(reason) = crate::stdlib::uncallable_builtin(name) {
+                        self.errors.push(CompileError::type_error(
+                            &format!("'{name}' cannot be called: {reason}"),
+                            self.file.clone(),
+                            0,
+                            0,
+                        ));
+                    }
+
                     if let Some(arity) = crate::stdlib::builtin_arity(name) {
                         if args.len() != arity {
                             self.errors.push(CompileError::type_error(
@@ -1367,6 +1376,13 @@ impl TypeChecker {
                             "no function named '{}'. It is neither a stdlib function nor one brought in by an `import`; the stdlib modules are: ai, web3, fs",
                             qualified
                         ),
+                        self.file.clone(),
+                        0,
+                        0,
+                    ));
+                } else if let Some(reason) = crate::stdlib::uncallable_builtin(&qualified) {
+                    self.errors.push(CompileError::type_error(
+                        &format!("'{qualified}' cannot be called: {reason}"),
                         self.file.clone(),
                         0,
                         0,

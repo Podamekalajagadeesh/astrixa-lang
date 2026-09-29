@@ -17,6 +17,11 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 const { createProvider: createAiProvider } = require("./ai_provider");
+const {
+  createProvider: createWeb3Provider,
+  LOCAL_ONLY: WEB3_LOCAL_ONLY,
+  truncationNotice: web3TruncationNotice,
+} = require("./web3_provider");
 
 // ASTRIXA Standard Library
 // Each function here is callable from ASTRIXA code
@@ -26,6 +31,11 @@ let memoryInstance = null; // Will be set when module is instantiated
 // misconfigured provider is reported at startup rather than halfway through a
 // workflow that has already committed to a decision.
 const aiProvider = createAiProvider();
+
+// Where the `web3.*` answers come from, for the same reason. These used to be
+// constants in this file, and a program printing one produced a transcript that
+// looked exactly like one which had reached a chain.
+const web3Provider = createWeb3Provider();
 
 /**
  * Read a NUL-terminated string out of the module's linear memory.
@@ -45,6 +55,21 @@ function decodeCString(ptr) {
     end++;
   }
   return new TextDecoder("utf-8").decode(bytes.subarray(ptr, end));
+}
+
+/**
+ * Read `len` bytes at `ptr` as text.
+ *
+ * The other shape a string arrives in. A string *literal* is a `(ptr, len)` pair
+ * in the module's data section, while a string the host handed back is a bare
+ * NUL-terminated pointer. Which one a builtin gets depends on what the program
+ * passed, and reading it as the wrong shape yields the right length of the wrong
+ * bytes.
+ */
+function decodeString(ptr, len) {
+  if (!memoryInstance) return "";
+  const bytes = new Uint8Array(memoryInstance.buffer, ptr, len);
+  return new TextDecoder("utf-8").decode(bytes);
 }
 
 /**
@@ -387,26 +412,29 @@ const astrixaStdlib = {
     },
 
     // ==========================================
-    // WEB3 FUNCTIONS (STEP 53)
-    // ==========================================
-    
-    // Get wallet address (mock for V1)
+    // WEB3 FUNCTIONS
+    //
+    // Every one of these used to return a hardcoded value: a fixed address, a
+    // SHA-256 standing in for a signature, one ETH, a random transaction hash. A
+    // program printed one of those and the transcript looked like it had
+    // consulted a chain.
+    //
+    // They now ask `web3Provider`, which is local or live depending on
+    // ASTRIXA_WEB3_RPC_URL, and the banner above the program says which ran
+    // before the program starts. A configured provider that fails raises rather
+    // than falling back, so a balance is never fabricated underneath a decision.
+
+    // Get wallet address
     // Returns: i32 (pointer to wallet address string)
     web3_wallet: () => {
       if (!memoryInstance) {
         console.error("Memory not initialized");
         return 0;
       }
-      
-      // Mock wallet address (in production, connect to MetaMask/WalletConnect)
-      const walletAddress = "0x742d35Cc6634C0532925a3b844Bc9e7595f0bEb5";
-      
-      console.log(`💼 Web3 Wallet: ${walletAddress}`);
-      
-      return allocHostString(walletAddress);
+      return allocHostString(web3Provider.wallet());
     },
-    
-    // Sign a message with wallet
+
+    // Sign a message with the wallet
     // Parameters: ptr (i32), len (i32) - message to sign
     // Returns: i32 (pointer to signature string)
     web3_sign: (ptr, len) => {
@@ -414,44 +442,28 @@ const astrixaStdlib = {
         console.error("Memory not initialized");
         return 0;
       }
-      
-      const bytes = new Uint8Array(memoryInstance.buffer, ptr, len);
-      const message = new TextDecoder("utf-8").decode(bytes);
-      
-      // V1: Mock signature using SHA256 (in production, use eth_sign or similar)
-      const signature = crypto
-        .createHash("sha256")
-        .update(message)
-        .digest("hex");
-      
-      console.log(`✍️  Web3 Sign: "${message}" -> 0x${signature.substring(0, 16)}...`);
-      
-      return allocHostString("0x" + signature);
+      return allocHostString(web3Provider.sign(decodeString(ptr, len)));
     },
-    
-    // Verify a signature
-    // Parameters: msgPtr, msgLen, sigPtr, sigLen
-    // Returns: i32 (1 for valid, 0 for invalid)
+
+    // Verify a signature (1 valid, 0 invalid)
+    //
+    // Local in both modes. A node exposes no ecrecover, so a live answer here
+    // would be a fabrication dressed as a check; the banner names which functions
+    // are local so a transcript says so itself.
+    // Parameters: msgPtr (i32), msgLen (i32), sigPtr (i32), sigLen (i32)
+    // Returns: i32
     web3_verify: (msgPtr, msgLen, sigPtr, sigLen) => {
       if (!memoryInstance) {
         console.error("Memory not initialized");
         return 0;
       }
-      
-      const msgBytes = new Uint8Array(memoryInstance.buffer, msgPtr, msgLen);
-      const message = new TextDecoder("utf-8").decode(msgBytes);
-      
-      const sigBytes = new Uint8Array(memoryInstance.buffer, sigPtr, sigLen);
-      const signature = new TextDecoder("utf-8").decode(sigBytes);
-      
-      // V1: Mock verification (in production, use ecrecover or similar)
-      console.log(`✅ Web3 Verify: "${message}" with ${signature.substring(0, 16)}...`);
-      
-      // For mock, just return true
-      return 1;
+      return web3Provider.verify(
+        decodeString(msgPtr, msgLen),
+        decodeString(sigPtr, sigLen)
+      );
     },
-    
-    // Compute Keccak-256 hash (Ethereum standard)
+
+    // Keccak-256 hash
     // Parameters: ptr (i32), len (i32)
     // Returns: i32 (pointer to hash string)
     web3_keccak: (ptr, len) => {
@@ -459,40 +471,33 @@ const astrixaStdlib = {
         console.error("Memory not initialized");
         return 0;
       }
-      
-      const bytes = new Uint8Array(memoryInstance.buffer, ptr, len);
-      const data = new TextDecoder("utf-8").decode(bytes);
-      
-      // V1: Use SHA3-256 as Keccak approximation (in production, use keccak256 from ethereum libs)
-      const hash = crypto
-        .createHash("sha3-256")
-        .update(data)
-        .digest("hex");
-      
-      console.log(`🔐 Web3 Keccak: "${data}" -> 0x${hash.substring(0, 16)}...`);
-      
-      return allocHostString("0x" + hash);
+      const result = web3Provider.keccak(decodeString(ptr, len));
+      if (result.approximate) {
+        // SHA3-256 is not Keccak-256 - the padding differs - so a local answer
+        // will not match what a chain computes. Saying so is the difference
+        // between a hash and an imitation of one.
+        console.log("\u26a0\ufe0f  web3.keccak is using SHA3-256 as a local approximation, not Keccak-256.");
+        console.log("   A hash from this will not match a chain. Set ASTRIXA_WEB3_RPC_URL for real Keccak-256.");
+      }
+      return allocHostString(result.hex);
     },
-    
-    // Get wallet balance (mock for V1)
+
+    // Get a wallet balance, in wei
+    //
+    // A balance is 256-bit and this returns one i32, so a value that does not fit
+    // is truncated - and the provider announces that rather than letting a program
+    // compare a truncated number against a limit and believe the result.
     // Parameters: ptr (i32) - wallet address pointer
-    // Returns: i32 (balance in wei, as integer)
+    // Returns: i32 (balance in wei, truncated to 32 bits)
     web3_balance: (ptr) => {
       if (!memoryInstance) {
         console.error("Memory not initialized");
         return 0;
       }
-      
-      // V1: Mock balance (in production, query blockchain via RPC)
-      const balance = 1000000000000000000; // 1 ETH in wei
-      
-      console.log(`💰 Web3 Balance: ${balance} wei (1 ETH)`);
-      
-      // For simplicity, return as integer (in reality, would need BigInt handling)
-      return balance | 0; // Truncate to 32-bit
+      return web3Provider.balance(ptr === 0 ? "" : decodeCString(ptr));
     },
-    
-    // Send transaction (mock for V1)
+
+    // Send a transaction
     // Parameters: txPtr (i32), txLen (i32) - transaction data
     // Returns: i32 (pointer to transaction hash)
     web3_send: (txPtr, txLen) => {
@@ -500,16 +505,7 @@ const astrixaStdlib = {
         console.error("Memory not initialized");
         return 0;
       }
-      
-      const bytes = new Uint8Array(memoryInstance.buffer, txPtr, txLen);
-      const txData = new TextDecoder("utf-8").decode(bytes);
-      
-      // V1: Mock transaction (in production, broadcast via Web3 provider)
-      const txHash = crypto.randomBytes(32).toString("hex");
-      
-      console.log(`📤 Web3 Send: ${txData} -> 0x${txHash.substring(0, 16)}...`);
-      
-      return allocHostString("0x" + txHash);
+      return allocHostString(web3Provider.send(decodeString(txPtr, txLen)));
     },
   },
 };
@@ -539,6 +535,19 @@ async function runWasm(wasmPath) {
     // cannot be read afterwards to tell a model's verdict from a constant, and
     // an audit that cannot make that distinction is not an audit.
     console.log(`🧠 AI provider: ${aiProvider.describe()}\n`);
+
+    // The same for chain answers, which were constants in this file until
+    // recently. A program that printed a balance or a signature produced a
+    // transcript indistinguishable from one that had reached a chain, and the
+    // project's stated purpose is that the two can be told apart.
+    console.log(`🔗 Web3 provider: ${web3Provider.describe()}`);
+    // Two limits a single "live" would hide: which functions cannot be live at
+    // all, and the one place a live answer is still lossy.
+    console.log(`   local regardless of mode: ${WEB3_LOCAL_ONLY.join(", ")}`);
+    if (web3Provider.mode === "live") {
+      console.log(`   ${web3TruncationNotice()}`);
+    }
+    console.log("");
 
     // Call main function if it exists
     if (exports.main) {

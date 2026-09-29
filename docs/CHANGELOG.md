@@ -133,6 +133,47 @@ None (initial release)
 
 ## [Unreleased] - 0.2.0-dev
 
+### Changed
+
+- **`web3.*` are no longer hardcoded fixtures.** Every one returned a constant
+  from the runtime process — a fixed address, a SHA-256 standing in for a
+  signature, one ETH, a random transaction hash — and a program printing one
+  produced a transcript indistinguishable from one that had reached a chain. That
+  is the specific failure this project exists to prevent, and it was the state
+  the ROADMAP called "the worst of both: documented as a feature, implemented as
+  fixtures".
+- They now go through `runtime/web3_provider.js`, in the same shape as the AI
+  provider: **live** when `ASTRIXA_WEB3_RPC_URL` is set, **local** otherwise, and
+  the runtime prints which before the program runs. A configured provider never
+  falls back — an unreachable endpoint, a node that refuses, and an HTTP error all
+  fail the program, because a silent fallback would let a workflow approve a
+  transaction against a fabricated balance.
+  - **Live:** `eth_accounts` for `wallet`, `personal_sign` for `sign`,
+    `eth_getBalance` for `balance`, `eth_sendTransaction` for `send`, and
+    `web3_sha3` for `keccak` — which is genuine Keccak-256, unlike the local
+    answer.
+  - **Local:** the previous constants, now named as constants in the banner and
+    overridable via `ASTRIXA_WEB3_MOCK_*`, so the counterfactuals are reachable
+    without a node.
+  - The secure runtime gates a live call on `net.http`, asked for at the call
+    rather than at construction, and its `web3.verify` — which returned 1 for
+    every input, telling a program its signature was good when nothing had been
+    verified — now compares a hash and is labelled local.
+- **`web3.verify` is now refused rather than compiled.** It takes a message and a
+  signature, both source-level strings, and the import is declared with four
+  machine parameters. A literal pushes a `(ptr, len)` pair and a host string
+  pushes one pointer, so the operand count depends on which the program passed
+  and neither combination matched: `type mismatch in call, expected [i32, i32,
+  i32, i32] but got [i32, i32, i32]`. No single signature accepts both. It is a
+  type error naming the cause instead of a valid-looking program producing an
+  unloadable module. This is also why the secure runtime's always-1 `verify` was
+  unreachable, which is the only reason it could look harmless.
+- **A truncated balance is announced.** A balance is 256-bit wei and the builtin
+  returns one `i32`. The low bits were kept silently, producing a number that
+  looks like a balance and is not — and a program comparing it against a limit
+  would be reasoning about the wrong value. The runtime now says when it has
+  truncated, and what a truncated balance may not be used for.
+
 ### Fixed
 
 - **A `match` arm whose body leaves no value.** Every arm stored its body's value

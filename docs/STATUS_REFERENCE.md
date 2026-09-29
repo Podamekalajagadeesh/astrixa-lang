@@ -327,26 +327,49 @@ transcript.
 
 ### Web3 builtins (`web3`)
 
-**None of these reach a chain. All six are fixtures that exercise the calling
-convention:**
+**These reach a chain when one is configured, and are named as constants when one
+is not.** `ASTRIXA_WEB3_RPC_URL` decides, and the runtime prints which before the
+program runs. A configured provider never falls back: an unreachable endpoint or
+a node that refuses fails the program rather than answering from a constant,
+because a workflow must not approve a transaction against a fabricated balance.
 
-- `web3.wallet()` — a hardcoded address
-- `web3.sign(text)` — random bytes
-- `web3.verify(msg, sig, ...)` — **always returns 1**, so it never rejects anything
-- `web3.keccak(text)` — SHA3-256, which is *also* not Keccak-256
-- `web3.balance(addr)` — 1 ETH, truncated to 32 bits
-- `web3.send(text)` — random bytes
+| Builtin | Live (`eth_*` via JSON-RPC) | Local |
+|---|---|---|
+| `web3.wallet()` | `eth_accounts` | a fixed `0x…` address |
+| `web3.sign(text)` | `personal_sign` | SHA-256 of the message, **which is not a signature** |
+| `web3.verify(msg, sig)` | — | **cannot be called; a compile error** |
+| `web3.keccak(text)` | `web3_sha3`, genuine Keccak-256 | SHA3-256, and the runtime says it is approximating |
+| `web3.balance(addr)` | `eth_getBalance` | 1 ETH, truncated to 32 bits and announced |
+| `web3.send(text)` | `eth_sendTransaction` | a hash derived from the transaction |
+
+Three limits are worth reading before trusting any of it:
+
+- **No transaction is ever deployed.** `eth_sendTransaction` reaches a node, but
+  nothing emits EVM bytecode, so there is no contract to deploy and no gas to
+  meter. The provider is real; the thing a chain would run is not built.
+- **`web3.verify` is refused at compile time.** A message and a signature are both
+  source-level strings, but a literal is a `(ptr, len)` pair and a host string is
+  one pointer, so no single import signature accepts both. It is called out
+  because the secure runtime's version returned 1 for every input, and the only
+  reason that looked harmless is that the call never assembled.
+- **A balance is truncated to 32 bits** — 256-bit wei does not fit — and the
+  runtime announces it, because a truncated balance compared against a limit is
+  not a comparison against the account.
 
 `chain.id`, `chain.name`, `msg.sender`, `msg.value`, `msg.data`, `tx.hash` and
 `tx.timestamp` are listed in older documentation. **None of them exist.**
-`a.b` is module access, so reading a field is a syntax error, and there is no
-`chain` or `msg` module to import.
+Reading a field is now possible — RFC 0004 added `p.x` — but nothing supplies
+these, so they are unresolved names rather than syntax errors.
+`a.b` is a module-qualified call when a parenthesis follows and a field read when
+one does not.
 
 **NOT Implemented:**
-- ❌ Real RPC access of any kind — there is no node connection in either runtime
-- ❌ Contract deployment or interaction
+- ❌ Contract deployment or interaction. `eth_sendTransaction` reaches a node, but
+  nothing emits EVM bytecode, so there is no contract to deploy
 - ❌ Events/logs
 - ❌ Storage persistence
+- ❌ A `chain` or `msg` module. `msg.sender` and `tx.timestamp` are fields on
+  ambient values, and nothing supplies those values yet
 
 ### Crypto
 
@@ -363,8 +386,15 @@ describes a wider API — `md5`, `blake2b`, `hmac_sha256`, `sign`, `verify`,
 `recover_key`, `generate_keypair` — none of which exists.
 
 **NOT Implemented:**
-- ❌ Real Keccak-256, or any Ethereum-compatible hash
-- ❌ Signing/signature verification (`web3.sign` and `web3.verify` are mocks)
+- ❌ Real Keccak-256 from the bare `keccak` builtin. `web3.keccak` reaches a
+  node's `web3_sha3` when one is configured, which *is* Keccak-256; without one
+  it falls back to SHA3-256 and says so, because SHA3-256 is a different function
+  and a local hash will not match a chain's
+- ❌ Signature verification. `web3.sign` reaches a node's `personal_sign` when one
+  is configured, and returns SHA-256 of the message when one is not — which is
+  not a signature. `web3.verify` cannot be called at all and is a compile error:
+  a message and a signature are both strings, and the two string representations
+  do not fit one import signature
 - ❌ Encryption/decryption
 - ❌ Key management
 
@@ -587,9 +617,9 @@ Ordered by dependency rather than by calendar quarter; the reasoning is in
    return value and a parameter. A language decision, not a compiler one
 3. **Correct the remaining docs** — this file is one of them
 4. **Test depth** — the CLI has no tests, and no coverage measurement is configured
-5. **Decide the Web3 story honestly** — reach a chain, or say plainly that the
-   primitives are mocks. The current state is the worst of both: documented as a
-   feature, implemented as fixtures
+5. **Deploy anything at all** — the Web3 story is decided and the provider is real
+   (`ASTRIXA_WEB3_RPC_URL` reaches a node and never falls back), but nothing emits
+   EVM bytecode, so there is no contract to deploy and no gas to meter
 6. **Async** — only after 1–5, and only if a real workflow needs it
 
 ---
@@ -609,7 +639,7 @@ Ordered by dependency rather than by calendar quarter; the reasoning is in
 
 ### ⚠️ NOT Ready for Production
 - [ ] No contract language at all, so nothing to deploy
-- [ ] Web3 primitives are fixtures, not a chain
+- [ ] Web3 reaches a node, but nothing is ever deployed — no EVM output, no gas
 - [ ] No package registry
 - [ ] The VS Code extension is unbuilt and untested
 

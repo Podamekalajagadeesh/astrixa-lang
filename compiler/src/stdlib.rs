@@ -50,6 +50,39 @@ pub fn builtin_arity(name: &str) -> Option<usize> {
     get_stdlib_info(name).map(|f| f.param_count)
 }
 
+/// A builtin that is registered and callable-looking but cannot be called, and
+/// why.
+///
+/// `web3.verify` is the case. It takes a message and a signature, and both would
+/// be source-level strings — but the import is declared with four machine
+/// parameters, two `(ptr, len)` pairs. A string *literal* does push a pair, and a
+/// string the host returned pushes a single NUL-terminated pointer. So
+/// `web3.verify("hello", sig)` pushes three values against a four-parameter
+/// import and `web3.verify(sig, sig)` pushes two, and neither module assembles:
+/// `type mismatch in call, expected [i32, i32, i32, i32] but got [i32, i32, i32]`.
+///
+/// There is no import signature that covers both, because the language has one
+/// calling convention and two string representations. Declaring the import as
+/// `(param i32 i32 i32)` would accept a literal and a host string and reject two
+/// of either, so the choice would be which misuse to allow.
+///
+/// It was always this way. What changed is that the registry records a
+/// `param_count` of 2 and something now reads it, so a call passes the arity
+/// check and then fails at the assembler — a valid-looking program producing an
+/// unloadable module, which is the shape of failure this compiler has been
+/// removing one at a time. Refusing it at the type checker names the cause.
+pub fn uncallable_builtin(name: &str) -> Option<&'static str> {
+    match name {
+        "web3.verify" => Some(
+            "a message and a signature are both strings, but they do not have the same \
+             representation: a literal is a (ptr, len) pair and one the host returned is a \
+             single pointer, so no single import signature accepts both. Until a calling \
+             convention can pass either, 'web3.verify' cannot be called",
+        ),
+        _ => None,
+    }
+}
+
 /// Check if a function name is a standard library function
 pub fn is_stdlib(name: &str) -> bool {
     STDLIB_FUNCTIONS.iter().any(|f| f.name == name)

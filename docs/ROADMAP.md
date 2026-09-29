@@ -40,7 +40,7 @@ test, and the test asserts on behaviour rather than on a substring.
 ## Current status
 
 **Version:** 0.2.0-dev (pre-release)
-**Tests:** 240 compiler (212 integration in `compiler/tests/`, 28 unit in
+**Tests:** 255 compiler (227 integration in `compiler/tests/`, 28 unit in
 `compiler/src/`), 5 language server, 0 CLI
 **CI:** 5 jobs — compiler, language server, CLI, runtime, playground — all gating
 **Coverage measurement:** none configured, so no coverage claim is made
@@ -95,11 +95,14 @@ Callable, with host implementations in `runtime/run.js` and `runtime/run_secure.
 - **Time** — `time`, `sleep`
 - **Crypto** — `hash`, `sha256`, `keccak`
 - **AI** — `ai.generate`, `ai.embed`, `ai.classify`
-- **Web3** — `web3.wallet`, `web3.sign`, `web3.verify`, `web3.keccak`,
-  `web3.balance`, `web3.send`
+- **Web3** — `web3.wallet`, `web3.sign`, `web3.keccak`, `web3.balance`,
+  `web3.send`. All of them reach a JSON-RPC node when `ASTRIXA_WEB3_RPC_URL` is
+  set, and are named as local constants when it is not; the runtime prints which
+  before the program runs and a configured provider never falls back.
+  `web3.verify` is a compile error — see item 5
 - **Filesystem** — `fs.read`, `fs.write`, `fs.delete` (capability-gated)
 
-Three notes, because the names mislead:
+Four notes, because the names mislead:
 
 - **`len` rejects a string literal.** A literal is compiled to a `(ptr, len)`
   pair while `len` takes a single pointer, so `len("abc")` is a compile error and
@@ -108,9 +111,12 @@ Three notes, because the names mislead:
 - **`keccak` is not Keccak-256.** It returns SHA-256 and the runtime prints
   "using SHA256 approximation" when it does. Ethereum compatibility is not
   there. `sha256` is genuine.
-- **The `web3.*` functions are mocks.** `web3.balance` returns a hardcoded
-  1 ETH, truncated to 32 bits. They exist to exercise the calling convention,
-  not to reach a chain.
+- **The bare `web3.*` are local; with an endpoint they are not.** They used to be
+  constants in the runtime process, so a transcript could not be read to tell a
+  chain's answer from a fake one. `ASTRIXA_WEB3_RPC_URL` now makes them real
+  JSON-RPC, the runtime prints which mode is running, and a configured provider
+  never falls back. A balance is still truncated to 32 bits, and the runtime says
+  so when it does. `web3.verify` cannot be called at all.
 
 Crypto functions are called **bare** — `sha256("x")`. The `crypto.sha256(...)`
 form that appeared in older documentation is not a valid call and is now a
@@ -294,7 +300,7 @@ in line or mark it historical — `docs/ROADMAP.md` and `docs/STATUS_REFERENCE.m
 are the two that are load-bearing.
 
 **4. Test depth**
-The CLI has no tests; the compiler's 240 cover the pipeline well and the LSP's 5
+The CLI has no tests; the compiler's 255 cover the pipeline well and the LSP's 5
 cover the protocol. The 28 programs in `tests/` are orphaned — nothing compiles
 them, and 12 of them fail. Either wire them into CI as a tracked baseline or
 delete them; an invisible corpus is neither. Add coverage measurement before
@@ -321,10 +327,33 @@ its own name and lowering is told which function it is in. Worth remembering
 because the two halves looked unrelated, and only the flagship example's
 end-to-end run in CI connected them.
 
-**5. The Web3 story, decided honestly**
-Either reach a chain, or say plainly that the Web3 primitives are mocks. The
-current state is the worst of both: documented as a feature, implemented as
-fixtures.
+**5. The Web3 story, decided honestly** — decided, and the decision is now in the
+code.
+
+It was the worst of both: documented as a feature, implemented as fixtures. A
+program printing a balance produced a transcript indistinguishable from one that
+had reached a chain, which for a language whose stated purpose is auditable
+workflows is the one failure that matters.
+
+`runtime/web3_provider.js` now does what `ai_provider.js` already did for models:
+**live** when `ASTRIXA_WEB3_RPC_URL` is set, **local** otherwise, announced before
+the program runs, and never falling back from a configured provider. Live means
+real JSON-RPC — `eth_accounts`, `personal_sign`, `eth_getBalance`,
+`eth_sendTransaction`, and `web3_sha3` for genuine Keccak-256. The secure runtime
+gates a live call on `net.http` and refuses rather than answering locally.
+
+What is honestly still not there:
+
+- **No transaction is ever deployed.** `eth_sendTransaction` reaches a node, but
+  nothing emits EVM bytecode, so there is no contract to deploy and no gas to
+  meter. The provider is real; the thing a chain would run is not built.
+- **`web3.verify` cannot be called at all**, and is refused with the reason. A
+  message and a signature are both strings, and the two string representations
+  do not fit one import signature. Verifying a signature is secp256k1
+  `ecrecover`, which JSON-RPC does not expose.
+- **A balance is truncated to 32 bits** and the runtime says so when it happens.
+- **`web3.*` still needs a chain to be worth having.** The provider is the
+  plumbing; it is not the product.
 
 **6. Async**
 Only after 1–5, and only if a real workflow needs it. RFC 0002 is still Draft.

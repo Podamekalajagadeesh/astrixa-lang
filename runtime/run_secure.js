@@ -21,6 +21,11 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 const { createProvider: createAiProvider } = require("./ai_provider");
+const {
+  createProvider: createWeb3Provider,
+  LOCAL_ONLY: WEB3_LOCAL_ONLY,
+  truncationNotice: web3TruncationNotice,
+} = require("./web3_provider");
 
 // ============================================================
 // CAPABILITY SYSTEM
@@ -133,6 +138,9 @@ let securityContext = new SecurityContext();
 // builtins read this when they are called, not when the stdlib table is built.
 let aiProvider = null;
 
+/** The Web3 provider, gated on `net.http` for anything live. See buildWeb3Provider. */
+let web3Provider = null;
+
 /**
  * Build the AI provider for the current run, authorizing live calls against
  * this run's capabilities.
@@ -144,6 +152,24 @@ let aiProvider = null;
  */
 function buildAiProvider() {
   return createAiProvider(process.env, (capability) => {
+    if (capability === "net.http") {
+      securityContext.require(Capabilities.NET_HTTP);
+    }
+  });
+}
+
+/**
+ * The Web3 provider, gated the same way.
+ *
+ * A live Web3 call leaves the machine exactly as a live AI call does, so it asks
+ * for `net.http` at the point of the call rather than at construction. Without
+ * the capability a live call is refused and no decision is reported - which is
+ * the property that matters here, because the alternative is a balance or a
+ * signature invented locally underneath a program that believed it had reached a
+ * chain.
+ */
+function buildWeb3Provider() {
+  return createWeb3Provider(process.env, (capability) => {
     if (capability === "net.http") {
       securityContext.require(Capabilities.NET_HTTP);
     }
@@ -607,27 +633,37 @@ const astrixaStdlib = {
     },
 
     // ==========================================
-    // WEB3 FUNCTIONS (MOCKED)
+    // WEB3 FUNCTIONS
+    //
+    // These were inline constants, and the header called them "(MOCKED)" while
+    // `web3.verify` returned 1 for every input - so a program checking a
+    // signature was told the signature was good without anything being checked.
+    //
+    // They now go through the same provider as the open runtime, so a value is
+    // either from the configured node or from a constant that the banner has
+    // already named. The capability check and the bounds check stay here: they
+    // are this runtime's job, and routing through a provider is no reason to
+    // stop checking whether a program is allowed to ask, or whether its pointer
+    // is inside its own memory.
     // ==========================================
 
     /**
      * web3.wallet() -> i32
-     * Returns a mock wallet address as a string. No keys are stored here.
+     * The configured node's account, or a local constant the banner names.
      */
     web3_wallet: () => {
       securityContext.require(Capabilities.WEB3);
       if (!memoryInstance) {
         throw new SecurityError("Memory not initialized");
       }
-      // Mock wallet address (in production, connect to MetaMask/WalletConnect)
-      const walletAddress = "0x742d35Cc6634C0532925a3b844Bc9e7595f0bEb5";
-      console.log(`💼 Web3 Wallet: ${walletAddress}`);
-      return allocHostString(Buffer.from(walletAddress, "utf-8"));
+      return allocHostString(Buffer.from(web3Provider.wallet(), "utf-8"));
     },
 
     /**
      * web3.sign(msg_ptr, msg_len) -> i32
-     * Mock signing: returns a deterministic signature as a string.
+     *
+     * Local mode returns SHA-256 of the message, which is not a signature; live
+     * mode asks the node for `personal_sign`, which is. The banner says which.
      */
     web3_sign: (msgPtr, msgLen) => {
       securityContext.require(Capabilities.WEB3);
@@ -635,37 +671,41 @@ const astrixaStdlib = {
       if (msgPtr < 0 || msgLen < 0 || msgPtr + msgLen > memoryInstance.buffer.byteLength) {
         throw new SecurityError("Memory access out of bounds", "MEM_BOUNDS");
       }
-      const bytes = new Uint8Array(memoryInstance.buffer, msgPtr, msgLen);
-      const message = new TextDecoder("utf-8").decode(bytes);
-      const signature = crypto.createHash("sha256").update(message).digest("hex");
-      console.log(`✍️  Web3 Sign: "${message}" -> 0x${signature.substring(0, 16)}...`);
-      return allocHostString(Buffer.from("0x" + signature, "utf-8"));
+      const message = new TextDecoder("utf-8").decode(
+        new Uint8Array(memoryInstance.buffer, msgPtr, msgLen)
+      );
+      return allocHostString(Buffer.from(web3Provider.sign(message), "utf-8"));
     },
 
     /**
      * web3.verify(msg_ptr, msg_len, sig_ptr, sig_len) -> i32
-     * Mock verify: always returns 1 (true) when capability granted.
+     *
+     * Local in both modes, and it used to return 1 unconditionally - which told a
+     * program its signature was valid when nothing had been verified. It now
+     * compares a SHA-256 of the message against the signature, which answers a
+     * narrower question honestly, and the banner names it as local.
      */
     web3_verify: (msgPtr, msgLen, sigPtr, sigLen) => {
       securityContext.require(Capabilities.WEB3);
-      if (!memoryInstance) return 1;
+      if (!memoryInstance) return 0;
       if (
         msgPtr < 0 || msgLen < 0 || msgPtr + msgLen > memoryInstance.buffer.byteLength ||
         sigPtr < 0 || sigLen < 0 || sigPtr + sigLen > memoryInstance.buffer.byteLength
       ) {
         throw new SecurityError("Memory access out of bounds", "MEM_BOUNDS");
       }
-      const msgBytes = new Uint8Array(memoryInstance.buffer, msgPtr, msgLen);
-      const message = new TextDecoder("utf-8").decode(msgBytes);
-      const sigBytes = new Uint8Array(memoryInstance.buffer, sigPtr, sigLen);
-      const signature = new TextDecoder("utf-8").decode(sigBytes);
-      console.log(`✅ Web3 Verify: "${message}" with ${signature.substring(0, 16)}...`);
-      return 1;
+      const message = new TextDecoder("utf-8").decode(
+        new Uint8Array(memoryInstance.buffer, msgPtr, msgLen)
+      );
+      const signature = new TextDecoder("utf-8").decode(
+        new Uint8Array(memoryInstance.buffer, sigPtr, sigLen)
+      );
+      return web3Provider.verify(message, signature);
     },
 
     /**
      * web3.keccak(data_ptr, data_len) -> i32
-     * Mock keccak: returns the digest as a hex string.
+     * Real Keccak-256 in live mode, the SHA3-256 approximation locally.
      */
     web3_keccak: (ptr, len) => {
       securityContext.require(Capabilities.WEB3);
@@ -673,16 +713,23 @@ const astrixaStdlib = {
       if (ptr < 0 || len < 0 || ptr + len > memoryInstance.buffer.byteLength) {
         throw new SecurityError("Memory access out of bounds", "MEM_BOUNDS");
       }
-      const bytes = new Uint8Array(memoryInstance.buffer, ptr, len);
-      const data = new TextDecoder("utf-8").decode(bytes);
-      const hash = crypto.createHash("sha3-256").update(data).digest("hex");
-      console.log(`🔐 Web3 Keccak: "${data}" -> 0x${hash.substring(0, 16)}...`);
-      return allocHostString(Buffer.from("0x" + hash, "utf-8"));
+      const data = new TextDecoder("utf-8").decode(
+        new Uint8Array(memoryInstance.buffer, ptr, len)
+      );
+      const result = web3Provider.keccak(data);
+      if (result.approximate) {
+        console.log("\u26a0\ufe0f  web3.keccak is using SHA3-256 as a local approximation, not Keccak-256.");
+        console.log("   A hash from this will not match a chain. Set ASTRIXA_WEB3_RPC_URL for real Keccak-256.");
+      }
+      return allocHostString(Buffer.from(result.hex, "utf-8"));
     },
 
     /**
      * web3.balance(addr_ptr) -> i32
-     * Mock balance: 1 ETH in wei, truncated to 32 bits.
+     *
+     * Truncated to 32 bits because that is what this builtin returns, and the
+     * provider says so when it happens rather than letting a program compare a
+     * truncated balance against a limit.
      */
     web3_balance: (ptr) => {
       securityContext.require(Capabilities.WEB3);
@@ -690,14 +737,13 @@ const astrixaStdlib = {
       if (ptr < 0 || ptr >= memoryInstance.buffer.byteLength) {
         throw new SecurityError("Memory access out of bounds", "MEM_BOUNDS");
       }
-      const balance = 1000000000000000000; // 1 ETH in wei
-      console.log(`💰 Web3 Balance: ${balance} wei (1 ETH)`);
-      return balance | 0;
+      return web3Provider.balance(decodeCString(ptr));
     },
 
     /**
      * web3.send(tx_ptr, tx_len) -> i32
-     * Mock send: returns a transaction hash as a string.
+     * A real broadcast in live mode. Locally, a hash derived from the
+     * transaction so it is at least traceable to what was asked for.
      */
     web3_send: (txPtr, txLen) => {
       securityContext.require(Capabilities.WEB3);
@@ -705,11 +751,10 @@ const astrixaStdlib = {
       if (txPtr < 0 || txLen < 0 || txPtr + txLen > memoryInstance.buffer.byteLength) {
         throw new SecurityError("Memory access out of bounds", "MEM_BOUNDS");
       }
-      const bytes = new Uint8Array(memoryInstance.buffer, txPtr, txLen);
-      const txData = new TextDecoder("utf-8").decode(bytes);
-      const txHash = crypto.randomBytes(32).toString("hex");
-      console.log(`📤 Web3 Send: ${txData} -> 0x${txHash.substring(0, 16)}...`);
-      return allocHostString(Buffer.from("0x" + txHash, "utf-8"));
+      const txData = new TextDecoder("utf-8").decode(
+        new Uint8Array(memoryInstance.buffer, txPtr, txLen)
+      );
+      return allocHostString(Buffer.from(web3Provider.send(txData), "utf-8"));
     },
   }
 };
@@ -726,12 +771,23 @@ async function runWasm(wasmPath, capabilities = DEFAULT_CAPABILITIES) {
     // Initialize security context
     securityContext = new SecurityContext(capabilities);
     aiProvider = buildAiProvider();
+    web3Provider = buildWeb3Provider();
     
     console.log("🔒 ASTRIXA Runtime - Security Model: Default-Deny");
     console.log(`   Capabilities: ${Array.from(securityContext.capabilities).join(", ")}\n`);
     // Name the source of AI answers, so a transcript records whether a verdict
     // came from a model or from a constant in this runtime.
     console.log(`   AI provider: ${aiProvider.describe()}\n`);
+    // Chain answers were constants until recently, and `web3.verify` returned 1
+    // for every input. A transcript that cannot be read afterwards to tell a
+    // node's answer from a constant is not evidence of anything, so the source is
+    // named before the program runs.
+    console.log(`   Web3 provider: ${web3Provider.describe()}`);
+    console.log(`   local regardless of mode: ${WEB3_LOCAL_ONLY.join(", ")}`);
+    if (web3Provider.mode === "live") {
+      console.log(`   ${web3TruncationNotice()}`);
+    }
+    console.log("");
     
     // Read WASM file
     const wasmBuffer = fs.readFileSync(wasmPath);
