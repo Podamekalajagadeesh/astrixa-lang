@@ -1,307 +1,207 @@
-# 🚀 ASTRIXA Standard Library - Quick Start
+# Standard Library Quick Start
 
-**Get productive in 15 minutes**
+The standard library is **29 host builtins**, compiled to WebAssembly imports and
+implemented in the runtime. There are no `.ax` modules to learn for them, and
+`import` is not how you reach them — you call them.
 
----
-
-## The 8 Core Modules
-
-```
-std::io      Print, input, format
-std::fs      Files and directories
-std::net     HTTP and WebSockets
-std::json    Parse and stringify
-std::async   Async/await and channels
-std::crypto  Hashing and signing
-std::ai      Generation and classification
-std::web     Web server framework
-```
+There is one exception, described at the end.
 
 ---
 
-## 5-Minute Tutorial
+## The whole list
 
-### Print and Input
+**Core** — `print`, `println`, `panic`, `exit`, `input` (a stub that warns and
+returns 0), `len`, `string_eq`
 
-```javascript
-print("Hello, ASTRIXA!")
+**Math** — `abs`, `pow`, `sqrt`, `min`, `max`, `rand`
 
-let name = input("Enter your name: ")
-println(format("Hello, {}", name))
-```
+**Time** — `time`, `sleep` (a no-op: a synchronous WASM import cannot block)
 
-### Read and Write Files
+**Crypto** — `hash`, `sha256`, `keccak`
 
-```javascript
-// Write to file
-write("greeting.txt", "Hello World!")
+**AI** — `ai.generate`, `ai.classify`, `ai.embed`
 
-// Read from file
-let content = read("greeting.txt")
-print(content)
+**Web3** — `web3.wallet`, `web3.sign`, `web3.verify`, `web3.keccak`,
+`web3.balance`, `web3.send`
 
-// Check if exists
-if exists("data.json") {
-    let data = parse(read("data.json"))
-}
-```
+**Filesystem** — `fs.read`, `fs.write`, `fs.delete`, under
+`runtime/run_secure.js` only, and capability-gated
 
-### HTTP Requests
-
-```javascript
-// GET request
-let response = http_get("https://api.example.com/users")
-if response.is_ok() {
-    let users = response.json()
-}
-
-// POST request
-let body = stringify({name: "John"})
-let result = http_post("https://api.example.com/users", body)
-```
-
-### Parse JSON
-
-```javascript
-// Parse JSON safely
-let result = try_parse(text)
-if result.is_ok() {
-    let data = result.unwrap()
-} else {
-    print("Error:", result.error)
-}
-
-// Build JSON safely
-let builder = JSONBuilder::new()
-let json = builder
-    .add("name", "John")
-    .add("age", 30)
-    .build()
-```
-
-### Async/Await
-
-```javascript
-// Sleep without blocking
-await sleep(1000)
-
-// Run in background
-spawn(fn() {
-    do_work()
-})
-
-// Wait for completion
-let result = await http_get("https://api.example.com/data")
-```
-
-### Cryptography
-
-```javascript
-// Hash password
-let hash = sha256("password123")
-
-// Generate random token
-let token = random_hex(32)
-
-// Sign data (Web3)
-let (pub, priv) = generate_keypair()
-let signature = sign(priv, "message")
-```
-
-### AI
-
-```javascript
-// Generate text
-let response = generate("Write a poem about code")
-print(response)
-
-// Classify text
-let sentiment = analyze_sentiment("I love ASTRIXA!")
-print(sentiment.label)  // "positive"
-
-// Get embeddings
-let embedding = embed("hello world")
-```
-
-### Web Server
-
-```javascript
-let server = Server::new()
-
-server.get("/", fn(req, res) {
-    res.json({message: "Hello World"}).send()
-})
-
-server.post("/api/users", fn(req, res) {
-    let user = req.json()
-    // Process user...
-    res.status(201).json({id: 1, ...user}).send()
-})
-
-server.listen(3000)
-print("Server running on http://localhost:3000")
-```
+That is the entire surface. `input`, `format`, `read`, `write`, `exists`,
+`parse`, `stringify`, `http_get`, `http_post`, `random_hex`, `generate_keypair`
+and `list_dir` are all compile errors.
 
 ---
 
-## Common Patterns
+## The one thing to understand first
 
-### API Client
+`print` and `println` are six host functions, not two:
 
-```javascript
-fn async get_user(id: int) {
-    let response = await http_get("https://api.example.com/users/" + id)
-    if response.is_ok() {
-        return response.json()
+| Call | Host import | For |
+|---|---|---|
+| `println("text")` | `println_str` | a string literal — `(ptr, len)` |
+| `println(score)` | `println_int` | an integer — one value |
+| `println(ai.classify("x"))` | `println_cstr` | a string the **host** returned |
+
+The third case is the one that surprises people. A host function that returns
+text writes into linear memory and hands back **one pointer**; a literal in your
+program is a `(ptr, len)` **pair**. The compiler picks the right import from the
+argument's type. When it picks wrong, the program prints a memory address instead
+of the text — usually `2048`.
+
+```astrixa
+fn main {
+  println("a literal")
+  println(42)
+  println(ai.classify("routine payroll transfer"))
+}
+```
+
+Prints the text, the number, and the verdict. No conversion needed, and none
+possible — you cannot store a host string in a `let` and use it later.
+
+---
+
+## A tour
+
+### Numbers
+
+```astrixa
+fn main {
+  println(abs(0 - 7))
+  println(max(3, 9))
+  println(min(3, 9))
+  println(sqrt(16))
+  println(pow(2, 10))
+  println(7 % 3)
+}
+```
+
+Prints `7 9 3 4 1024 1`. Arithmetic is `i32` throughout, and `1.5 + 1.5` is a type
+error — floats parse but have almost nothing you can do with them.
+
+Note `0 - 7` rather than `-7`. **There is no unary minus**: a literal may not
+carry a sign, and `println(-7)` is a syntax error. Write the subtraction.
+
+### Text
+
+```astrixa
+// The verdict is compared in place, because a host string does not fit in a
+// local. This is the shape every AI-using program has.
+fn main {
+  let assessment = ai.classify("routine payroll transfer")
+  if assessment != "positive" {
+    println("flagged")
+  } else {
+    println("clear")
+  }
+}
+```
+
+There is no concatenation, no substring, no `split`, and no `len` on a literal —
+the length is already known at compile time, and a literal is two values where
+`len` takes one.
+
+### Loops and arrays
+
+```astrixa
+fn main {
+  let xs = [0, 0, 0, 0, 0]
+  for i in 0..5 {
+    xs[i] = i * i
+  }
+  for i in 0..5 {
+    if i == 3 {
+      continue
     }
-    return null
-}
-
-let user = await get_user(123)
-if user {
-    print(user.name)
+    println(xs[i])
+  }
 }
 ```
 
-### File Processing
+Prints `0 1 4 16 25`, skipping `3`. Arrays hold integers and do not nest. Indices
+are not bounds-checked, and the allocator never frees.
 
-```javascript
-// Read all files in directory
-let files = list_dir("./data")
+### Failing loudly
 
-for file in files {
-    let content = read("./data/" + file)
-    let data = parse(content)
-    process(data)
+```astrixa
+fn withdraw(balance, amount) {
+  if balance < amount {
+    panic("Insufficient balance")
+  }
+  return balance - amount
+}
+
+fn main {
+  println(withdraw(100, 40))
+  println(withdraw(20, 40))
 }
 ```
 
-### Error Handling
+`panic` aborts with its message. Note that `try`/`catch` parses but does not
+work — control is never transferred out of a WASM call, so the catch body is
+unreachable. Use a check like the one above.
 
-```javascript
-// Safe JSON parsing
-let result = try_parse(text)
-if result.is_ok() {
-    let data = result.unwrap()
-} else {
-    print("JSON Error at line", result.error_line)
-    print("Details:", result.error)
+### Modules
+
+`import` is the only thing here that involves an `.ax` file:
+
+```astrixa
+import "math"
+
+fn main {
+  println(math.add(3, 4))
 }
 ```
 
-### Concurrent Tasks
+Both `import math` and `import "math"` work. An exported function is callable
+qualified or bare; a plain `fn` stays private to its module. **Every function in
+a module is integer-valued** — a function returns one `i32`, so text cannot cross
+a module boundary. `stdlib/math.ax` and `stdlib/risk.ax` are the two that work.
 
-```javascript
-// Run 3 tasks in parallel
-let task1 = spawn(fn() { return work1() })
-let task2 = spawn(fn() { return work2() })
-let task3 = spawn(fn() { return work3() })
+---
 
-let results = await join_all([task1, task2, task3])
-```
+## Two builtins whose names mislead
 
-### Channel Communication
+**`keccak` is not Keccak-256.** It returns SHA-256 and the runtime prints
+`(using SHA256 approximation)` when it does. `sha256` is genuine. Ethereum
+compatibility is not available.
 
-```javascript
-let (tx, rx) = channel()
+**The `web3.*` functions are fixtures.** `web3.wallet()` returns a hardcoded
+address, `web3.verify(...)` always returns `1`, `web3.balance(...)` returns 1 ETH
+truncated to 32 bits. They exercise the calling convention; they do not reach a
+chain. See [AI_PRIMITIVES.md](AI_PRIMITIVES.md) for the AI equivalents.
 
-spawn(fn() {
-    for i in range(0, 10) {
-        tx.send("Message " + i)
-        await sleep(100)
-    }
-})
+---
 
-for i in range(0, 10) {
-    let msg = await rx.recv()
-    print(msg)
-}
-```
+## Two runtimes, not one
 
-### Data Validation
+`runtime/run.js` is open. `runtime/run_secure.js` is capability-gated and
+defaults to `io.print` only. They are **not interchangeable**: `run.js` has no
+`fs.*`, and `run_secure.js` has no legacy `print`/`println`.
 
-```javascript
-// Validate JSON structure
-let schema = Schema::new({
-    name: "string",
-    age: "int",
-    email: "string"
-})
-
-let result = schema.validate(user_data)
-if !result.valid {
-    for error in result.errors {
-        print("Validation error:", error)
-    }
-}
+```bash
+npx wat2wasm program.wat -o /tmp/program.wasm
+node runtime/run.js /tmp/program.wasm
 ```
 
 ---
 
-## Cheatsheet
+## Not implemented
 
-```javascript
-// === I/O ===
-print(message)                    // Output
-println(value)                    // Output with newline
-let name = input(prompt)          // Read input
-let msg = format(template, args)  // Format string
+`io.read`, `json.parse`, `json.stringify`, `net.*`, and any HTTP server. The
+files `stdlib/io.ax`, `stdlib/json.ax`, `stdlib/net.ax` and `stdlib/web.ax`
+describe an intended API; none of them parses.
 
-// === Files ===
-let content = read(path)          // Read file
-write(path, content)              // Write file
-if exists(path) { }               // Check file exists
-delete(path)                      // Delete file
-let files = list_dir(path)        // List directory
-
-// === Network ===
-let res = http_get(url)           // GET request
-let res = http_post(url, body)    // POST request
-let html = fetch(url)             // Fetch as text
-let server = Server::new()        // Create server
-
-// === JSON ===
-let obj = parse(text)             // Parse JSON
-let text = stringify(obj)         // JSON string
-let result = try_parse(text)      // Safe parse
-if is_valid_json(text) { }        // Validate
-
-// === Async ===
-await sleep(ms)                   // Sleep
-spawn(task)                        // Run in background
-let (tx, rx) = channel()          // Create channel
-tx.send(value)                    // Send value
-let val = await rx.recv()         // Receive value
-
-// === Crypto ===
-let hash = sha256(data)           // Hash
-let (pub, priv) = generate_keypair()
-let sig = sign(priv, msg)         // Sign
-if verify(pub, msg, sig) { }      // Verify
-let encrypted = encrypt_aes256(text, key)
-
-// === AI ===
-let text = generate(prompt)       // Generate text
-let category = classify(text, cats)
-let sentiment = analyze_sentiment(text)
-let embedding = embed(text)       // Vector
-
-// === Web ===
-server.get(path, handler)         // GET route
-server.post(path, handler)        // POST route
-res.json(data).send()             // Send JSON
-res.status(code).send()           // Set status
-```
+`astrixa run` provides a smaller host still — the six print forms, `len`,
+`string_eq`, `panic` and the three `ai.*` functions — with `ai.classify`
+hardcoded to `positive`. Use `node runtime/run.js` for anything real.
 
 ---
 
-## Next Steps
+## See also
 
-1. **Run examples** - Try each module
-2. **Read the docs** - [STDLIB_COMPLETE_REFERENCE.md](STDLIB_COMPLETE_REFERENCE.md)
-3. **Build something** - Use what you learned
-4. **Check source** - [stdlib/](stdlib/) modules
-
----
-
-**Everything you need to build Web, Web3, and AI applications. No Python. No JavaScript. Just ASTRIXA.**
+- [AI primitives](AI_PRIMITIVES.md)
+- [Status reference](STATUS_REFERENCE.md) — the full feature list
+- [Runtime](../runtime/README.md) — providers, capabilities, every environment variable
+- [CLI reference](CLI_REFERENCE.md)

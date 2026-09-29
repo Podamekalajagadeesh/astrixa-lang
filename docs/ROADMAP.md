@@ -39,9 +39,10 @@ test, and the test asserts on behaviour rather than on a substring.
 
 ## Current status
 
-**Version:** 0.1.0 (pre-release)
-**Tests:** 90 compiler, 5 language server, 0 CLI
-**CI:** 4 jobs — compiler, language server, CLI, runtime — all gating
+**Version:** 0.2.0-dev (pre-release)
+**Tests:** 189 compiler (161 integration in `compiler/tests/`, 28 unit in
+`compiler/src/`), 5 language server, 0 CLI
+**CI:** 5 jobs — compiler, language server, CLI, runtime, playground — all gating
 **Coverage measurement:** none configured, so no coverage claim is made
 
 ---
@@ -67,12 +68,14 @@ WebAssembly validation while reporting success.
 
 ### Language
 
-Implemented: functions with untyped parameters, `let`, assignment, `if`/`else`,
-`while`, early `return`, `+ - * / %`, `== != < <= > >=`, `//` and `/* */`
-comments, `print`, `println`, and comparisons in conditions.
+Implemented: functions, `let`, assignment, `if`/`else`, `while`, `for i in a..b`
+(half-open), `break`/`continue`, arrays of integers, `+ - * / %`,
+`== != < <= > >=`, short-circuiting `&& || !`, `//` and `/* */` comments,
+optional `;`, `print`, `println`, `panic`, and comparisons in conditions.
 
-Types are inferred. There is nowhere to write one: `let x: i64 = 5` is a syntax
-error.
+Types are inferred, and may also be written: `fn f(n: int)` and `let t: int = 0`.
+The names that exist are `int`, `float`, `bool`, `string` and `array`, in any
+capitalisation. `let x: i64 = 5` is a syntax error.
 
 ### Standard library
 
@@ -133,8 +136,11 @@ call. It is why a live provider is opt-in behind an environment variable.
 - **CLI** (`astrixa-cli`) — `new`, `build`, `run`, `add`, `remove`, `list`,
   `templates`, `init`, `check`, `clean`
 - **Language server** — hover, completion, diagnostics, document symbols,
-  go-to-definition
-- **VS Code extension** — syntax highlighting and an LSP client
+  go-to-definition. Its analysis is textual: `lsp/` has no dependency on the
+  compiler crate, so it never type-checks and its diagnostics can disagree with
+  the compiler in both directions
+- **VS Code extension** — a real LSP client plus a TextMate grammar, ~420 lines.
+  Source only: no CI job builds or tests it, so it is not known to work
 - **Browser playground** (`playground/`) — the real compiler as WebAssembly,
   running in the page. Compiles, instantiates and runs there; nothing is
   uploaded. Static files, so any host serves it. Verified in headless Chrome by
@@ -150,17 +156,23 @@ The design exists as a document or a stub. None of it is callable.
 |---|---|---|
 | Module system | `compiler/src/loader.rs`, RFC 0003 | Resolves now, and `export` is enforced — but only integer logic crosses a module boundary, and the other `stdlib/*.ax` files do not parse |
 | Async/await | `rfcs/0002-async-model.md` (Draft) | no syntax, no runtime |
-| Smart contracts | `rfcs/0003-smart-contract-subset.md` | compiles only in the sense that the syntax is rejected; nothing emits EVM |
+| Smart contracts | `rfcs/0003-smart-contract-subset.md` | not built at all. `contract` is not a keyword, so contract-shaped source *compiles* by being walked past — see `docs/STATUS_REFERENCE.md`. Nothing emits EVM |
 | JSON, networking | `stdlib/json.ax`, `stdlib/net.ax` | interface sketches in files nothing parses. Calling them is a compile error |
 | Broader stdlib surface | `stdlib/*.ax` | 9 files declaring APIs with no host functions behind them. `web.ax` declares handlers as `handler: fn`, and the language has no function type |
 | Package registry | — | `add`/`remove`/`list` work against the local filesystem only. `--version` is recorded and ignored, because there is no registry to resolve it against |
 
-**Five of the eleven files in `examples/` do not compile**, because of typed
-parameters, array literals, `print` with several arguments, or a module that does
-not exist. They are listed in `KNOWN_UNCOMPILABLE_EXAMPLES` in
-`compiler/tests/wat_validity.rs`, and that test fails both when an unlisted
-example breaks and when a listed one starts compiling — so the gap is tracked
-rather than hidden. `main.ax` left the list when `import` started resolving.
+**All six files in `examples/` compile.** Five more live in `examples/wip/` and
+do not, because of field access, `U256`, `msg.sender`, or a module that does not
+exist. Each records what it is waiting on. They are listed in
+`KNOWN_UNCOMPILABLE_EXAMPLES` in `compiler/tests/wat_validity.rs`, and that test
+fails both when an unlisted example breaks and when a listed one starts compiling
+— so the gap is tracked rather than hidden. `main.ax` left the list when `import`
+started resolving.
+
+Separately, the 28 programs in the top-level `tests/` directory are run by
+nothing. Sixteen compile, twelve do not, and several of the failures are
+regressions the corpus is silently documenting rather than reports. The real
+tests are in `compiler/tests/*.rs`.
 
 ---
 
@@ -173,9 +185,12 @@ listening and logs · EVM bytecode generation · gas metering · native and
 contract compilation targets · HTTP server, routing, middleware, CORS · real
 Web3 RPC access · objects and field access · 64-bit integers · freeing array
 memory · closures and first-class functions · generics, traits ·
-pattern matching in practice · nullability · sum types · `try`/`catch` ·
-macros · concurrency · find-references in the LSP · debugger · profiler ·
-benchmark suite · performance regression testing · security audit
+nullability · sum types · `try`/`catch` · macros · concurrency ·
+find-references in the LSP · debugger · profiler · benchmark suite ·
+performance regression testing · security audit
+
+`match` is not on this list because it parses and lowers to an if/else chain;
+what it cannot do is a block body — `5 => { ... }` is a syntax error.
 
 ---
 
@@ -189,10 +204,12 @@ unblocks what.
 Done so far: `for` loops, `break`/`continue`, logical operators (`&&`, `||`,
 `!`) that short-circuit, arrays of integers, type annotations, an optional
 statement terminator, and imports that can be called without qualifying. Still
-missing: objects and field access, wider integers, string locals as values, and
-freeing array memory. Each of the five examples that do not compile is blocked on
-one of the first three, or on something no module defines;
-`compiler/tests/wat_validity.rs` names which, and fails if the list goes stale.
+missing: **objects and field access** — which is the blocker, because without
+`a.b` there is no `msg.sender` and no string-keyed `state` — then wider
+integers, string locals as values, and freeing array memory. Each of the five
+examples in `examples/wip/` is blocked on field access, on `U256`, or on a module
+that does not exist; `compiler/tests/wat_validity.rs` names which, and fails if
+the list goes stale.
 
 **2. Let text cross a function boundary — done for modules, not for functions**
 `import` now resolves, `export` is enforced, an imported function can be called
@@ -205,15 +222,46 @@ choosing a representation for text in a return value and a parameter, which is a
 language decision rather than a compiler one.
 
 **3. Correct the remaining docs**
-Done for the crypto naming and for `GAS_MODEL.md`, which is now marked
-historical. Still to audit: `AI_PRIMITIVES.md`, `CLI_REFERENCE.md`,
-`STDLIB_QUICKSTART.md` and `PACKAGE_MANAGER_TUTORIAL.md`, which predate the
-current toolchain. For each, either bring it in line or mark it historical —
-`docs/ROADMAP.md` and `docs/STATUS_REFERENCE.md` are the two that are load-bearing.
+Done: `runtime/README.md`, `docs/CLI_REFERENCE.md`, `docs/STATUS_REFERENCE.md`,
+`docs/PROJECT_STRUCTURE.md`, `examples/README.md`, the crypto naming,
+`GAS_MODEL.md` (marked historical), and the CHANGELOG's claim that the LSP shares
+the compiler pipeline — it does not.
+
+Still to audit: `AI_PRIMITIVES.md` (documents `ai.model`, `ai.infer` and
+`ai.tokenize`, none of which exist), `STDLIB_QUICKSTART.md` (uses `std::module`
+syntax, which is not the import syntax), `PACKAGE_MANAGER_TUTORIAL.md`,
+`docs/stdlib/web.md`, `docs/stdlib/web3.md`, and `TYPE_SYSTEM_INTRO.md` (points at
+`tests/test_type_system.ax`, which no longer compiles). For each, either bring it
+in line or mark it historical — `docs/ROADMAP.md` and `docs/STATUS_REFERENCE.md`
+are the two that are load-bearing.
 
 **4. Test depth**
-The CLI has no tests; the compiler's 90 cover the pipeline well and the LSP's 5
-cover the protocol. Add coverage measurement before making any coverage claim.
+The CLI has no tests; the compiler's 189 cover the pipeline well and the LSP's 5
+cover the protocol. The 28 programs in `tests/` are orphaned — nothing compiles
+them, and 12 of them fail. Either wire them into CI as a tracked baseline or
+delete them; an invisible corpus is neither. Add coverage measurement before
+making any coverage claim.
+
+Worth noting alongside this: a module that validates is not a module that is
+correct. `wat_validity.rs` ran `wasmparser::Validator` over every example and
+passed while both example packages compiled to functions that returned zero for
+every argument — a library whose every function was `0` looked exactly like a
+working one from the outside. Validity checks were necessary and not
+sufficient; the gap is now closed by requiring a body at all, but it is the shape
+of the blind spot to remember.
+
+A second instance of the same shape, and the reason the section is longer than
+the test count suggests. A local was in scope in every function declared after
+the one that bound it, because the checker removed a function's parameters on
+the way out and nothing else. Lowering depended on that: it decides between the
+one-value integer `print` and the two-value text one by asking what type an
+argument has, and it asked after checking finished, when the table still held
+the last function's locals. So the leak was load-bearing — fix the leak and
+`println(assessment)` in the flagship example stops compiling at all, because
+nothing can tell it is a host string. Each function's scope is now kept under
+its own name and lowering is told which function it is in. Worth remembering
+because the two halves looked unrelated, and only the flagship example's
+end-to-end run in CI connected them.
 
 **5. The Web3 story, decided honestly**
 Either reach a chain, or say plainly that the Web3 primitives are mocks. The

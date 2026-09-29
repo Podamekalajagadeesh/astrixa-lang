@@ -174,10 +174,10 @@ fn main {
   }
 }`,
   'This does not compile': `fn main {
-    // ` + "`for`" + ` loops are not implemented yet.
-    for i in 0..3 {
-      println(i)
-    }
+    // ` + "`i64`" + ` is not a type name. The five that exist are int, float,
+    // bool, string and array.
+    let x: i64 = 5
+    println(x)
 }`,
 };
 

@@ -1,675 +1,293 @@
-# 🛠️ ASTRIXA CLI Reference
+# ASTRIXA CLI Reference
 
-Complete command reference for the ASTRIXA package manager and runtime.
+The CLI is a thin project wrapper around `pipeline::compile_to_wat` — the same
+entry point the `astrixa` binary, the tests and the browser playground use. It
+compiles `src/main.ax` to WebAssembly text and can execute it.
 
----
-
-## Table of Contents
-
-1. [Project Commands](#project-commands)
-2. [Package Commands](#package-commands)
-3. [Runtime Commands](#runtime-commands)
-4. [Advanced Usage](#advanced-usage)
-5. [Configuration](#configuration)
-6. [Troubleshooting](#troubleshooting)
+There is **no package registry**. `add` and `remove` work against the local
+filesystem, and `--version` is recorded in the manifest and then ignored, because
+there is nothing to resolve it against. Everything below says what the command
+actually does.
 
 ---
 
-## Project Commands
+## Commands
+
+```
+Usage: astrixa <COMMAND>
+
+Commands:
+  new        Create a new ASTRIXA project
+  build      Build the current project
+  run        Build and run the current project
+  add        Add a package dependency
+  remove     Remove a package dependency
+  list       List the project's package dependencies
+  templates  List the available project templates
+  init       Initialize ASTRIXA project in current directory
+  check      Check the project for errors without building
+  clean      Remove build artifacts
+  help       Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help     Print help
+  -V, --version  Print version
+```
+
+A subcommand is required. The project root is found by walking up from the
+working directory until an `astrixa.toml` appears; a command that needs one
+fails with `Not in an ASTRIXA project (no astrixa.toml found)` if there is
+none.
+
+---
+
+## Project commands
+
+### `astrixa new <name>`
+
+Create a project directory named `<name>`, with `astrixa.toml`, `src/main.ax`
+and a `.gitignore`.
+
+```bash
+astrixa new demo
+astrixa new demo --template ai     # or -t ai
+```
+
+`--template` is one of `default` (the default), `lib`, `web3`, `ai` — see
+`astrixa templates` for their descriptions.
+
+```text
+✨ Creating new ASTRIXA project 'demo'
+   Template: Basic ASTRIXA application
+   Created astrixa.toml
+   Created src/main.ax
+   Created .gitignore
+
+✅ Project created successfully!
+
+Next steps:
+  cd demo
+  astrixa run
+```
+
+**Only the `default` template compiles as written.** `lib`, `web3` and `ai` use
+typed parameters, `import`, string locals and arithmetic on an array — none of
+which the language supports yet — so they are useful to read but not to run.
+`scripts` that exercise this end to end overwrite `src/main.ax` before building
+for exactly that reason.
 
 ### `astrixa init`
 
-Initialize a new ASTRIXA project.
+The same thing, in the current directory, with no name argument.
 
-**Usage:**
 ```bash
-astrixa init [project-name]
-```
-
-**Arguments:**
-- `project-name` (optional): Name of your project. Default: `my-project`
-
-**What it does:**
-- Creates directory structure
-- Generates `astrixa.toml` manifest
-- Creates `src/main.ax` template
-- Initializes empty dependencies
-
-**Examples:**
-```bash
-# Create a project named "my-app"
-astrixa init my-app
-
-# Create with default name
 astrixa init
-
-# Create in current directory
-astrixa init .
 ```
 
-**Output:**
-```
-✓ Initialized ASTRIXA project: my-app
-✓ Created astrixa.toml
-✓ Created src/main.ax
-```
+`init` takes **no positional argument**. `astrixa init my-project` is an error;
+use `new` for that.
 
-**Generated Files:**
-```
-astrixa.toml
-├── name = "my-app"
-├── version = "0.1.0"
-├── description = "A new ASTRIXA project"
-└── [dependencies]
+### `astrixa build`
 
-src/
-└── main.ax
-    └── fn main() { print("Hello, ASTRIXA!"); }
-```
+Compile `src/main.ax` to `build/<name>.wat`.
 
----
-
-## Package Commands
-
-### `astrixa install`
-
-Install a package from the registry.
-
-**Usage:**
 ```bash
-astrixa install <package> [version]
+astrixa build
+astrixa build --release          # -r
+astrixa build --output /tmp/x.wat  # -o
 ```
 
-**Arguments:**
-- `package` (required): Package name to install
-- `version` (optional): Specific version. Default: `latest`
+```text
+Compiling demo 0.1.0 (debug)
+   Parsing src/main.ax
+   Compiled /path/to/demo/build/demo.wat (1 functions)
+   Next Use 'astrixa run' to execute the workflow or run it with Node.js
 
-**What it does:**
-1. Fetches package from registry
-2. Verifies checksums
-3. Stores in `~/.astrixa/packages/<package>/`
-4. Updates `astrixa.lock`
-
-**Examples:**
-```bash
-# Install latest version
-astrixa install math
-
-# Install specific version
-astrixa install math 0.1.0
-
-# Install multiple packages
-astrixa install math
-astrixa install ai-tools
-astrixa install crypto-utils
+Finished debug in 0.00s
 ```
 
-**Output:**
+`--release` changes only the label. The compiler's constant folding, dead-code
+elimination and inlining passes always run and there is no flag to turn them
+off, so there is nothing else for a release build to do.
+
+### `astrixa check`
+
+Compile without writing output. It runs the same pipeline as `build` and stops
+before writing the file, so a `check` that passes cannot coexist with a `build`
+that emits an invalid module.
+
+```text
+Checking demo
+   Checked Syntax and types
+
+✅ No errors found
 ```
-📦 Installing math@latest...
-✓ Installed math@latest
-```
-
-**Updates:**
-```toml
-# astrixa.lock is created/updated:
-[packages]
-math = "0.1.0"
-```
-
-**Environment:**
-- Packages stored in: `~/.astrixa/packages/`
-- Lockfile created: `./astrixa.lock`
-- Manifest read: `astrixa.toml`
-
----
-
-### `astrixa list`
-
-List all installed packages.
-
-**Usage:**
-```bash
-astrixa list
-```
-
-**What it does:**
-- Reads `~/.astrixa/packages/`
-- Shows package name, version, description
-- Shows total count
-
-**Examples:**
-```bash
-# List installed packages
-astrixa list
-
-# Output with formatting:
-astrixa list --verbose
-
-# JSON output:
-astrixa list --json
-```
-
-**Output:**
-```
-📦 Installed ASTRIXA packages:
-
-  math v0.1.0
-    Basic math utilities for ASTRIXA
-
-  ai-tools v0.1.0
-    AI utilities for ASTRIXA
-
-  crypto-utils v0.1.0
-    Cryptocurrency utility functions
-
-Total: 3 package(s)
-```
-
-**Options (Future):**
-- `--verbose` - Show more details
-- `--json` - Output as JSON
-- `--sort` - Sort by name/version/date
-
----
-
-### `astrixa remove`
-
-Uninstall a package. (Planned feature)
-
-**Usage:**
-```bash
-astrixa remove <package>
-```
-
-**Examples:**
-```bash
-# Remove a package
-astrixa remove math
-
-# Remove with confirmation
-astrixa remove math --force
-```
-
----
-
-### `astrixa search`
-
-Search for packages. (Planned feature)
-
-**Usage:**
-```bash
-astrixa search <query>
-```
-
-**Examples:**
-```bash
-# Search for math packages
-astrixa search math
-
-# Search with filters
-astrixa search --category defi
-astrixa search --author official
-```
-
----
-
-## Runtime Commands
 
 ### `astrixa run`
 
-Execute an ASTRIXA program.
+Build the project, then execute the result with Node.
 
-**Usage:**
 ```bash
-astrixa run <file.ax> [mode]
+astrixa run
 ```
 
-**Arguments:**
-- `file.ax` (required): ASTRIXA source file to run
-- `mode` (optional): Execution mode. Default: `--vm`
+`run` takes no file argument and no mode flag. It always runs the current
+project's `src/main.ax`; to run a single file, use the compiler directly and
+then `runtime/run.js`.
 
-**Modes:**
-- `--vm` - Use bytecode Virtual Machine (faster, default)
-- `--interp` - Use interpreter (slower, debugging)
+It needs the `wabt` npm package, because the compiler emits WebAssembly *text*
+and Node executes *binary*:
 
-**What it does:**
-1. Reads the source file
-2. Tokenizes (lexical analysis)
-3. Parses (syntax analysis)
-4. Compiles to bytecode or interprets
-5. Executes program
+```text
+Error: Running a program needs the `wabt` package, and Node cannot find it.
+Install it in this project:
 
-**Examples:**
-```bash
-# Run with default VM mode
-astrixa run src/main.ax
+    npm install --save-dev wabt
 
-# Run with interpreter
-astrixa run src/main.ax --interp
-
-# Run specific file
-astrixa run examples/defi_portfolio_demo.ax
-
-# Run tests
-astrixa run tests/math_test.ax
+(Node resolves it from the project directory, so installing it globally is not enough.)
 ```
 
-**Output:**
-Program output is printed directly:
-```
-Hello, ASTRIXA!
-```
+The embedded runner provides the six print forms, `len`, `string_eq`, `panic`
+and the three `ai.*` functions, and nothing else — no math, time, crypto, web3,
+`fs` or `exit`. `ai.classify` always answers `positive` there, with no
+environment variable to change it. A program needing more fails with a message
+naming the missing import. For the full host, use `node runtime/run.js`.
 
-**Performance:**
-```bash
-# VM mode (default) - recommended for production
-astrixa run app.ax              # ~0.1ms
+### `astrixa clean`
 
-# Interpreter mode - useful for debugging
-astrixa run app.ax --interp     # ~1ms
-```
-
-**Error Handling:**
-```bash
-# Compilation error
-$ astrixa run bad_syntax.ax
-Error: Expected identifier at line 5
-Exit code: 1
-
-# Runtime error
-$ astrixa run divide_zero.ax
-Error: Division by zero
-Exit code: 1
-```
+Remove `build/`.
 
 ---
 
-## Advanced Usage
+## Package commands
 
-### Multi-File Projects
+These three exist and work. They are not a package manager in the usual sense,
+and they are the part of this CLI most likely to change.
 
-**Structure:**
-```
-my-project/
-├── astrixa.toml
-├── src/
-│   ├── main.ax
-│   ├── utils.ax
-│   └── helpers.ax
-└── tests/
-    └── test.ax
-```
+### `astrixa add <package>`
 
-**Main file with imports:**
-```javascript
-import "math"
-import "utils"
+Record the dependency in `astrixa.toml`, then look for `<package>.ax` in three
+places:
 
-fn main() {
-    let result = add(10, 20);
-    print(result);
-}
-```
+1. `../stdlib/`
+2. the project's `modules/`
+3. `/usr/local/lib/astrixa/modules`
 
-**Run main:**
+Found, it is copied into `modules/`. Not found, a skeleton module is written
+instead and the command says so:
+
 ```bash
-astrixa run src/main.ax
+astrixa add math --version 1.0.0
 ```
 
----
+```text
+Adding package 'math'
+   Added math = "1.0.0"
+   Warning: Package not found locally
+   Creating module skeleton...
+   Created Skeleton created at modules/math.ax
 
-### Using Multiple Packages
+   Note: Package registry support is planned.
+   Add your module implementation at modules/math.ax.
 
-**astrixa.toml:**
-```toml
-name = "my-defi-app"
-version = "1.0.0"
-description = "My DeFi application"
-
-[dependencies]
-math = "0.1.0"
-ai-tools = "0.1.0"
-crypto-utils = "0.1.0"
+✅ Added math v1.0.0
 ```
 
-**Installation:**
-```bash
-astrixa install math
-astrixa install ai-tools
-astrixa install crypto-utils
+`--version` is written to the manifest and otherwise discarded. Nothing reads
+`modules/` during a build, so an added module is inert until the compiler is
+taught to load it — `import` resolution currently searches beside the source
+file, its `stdlib/`, and three parent directories, and not `modules/`.
+
+### `astrixa remove <package>`
+
+Remove the dependency from the manifest and delete its file from `modules/`.
+
+### `astrixa list`
+
+Print the manifest's dependencies. Takes no flags.
+
+```text
+Dependencies:
+  math = 1.0.0
 ```
-
-**Usage in code:**
-```javascript
-import "math"
-import "ai-tools"
-import "crypto-utils"
-
-fn main() {
-    let sum = add(5, 3);
-    let sentiment = analyze_sentiment("bullish");
-    let gas = calculate_gas(50, 10);
-}
-```
-
----
-
-### Reproducible Builds
-
-**First time:**
-```bash
-astrixa init my-app
-astrixa install math       # Creates astrixa.lock with math = "0.1.0"
-astrixa run src/main.ax    # Result A
-```
-
-**Later (different machine):**
-```bash
-# astrixa.lock already exists
-git clone <repo>
-astrixa run src/main.ax    # Result A (same!)
-```
-
-**astrixa.lock ensures:**
-- Same packages across machines
-- Same versions every time
-- Reproducible builds
-- Team consistency
 
 ---
 
 ## Configuration
 
-### astrixa.toml Structure
+### `astrixa.toml`
 
 ```toml
-# Project metadata
+[package]
 name = "my-project"
 version = "0.1.0"
-description = "My awesome project"
-author = "Your Name"
+authors = []
 license = "MIT"
 
-# Dependencies (exact versions only)
 [dependencies]
-math = "0.1.0"
-ai-tools = "0.1.0"
+math = "1.0.0"
 
-# Build settings (future)
-[build]
-target = "vm"              # vm or wasm
-optimize = false
+[dev-dependencies]
 ```
 
-### .astrixa Directory Structure
+`[package]` is **required**, and `name` and `version` are required within it.
+`description`, `authors` and `license` are optional. A manifest that puts
+`name` and `version` at the top level instead will not load — which is the shape
+the two directories under `examples/` still use.
 
-```
-~/.astrixa/
-├── packages/              # Installed packages
-│   ├── math/
-│   │   ├── astrixa.toml
-│   │   └── src/
-│   │       └── index.ax
-│   └── ai-tools/
-│       ├── astrixa.toml
-│       └── src/
-│           └── index.ax
-└── config.toml           # Global config (future)
-```
+There is no `astrixa.lock`. Nothing in this repository writes one.
 
-### Environment Variables
+### Module resolution
 
-```bash
-# Set packages directory
-export ASTRIXA_PACKAGES=~/.astrixa/packages
+`import "math"` resolves beside the file being compiled, in its `stdlib/`, and
+in up to three parent directories — so `astrixa src/app.ax` and
+`astrixa ../src/app.ax` find the same modules regardless of the shell's working
+directory. It does not search `modules/`.
 
-# Set registry URL
-export ASTRIXA_REGISTRY=https://registry.astrixa.org
+---
 
-# Set execution mode
-export ASTRIXA_MODE=vm
-```
+## Exit codes
+
+`0` on success, `1` on any error: no arguments, no project, a compile failure,
+a missing `wabt`, or a runtime error from the program. The CLI does not
+distinguish them.
 
 ---
 
 ## Troubleshooting
 
-### Problem: "Command not found: astrixa"
+**`Command not found: astrixa`**
 
-**Solution 1: Build from source**
 ```bash
-cd compiler
-cargo build --release
+cd compiler && cargo build --release
 cp target/release/astrixa /usr/local/bin/
 ```
 
-**Solution 2: Add to PATH**
-```bash
-export PATH="$PATH:/workspaces/astrixa-lang/compiler/target/debug"
-```
+There is also `scripts/install.sh`, which does this and optionally installs the
+language server. It is not covered by CI and its closing banner advertises
+`astrixa init my-project`, which does not work — `init` takes no argument.
+
+**`Not in an ASTRIXA project (no astrixa.toml found)`**
+
+`cd` into the project first. Every command except `new` and `templates` resolves
+the project root by walking up from the working directory.
+
+**`Module 'x' not found in search paths`**
+
+The error lists the directories searched. `x.ax` has to be in one of them —
+usually beside the source file or in a `stdlib/`. If you used `astrixa add`, note
+that it writes to `modules/`, which is not searched.
+
+**A template project does not build**
+
+`lib`, `web3` and `ai` are written against a language larger than this one.
+Replace `src/main.ax` with an example from `examples/`, which all compile.
 
 ---
 
-### Problem: "Cannot find module 'math'"
+## See also
 
-**Cause:** Package not installed
-
-**Solution:**
-```bash
-# Install the package
-astrixa install math
-
-# Verify installation
-astrixa list
-
-# Check location
-ls ~/.astrixa/packages/math/
-```
-
----
-
-### Problem: "Division by zero" panic
-
-**Cause:** Code bug
-
-**Solution:**
-```javascript
-// Add validation
-fn safe_divide(a: int, b: int) -> int {
-    if b == 0 {
-        print("Error: Cannot divide by zero");
-        return 0;
-    }
-    return divide(a, b);
-}
-```
-
----
-
-### Problem: Import fails with "local file"
-
-**Cause:** Trying to use non-existent local file
-
-**Solution:**
-```javascript
-// Instead of:
-import "utils"           // Won't work if not in packages
-
-// Use package:
-import "utils"           // Install: astrixa install utils
-
-// Or create local file:
-// utils.ax
-// then: import "utils"
-```
-
----
-
-### Problem: Lockfile conflicts in git
-
-**Prevention:**
-```bash
-# Commit lockfile with code
-git add astrixa.lock
-git commit -m "Update dependencies"
-
-# Or treat as local config
-echo "astrixa.lock" >> .gitignore
-```
-
----
-
-### Problem: "Different versions on different machines"
-
-**Cause:** No lockfile or old lockfile
-
-**Solution:**
-```bash
-# Ensure astrixa.lock is in git
-git add astrixa.lock
-
-# Update if needed
-astrixa install math 0.2.0    # Updates astrixa.lock
-git add astrixa.lock
-git commit -m "Update math to 0.2.0"
-
-# Other machines automatically get same versions
-git pull
-astrixa run src/main.ax       # Uses versions from astrixa.lock
-```
-
----
-
-## Command Cheatsheet
-
-```bash
-# Initialize project
-astrixa init my-app
-
-# Install packages
-astrixa install math
-astrixa install ai-tools
-
-# List packages
-astrixa list
-
-# Run program
-astrixa run src/main.ax
-astrixa run src/main.ax --interp
-
-# Check package info
-astrixa list | grep math
-
-# View dependencies
-cat astrixa.toml
-cat astrixa.lock
-
-# Check installed location
-ls ~/.astrixa/packages/math/
-cat ~/.astrixa/packages/math/astrixa.toml
-```
-
----
-
-## Performance Tips
-
-### Use VM mode for production
-```bash
-# Fast (default)
-astrixa run app.ax
-
-# Slow (for debugging)
-astrixa run app.ax --interp
-```
-
-### Optimize package imports
-```javascript
-// ✓ Good - Import once
-import "math"
-
-let a = add(1, 2);
-let b = multiply(3, 4);
-let c = divide(a, b);
-
-// ✗ Inefficient - Multiple imports (if supported)
-import "math"
-import "math"
-import "math"
-```
-
-### Cache packages locally
-```bash
-# First run (downloads)
-astrixa install math       # ~1s
-
-# Subsequent runs (cached)
-astrixa run app.ax         # ~0.1s
-```
-
----
-
-## Future Features
-
-```bash
-# Planned commands (not yet available)
-
-# Publish your package
-astrixa publish
-
-# Search for packages
-astrixa search defi
-
-# View package info
-astrixa info math
-
-# Update packages
-astrixa update math
-
-# Run tests
-astrixa test
-
-# Build for WASM
-astrixa build --target wasm
-
-# Lint code
-astrixa lint
-
-# Format code
-astrixa fmt
-```
-
----
-
-## Getting Help
-
-```bash
-# Show help
-astrixa --help
-astrixa -h
-
-# Show version
-astrixa --version
-astrixa -v
-
-# Report issues
-# GitHub: https://github.com/astrixa/astrixa-lang/issues
-```
-
----
-
-## Exit Codes
-
-```
-0    - Success
-1    - General error
-2    - Compilation error
-3    - Runtime error
-4    - Package not found
-5    - Invalid arguments
-```
-
----
-
-**Last Updated:** January 4, 2026
-**ASTRIXA Version:** 0.1.0
+- [Status reference](STATUS_REFERENCE.md) — what the package manager can and
+  cannot do
+- [Roadmap](ROADMAP.md) — step 5, deciding the Web3 story
+- [Package manager design](PACKAGE_MANAGER.md)

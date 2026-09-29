@@ -1,244 +1,165 @@
 # AI-Native Primitives
 
-The ASTRIXA language includes AI as a first-class language feature, not relegated to libraries. This enables native, deterministic AI operations in smart contracts and applications.
+The `ai.*` builtins are compiled to WebAssembly imports and answered by whichever
+provider the runtime selects. There are **three** of them, and every other function
+this file used to describe does not exist.
 
-## Overview
+| Builtin | Signature | Returns |
+|---|---|---|
+| `ai.generate(text)` | `(ptr, len) -> ptr` | generated text |
+| `ai.classify(text)` | `(ptr, len) -> ptr` | one label |
+| `ai.embed(text)` | `(ptr, len) -> ptr` | an embedding, as bracketed vector text |
 
-AI operations are accessed through the `ai` namespace with four primary methods:
-- `ai.model(name)` - Load or create an AI model
-- `ai.infer(model, input)` - Run inference on a model
-- `ai.embed(text)` - Generate vector embeddings
-- `ai.tokenize(text)` - Split text into tokens
+`ai.model(name)`, `ai.infer(model, text)` and `ai.tokenize(text)` are **compile
+errors**:
 
-## API Reference
-
-### ai.model(name: string) → string
-
-Loads or retrieves an AI model by name.
-
-**Supported Models:**
-- `"sentiment"` - Sentiment analysis (positive/negative/neutral)
-- `"classifier"` - General text classification
-- `"embedding"` - Text-to-vector conversion
-- `"ner"` - Named entity recognition
-- `"qa"` - Question answering
-
-**Example:**
-```astrixa
-let m = ai.model("sentiment");
+```text
+TypeError in app.ax:0
+no function named 'ai.model'. It is neither a stdlib function nor one brought in by
+an `import`; the stdlib modules are: ai, web3, fs
 ```
 
-### ai.infer(model: string, input: string) → AIResult
+`stdlib/ai.ax` is a design sketch describing the wider API. It does not parse, and
+`import "ai"` does not work — the AI functions are host builtins, not a module.
 
-Runs inference on a model with the given input text.
+---
 
-**Returns:** An `AIResult` object with `label` (string) and `score` (number) properties.
+## Two things to know before writing any of this
 
-**Example:**
-```astrixa
-let result = ai.infer(ai.model("sentiment"), "I love this!");
-print(result);  // Output: positive: 0.92
-```
+**1. An AI result is a host string, not a value you can hold.** `ai.classify`
+returns one pointer to a NUL-terminated buffer in host memory, where a string
+*literal* in your program is a `(ptr, len)` pair. A local holds one slot, so
+storing one does not work. Pass it straight to `print`, or compare it against a
+literal where the compiler can ask the host for its length first.
 
-### ai.embed(text: string) → array
-
-Generates a vector embedding for the given text.
-
-**Returns:** Array of numbers representing the embedding
-
-**Example:**
-```astrixa
-let embedding = ai.embed("ASTRIXA language");
-print(len(embedding));  // Outputs embedding dimension
-```
-
-### ai.tokenize(text: string) → array
-
-Splits text into tokens.
-
-**Returns:** Array of strings (tokens)
-
-**Example:**
-```astrixa
-let tokens = ai.tokenize("Hello world");
-print(tokens);  // ["hello", "world"]
-```
-
-## Determinism Guarantee
-
-AI operations in ASTRIXA are **deterministic**, making them safe for blockchain smart contracts:
-
-1. **No floating-point randomness**: All AI operations use heuristic algorithms with deterministic outputs
-2. **Hash-based embeddings**: Embeddings are computed from text hash, ensuring reproducibility
-3. **Keyword matching**: Sentiment and classification use rule-based keyword matching, not neural networks
-4. **Simple algorithms**: Tokenization uses basic whitespace splitting
-
-This means:
-- Same input always produces same output
-- Results are reproducible across different machines
-- Safe for contract state transitions and deterministic execution
-
-## Type System
-
-### AIResult Type
-
-Returned by `ai.infer()`, contains:
-- `label` (string): The predicted label/classification
-- `score` (number): Confidence score (0.0 to 1.0)
-
-**Type checking:**
-```astrixa
-let result = ai.infer(ai.model("sentiment"), "Hello");
-print(type(result));  // Outputs: "ai_result"
-```
-
-## Example: Sentiment Analysis Contract
+That is why every example here compares the verdict inline:
 
 ```astrixa
-contract SentimentAnalyzer {
-    state: ["last_sentiment"]
-    
-    fn analyze(text: string) {
-        let result = ai.infer(ai.model("sentiment"), text);
-        state["last_sentiment"] = result.label;
-        emit("SentimentAnalyzed", result);
-    }
-    
-    fn get_last() {
-        return state["last_sentiment"];
-    }
+fn main {
+  let base = 90
+  let assessment = ai.classify("routine payroll transfer to a known payee")
+
+  let flagged = 0
+  if assessment != "positive" {
+    flagged = 1
+  }
+
+  let score = base - flagged * 30
+  println(assessment)
+  println(score)
 }
 ```
 
-## Example: Semantic Search
+**2. Determinism depends on the environment, and the runtime tells you which.**
+With no API key the answers are constants from the runtime process, so the same
+input always produces the same output. With a key set, the same call goes to a
+model and the output is neither deterministic nor offline. The runtime prints
+which one answered *before* your program runs:
+
+```
+🧠 AI provider: mock (no ASTRIXA_AI_API_KEY set; answers are constants from this process)
+```
+
+That banner is the only reliable way to tell a real verdict from a constant in a
+transcript.
+
+---
+
+## `ai.classify(text)`
+
+Returns one label from `ASTRIXA_AI_CLASSIFY_LABELS`, which defaults to
+`positive,negative,neutral`. An answer outside the configured set is an error, not
+a silent pass-through — a verdict your program cannot interpret would otherwise
+quietly take the other branch of a comparison.
 
 ```astrixa
-fn find_similar(query: string, documents: array) {
-    let query_embedding = ai.embed(query);
-    
-    // Compare embeddings (simplified cosine similarity)
-    let best_match = null;
-    let best_score = -1.0;
-    
-    for doc in documents {
-        let doc_embedding = ai.embed(doc);
-        // In real implementation, compute cosine similarity
-        // For now, just track matches
-    }
-    
-    return best_match;
+// Change ASTRIXA_AI_MOCK_CLASSIFY, or point at a real provider, and the score
+// below changes with it. That is the property worth testing.
+fn should_approve(score) {
+  if score > 75 {
+    return 1
+  }
+  return 0
+}
+
+fn main {
+  let assessment = ai.classify("routine payroll transfer to a known payee")
+  let score = 90
+  let flagged = 0
+  if assessment != "positive" {
+    flagged = 1
+  }
+  println(assessment)
+  println(should_approve(score - flagged * 30))
 }
 ```
 
-## Example: Text Classification
+## `ai.generate(text)`
 
-```astrixa
-fn classify_content(text: string) {
-    let model = ai.model("classifier");
-    let result = ai.infer(model, text);
-    
-    if result.score > 0.8 {
-        print("High confidence: " + result.label);
-    } else {
-        print("Low confidence: " + result.label);
-    }
-}
+Returns generated text. With no provider it echoes the prompt back through a
+template, so it is still useful for testing the plumbing.
+
+## `ai.embed(text)`
+
+Returns a bracketed vector as text — `[0.1, 0.2, 0.3]`. It is text, not an array:
+there is no array of numbers to index, because a string is a `(ptr, len)` pair and
+an element holds one slot. A real provider returns a real vector, which this
+language still cannot hold.
+
+---
+
+## Where the answers come from
+
+Set `ASTRIXA_AI_API_KEY` and the three builtins call an OpenAI-compatible
+endpoint instead:
+
+```bash
+ASTRIXA_AI_API_KEY=sk-... \
+ASTRIXA_AI_BASE_URL=https://api.openai.com/v1 \
+node runtime/run.js program.wasm
 ```
 
-## Performance Characteristics
+| Variable | Default | Effect |
+|---|---|---|
+| `ASTRIXA_AI_API_KEY` | unset | unset ⇒ the local mock |
+| `ASTRIXA_AI_BASE_URL` | `https://api.openai.com/v1` | any OpenAI-compatible endpoint |
+| `ASTRIXA_AI_MODEL` | `gpt-4o-mini` | for `generate` |
+| `ASTRIXA_AI_EMBED_MODEL` | `text-embedding-3-small` | for `embed` |
+| `ASTRIXA_AI_CLASSIFY_LABELS` | `positive,negative,neutral` | an answer outside this set is an error |
+| `ASTRIXA_AI_TIMEOUT_MS` | `15000` | |
+| `ASTRIXA_AI_MOCK_CLASSIFY` | `positive` | the mock's verdict |
+| `ASTRIXA_AI_MOCK_GENERATE` | quotes the prompt back | the mock's generated text |
 
-| Operation | Time Complexity | Space Complexity |
-|-----------|-----------------|------------------|
-| model() | O(1) | O(1) |
-| infer() | O(n) where n = text length | O(1) |
-| embed() | O(n) where n = text length | O(k) where k = embedding dim |
-| tokenize() | O(n) where n = text length | O(m) where m = token count |
+**A configured provider never falls back to the local answers.** A transport
+error, a non-2xx, or a body that is not JSON raises an error and the program
+fails. A workflow must not approve a transaction on a verdict the runtime
+invented and leave a transcript that looks like a real one.
 
-## Integration with Gas Model
+Under `runtime/run_secure.js` a live call additionally needs
+`ASTRIXA_ALLOW_NETWORK=1`, since reaching a hosted model is outbound network
+access. That is checked per request, so a program without the capability fails at
+the call that would have left the machine — and no decision is printed.
 
-AI operations have assigned gas costs:
-- `ai.model()` - 10 gas
-- `ai.infer()` - 50 gas
-- `ai.embed()` - 100 gas
-- `ai.tokenize()` - 30 gas
+---
 
-These ensure AI contracts don't consume excessive computation.
+## Not implemented
 
-## Future Extensions
+- ❌ `ai.model`, `ai.infer`, `ai.tokenize`, `ai.sentiment`
+- ❌ An `AIResult` type, a confidence score, or field access on a result
+- ❌ `type(x)` — there is no reflection
+- ❌ A local model without an OpenAI-compatible gateway (Ollama, llama.cpp)
+- ❌ Streaming responses, fine-tuning, embeddings as numbers
+- ❌ Multi-modal input
 
-### 1. Remote AI Backend
-```rust
-// Future: Support calling remote AI services with deterministic caching
-let result = ai.infer_remote("openai:gpt4", prompt);
-```
+Gas costs were specified here once. There is no gas metering — it measured an
+interpreter that has since been removed, and `GAS_MODEL.md` is kept as a
+historical record.
 
-### 2. Fine-tuned Models
-```rust
-// Future: Load fine-tuned models
-let model = ai.model("custom:sentiment_finance");
-```
+---
 
-### 3. Multi-modal AI
-```rust
-// Future: Support image, audio, and multimodal inputs
-let result = ai.infer(model, image);
-```
+## See also
 
-### 4. Proof-of-Inference
-```rust
-// Future: Generate cryptographic proofs of AI execution
-let proof = ai.prove_infer(model, input);
-```
-
-## Best Practices
-
-1. **Cache model loads**: Load models once and reuse
-   ```astrixa
-   let model = ai.model("sentiment");  // Load once
-   let r1 = ai.infer(model, text1);
-   let r2 = ai.infer(model, text2);
-   ```
-
-2. **Check confidence scores**: Don't blindly trust results
-   ```astrixa
-   if result.score < 0.5 {
-       return error("Inconclusive result");
-   }
-   ```
-
-3. **Monitor gas usage**: AI operations are expensive
-   ```astrixa
-   // Check remaining gas before intensive operations
-   ```
-
-4. **Use deterministic models**: Always prefer rule-based over learned models in contracts
-   - Good: Keyword-based sentiment analysis
-   - Risky: Neural network inference without proofs
-
-## Limitations
-
-- No neural network execution (for determinism)
-- No image/audio input (text-only)
-- No GPU acceleration (deterministic CPU only)
-- Embeddings limited to 128 dimensions
-- Token limit of 10,000 tokens per call
-
-## Error Handling
-
-```astrixa
-fn safe_infer(model_name: string, text: string) {
-    try {
-        let m = ai.model(model_name);
-        let result = ai.infer(m, text);
-        print(result);
-    } catch (error) {
-        print("Error: " + error);
-    }
-}
-```
-
-## See Also
-
-- [Gas Model Documentation](GAS_MODEL.md)
-- [Smart Contracts Guide](CONTRACT_GUIDE.md)
-- [Language Reference](LANGUAGE_REF.md)
+- [Status reference](STATUS_REFERENCE.md) — the full builtin list
+- [Runtime](../runtime/README.md) — providers, capabilities, environment
+- [The primary example](../examples/ai_transaction_approval.ax) — a working
+  program whose decision follows the classifier's answer

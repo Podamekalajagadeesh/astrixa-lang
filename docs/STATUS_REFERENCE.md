@@ -1,6 +1,12 @@
 # ASTRIXA Status Reference — What Works, What Doesn't
 
-Use this document to understand the current state of each ASTRIXA feature. Last updated: v0.1.0 Alpha (January 2026).
+Use this document to understand the current state of each ASTRIXA feature. Last
+updated: v0.2.0-dev.
+
+Every claim below was checked against the code. Where a feature is described as
+working, a test exercises it and CI runs that test. Where it is described as
+missing, there is a reason. `docs/ROADMAP.md:23` has the commands to re-verify
+any of it yourself.
 
 ---
 
@@ -8,16 +14,16 @@ Use this document to understand the current state of each ASTRIXA feature. Last 
 
 | Feature | Status | Production Ready? | Notes |
 |---------|--------|-------------------|-------|
-| **Core Language** | ✅ Working | ⚠️ Experimental | Functions, variables, control flow |
-| **Type System** | ✅ Complete | ✅ Yes | Static typing with inference |
+| **Core Language** | ✅ Alpha | ⚠️ Experimental | Functions, variables, control flow, loops, arrays |
+| **Type System** | ✅ Working | ⚠️ Alpha | Static typing with inference; no generics, no structs |
 | **WebAssembly** | ✅ Working | ✅ Yes | Full compilation pipeline |
-| **Standard Library** | ✅ Partial | ⚠️ Basic only | AI, Web3, crypto, JSON modules |
-| **Smart Contracts** | ✅ Proof-of-Concept | ❌ No | Basic functionality, not audited |
-| **AI Operations** | ✅ Mock/Deterministic | ⚠️ Limited | No real LLM integration yet |
-| **Web Server Runtime** | 🚧 In Development | ❌ No | Framework designed, not implemented |
-| **Package Manager** | ⚠️ Local only | ❌ No | `add`/`remove`/`list` work; no registry |
-| **VS Code Extension** | ✅ Basic | ✅ Yes | Syntax highlighting, basic LSP |
-| **Language Server (LSP)** | ✅ Working | ⚠️ Limited | Hover, completion, diagnostics, symbols, go-to-definition |
+| **Standard Library** | ✅ Partial | ⚠️ Basic only | 29 host builtins; 2 of 11 `.ax` modules parse |
+| **Smart Contracts** | 🚧 Not implemented | ❌ No | No `contract`, no `state`, no `msg.sender`, no EVM |
+| **AI Operations** | ✅ Mock + live provider | ⚠️ Limited | OpenAI-compatible; mock when offline, and it says so |
+| **Web Server Runtime** | 🚧 Not implemented | ❌ No | Design only; `stdlib/web.ax` does not parse |
+| **Package Manager** | ⚠️ Local only | ❌ No | `add`/`remove`/`list` work; no registry, version ignored |
+| **VS Code Extension** | 🚧 Source only | ❌ No | ~420 lines; no CI job builds or tests it |
+| **Language Server (LSP)** | ✅ Working | ⚠️ Limited | Hover, completion, diagnostics, symbols, go-to-definition — all textual |
 
 ---
 
@@ -25,7 +31,8 @@ Use this document to understand the current state of each ASTRIXA feature. Last 
 
 ### What's Implemented
 
-- **Functions** (`fn name(params) { ... }`), with untyped parameters
+- **Functions** (`fn name(params) { ... }`). Parameters may be annotated or left
+  to inference; the parentheses are optional
 - **Variables** (`let x = 10`) and assignment (`x = 2`)
 - **Control Flow** — `if`/`else`, `while`, and `for i in a..b { }`. The range is
   half-open, so `0..4` runs four times
@@ -51,12 +58,12 @@ Use this document to understand the current state of each ASTRIXA feature. Last 
 - **Comments** (single-line `//`, multi-line `/* */`)
 - **Booleans and `if`/`while` conditions** — the result of a comparison
 - **Early `return`** from any function
-- **`import`** — a bare module name is parsed and ignored; see the caveat below
+- **`panic("message")`** — aborts with a message
+- **`import`** — resolves a module and inlines its functions; see the caveat
+  below
 
 ### What's NOT Implemented
 
-- ❌ Type annotations on locals or parameters (`let x: i64 = 5` is a syntax error).
-  Types are inferred; there is nowhere to write one.
 - ❌ `&&` and `||` do not return the operands as some languages do; both produce
   0 or 1
 - ❌ No `else if` chain sugar, and no labelled `break`/`continue` — there is no
@@ -78,17 +85,27 @@ Use this document to understand the current state of each ASTRIXA feature. Last 
 - ❌ The array allocator never frees. Memory is handed out and not returned, so
   allocating in a loop grows the heap until it runs out. It does call
   `memory.grow`, so it will not silently corrupt anything first
-- ❌ Array literals — `[1, 2, 3]` is a syntax error
-- ❌ Functions as values. `twice(inc, 5)` is now **rejected at compile time** with
-  a message saying so. It used to pass the type check and then produce a module
+- ❌ `let x: i64 = 5` and `u64`/`u256` — `i64` is an unknown type name. The names
+  that exist are `int`, `float`, `bool`, `string`, `array`
+- ❌ `len` on a string literal. A literal is a `(ptr, len)` pair and `len` takes
+  one pointer; the length is already known at compile time. `len` on a string the
+  host returned does work
+- ❌ `println` of an array. The print builtins take a string or an integer
+- ❌ Functions as values. `twice(inc, 5)` is **rejected at compile time** with a
+  message saying so. It used to pass the type check and then produce a module
   that failed WebAssembly validation, because the checker has no function type to
   compare a callee against and lowering emitted a call to a function nobody had
-  declared.
-- ❌ Async/await (RFC approved, not implemented)
+  declared
+- ❌ Async/await (RFC 0002 is still a Draft; no syntax, no runtime)
 - ❌ Closures with captured state
 - ❌ Higher-order type system (generics, traits)
-- ❌ Pattern matching, though `match` parses
-- ❌ Exception handling (`try`/`catch`)
+- ❌ `match` with a block body. `match x { 5 => println(1) _ => println(2) }`
+  parses and compiles; `5 => { println(1) }` is a syntax error
+- ❌ `try`/`catch`. The syntax parses and the try body runs, but control is never
+  transferred out of a WASM call, so the catch body is only ever reached as dead
+  code. A real implementation needs an exception-handling proposal, or panics
+  lowered to a status code and tail-dispatched in the caller
+- ❌ `contract`, `state`, `msg.sender`. See below — the keyword is not recognised
 - ❌ Macros
 
 ### Two caveats worth reading before trusting an example
@@ -115,6 +132,37 @@ survive being stored. A string can be passed in an argument position or compared
 against a literal; binding one with `let` and using it later does not work. The
 shipped example compares the classifier's verdict inline for this reason.
 
+**`contract` is not a keyword, and contract syntax is a compile error.** This used
+to be worse than an error: the parser skipped unrecognised top-level tokens, so
+`contract C { fn transfer() {...} }` compiled to the same module as writing `fn
+transfer` at the top level, with no contract and no complaint. It now fails with a
+message saying the contract language is absent:
+
+```text
+SyntaxError in app.ax:1
+'contract' cannot start a declaration
+help: there is no contract language: 'contract', 'state' and 'msg.sender' are not
+implemented, so a contract body is not read as declarations. The examples that
+need them are in examples/wip/, each with what it waits on
+```
+
+Inside a contract body, `state balance: u256` is a type error (`balance` is not
+defined) and `msg.sender` is a syntax error (`a.b` is module access, so the parser
+expects `(` after the module name). The five examples that want these are
+quarantined in [`examples/wip/`](../examples/wip/README.md), each with the
+specific thing it is waiting on, and `KNOWN_UNCOMPILABLE_EXAMPLES` in
+`compiler/tests/wat_validity.rs` fails if that list goes stale in either
+direction.
+
+**A function written with a return type annotation does not compile.** The
+language lets a *parameter* be annotated (`fn add(a: int, b: int)`) but has no
+`-> type` syntax for a return, and `-> int` is a natural thing to reach for. That
+too used to compile: the parser found `->` where the body should start, produced
+an empty body, and skipped the rest as unrecognised tokens, so every such
+function compiled to `i32.const 0; return`. Both example packages are written
+that way, and between them twelve functions returned zero. Requiring a body turns
+that into an error that names the annotation.
+
 ### Limitations
 
 - **No recursion limit checks** — Deep recursion can overflow the stack
@@ -126,31 +174,51 @@ shipped example compares the classifier's verdict inline for this reason.
 
 ## ✅ Type System
 
-### What's Complete
+### What works
 
-- **Static Type Checking** — All type errors caught at compile time
-- **Type Inference** — Automatic type detection from literals
-- **Core Types**: `Int`, `String`, `Bool`, `Float`, `Void`
-- **Web3 Types**: `Address`, `U256` (for blockchain contexts)
-- **Collections**: Basic arrays
+- **Static type checking** — type errors are caught at compile time
+- **Type inference** — for a `let` with no annotation, and for a parameter with
+  no annotation, from the calls that reach it
+- **Optional annotations** — `fn f(n: int, xs: array)` and `let t: int = 0`. The
+  five names are `int`, `float`, `bool`, `string`, `array`, in any capitalisation
+- **Core types**: `Int`, `Bool`, `String` (as a `(ptr, len)` pair), `HostString`
+  (one pointer to host memory), `Array`, `Float`, `Void`
+- **Collections**: arrays of integers
+
+The split between `String` and `HostString` is the one that matters in practice.
+A literal is a pair; a host function that returns text returns one pointer.
+Lowering picks a different `print` import for each, and getting it wrong prints
+an address instead of the text.
 
 ### What's NOT Implemented
 
 - ❌ Generic types (`Array<T>`, `Map<K, V>`)
 - ❌ Union types (`Type1 | Type2`)
 - ❌ Nullable types
-- ❌ Struct/record types
+- ❌ Struct/record types, and field access — `a.b` is module access
 - ❌ Enum types
 - ❌ Type classes/traits
+- ❌ `Address` and `U256`. Both are unknown type names: `let a: Address = 5` is a
+  syntax error that lists what exists
+- ❌ Arithmetic on `Float` or `Bool`. `1.5 + 1.5` is a type error, and `true ==
+  true` is too — comparisons accept two integers or two text operands. A `float`
+  annotation parses and then has almost nothing you can do with it
+- ❌ `print`/`println` of a `Float` or an `Array` — the builtins take a string or
+  an integer
 
 ### Type Safety Guarantees
 
 ```astrixa
 let x = 10
-x = "hello"    // ❌ Compile error — guaranteed!
+x = "hello"    // ❌ TypeError: cannot assign String to variable of type Int
 ```
 
-**Guarantee:** If code compiles, all type operations are safe.
+The checker reports every type error it finds rather than stopping at the first.
+Parse failures are a single error, so the behaviour differs by stage.
+
+**What the guarantee does not cover:** array indices are not checked at all.
+`a[99]` on a three-element array reads whatever is in memory past the end rather
+than failing, and there is no `len(a)` to compare against.
 
 ---
 
@@ -158,20 +226,25 @@ x = "hello"    // ❌ Compile error — guaranteed!
 
 ### What's Implemented
 
-- **Full Compilation Pipeline**: `.ax` → Bytecode → WebAssembly
+- **Full Compilation Pipeline**: `.ax` → AST → IR → WebAssembly *text*
 - **Execution Targets**:
   - Node.js runtimes (`runtime/run.js`, `runtime/run_secure.js`)
   - Browser, via the playground in `playground/` — the compiler runs in the page
     as WebAssembly and nothing is uploaded
   - Embedded systems (any WASM runtime)
-- **Memory Model**: Linear memory (4GB addressable)
-- **Deterministic Execution** — Same input always produces same output
+- **Memory Model**: Linear memory, exported by the module and read by the host
+- **Deterministic Execution** — same input, same output, *unless* a live AI
+  provider is configured, which is what the runtime's banner is for
 
-### Performance
+### Note on the compiler's output
 
-- **Typical Compile Time**: 500ms - 2s (depending on code size)
-- **Generated WASM Size**: 10KB - 100KB (including runtime)
-- **Execution Speed**: Near-native performance (WASM JIT capable)
+`astrixa` emits WebAssembly **text** (`.wat`), not binary. The runtime executes
+binary, so `wat2wasm` sits between them. There is no committed `.wasm` in this
+repository — it is a build artifact, and a fresh clone does not have one.
+
+`compiler/tests/wat_validity.rs` runs `wasmparser::Validator` over the generated
+modules, because `wat::parse_str` only encodes and would accept a module that
+then fails validation.
 
 ### Limitations
 
@@ -183,16 +256,21 @@ x = "hello"    // ❌ Compile error — guaranteed!
 
 ## ✅ Standard Library
 
-### AI Module (`ai`)
+### AI builtins (`ai`)
 
-**Implemented:**
-- `ai.classify(text: String) -> String` — Classification, answered with one label from `ASTRIXA_AI_CLASSIFY_LABELS`
-- `ai.sentiment(text: String) -> String` — Alias for classify
-- `ai.tokenize(text: String) -> Array` — Split text into tokens
-- `ai.generate(prompt: String) -> String` — Generate text
-- `ai.model(name: String) -> Model` — Load model (mock)
-- `ai.infer(model, text) -> Result` — Run inference
-- `ai.embed(text: String) -> String` — Embedding, as bracketed vector text
+These are host builtins compiled to WASM imports, not `.ax` modules —
+`import "ai"` does not work, and `stdlib/ai.ax` is a design sketch that does not
+parse.
+
+**Implemented — three functions, no more:**
+- `ai.generate(text)` — generated text
+- `ai.classify(text)` — one label from `ASTRIXA_AI_CLASSIFY_LABELS`
+- `ai.embed(text)` — embedding, as bracketed vector text
+
+Each returns a **host string**: one pointer to a NUL-terminated buffer, not the
+`(ptr, len)` pair a literal compiles to. That distinction is why the compiler
+asks the host for its length before comparing the verdict against a literal, and
+why `print` picks a different import for it.
 
 **Provider:**
 - ✅ OpenAI-compatible endpoints (`ASTRIXA_AI_API_KEY` + `ASTRIXA_AI_BASE_URL`)
@@ -203,11 +281,20 @@ x = "hello"    // ❌ Compile error — guaranteed!
 - ✅ `run_secure.js` requires the `net.http` capability (`ASTRIXA_ALLOW_NETWORK=1`) for a live call
 
 **NOT Implemented:**
+- ❌ `ai.sentiment`, `ai.tokenize`, `ai.model`, `ai.infer` — `docs/AI_PRIMITIVES.md`
+  documents all four. `ai.model(...)` is a compile error
 - ❌ Anthropic Claude as a first-class provider (an OpenAI-compatible gateway works)
 - ❌ Fine-tuning
 - ❌ Vector database integration
 - ❌ Streaming responses
-- ❌ Per-call `ai.model` / `ai.infer` selection (the model comes from the environment)
+- ❌ Per-call model selection — the model comes from the environment
+
+**Known limitation:** WebAssembly imports are synchronous and Node has no
+synchronous HTTP client, so a live call is made by `curl` in a subprocess and
+waited on. That is a process per call, and it is why a live provider is opt-in
+behind an environment variable rather than the default. `Atomics.wait` would block
+the main thread and is rejected by Node, so a worker-thread runtime would be
+needed to remove it.
 
 **Important:** With no key set, AI operations are **deterministic** — they
 return constants from the runtime process, so the same input always produces the
@@ -215,23 +302,28 @@ same output. Setting `ASTRIXA_AI_API_KEY` makes the same calls non-deterministic
 and network-dependent; the runtime banner is what tells the two apart in a
 transcript.
 
-### Web3 Module (`web3`)
+### Web3 builtins (`web3`)
 
-**Implemented:**
-- `chain.id` — Current chain ID (Ethereum mainnet = 1)
-- `chain.name` — Chain name
-- `msg.sender` — Transaction sender address
-- `msg.value` — ETH value sent
-- `msg.data` — Transaction data
-- `tx.hash` — Transaction hash
-- `tx.timestamp` — Block timestamp
+**None of these reach a chain. All six are fixtures that exercise the calling
+convention:**
+
+- `web3.wallet()` — a hardcoded address
+- `web3.sign(text)` — random bytes
+- `web3.verify(msg, sig, ...)` — **always returns 1**, so it never rejects anything
+- `web3.keccak(text)` — SHA3-256, which is *also* not Keccak-256
+- `web3.balance(addr)` — 1 ETH, truncated to 32 bits
+- `web3.send(text)` — random bytes
+
+`chain.id`, `chain.name`, `msg.sender`, `msg.value`, `msg.data`, `tx.hash` and
+`tx.timestamp` are listed in older documentation. **None of them exist.**
+`a.b` is module access, so reading a field is a syntax error, and there is no
+`chain` or `msg` module to import.
 
 **NOT Implemented:**
-- ❌ Contract deployment
-- ❌ Contract interaction (calling other contracts)
+- ❌ Real RPC access of any kind — there is no node connection in either runtime
+- ❌ Contract deployment or interaction
 - ❌ Events/logs
-- ❌ Storage persistence across blocks
-- ❌ Mainnet connection (mock/test only)
+- ❌ Storage persistence
 
 ### Crypto
 
@@ -253,83 +345,89 @@ describes a wider API — `md5`, `blake2b`, `hmac_sha256`, `sign`, `verify`,
 - ❌ Encryption/decryption
 - ❌ Key management
 
-### Other Modules
+### Other builtins
 
-- `io.print()` — ✅ Working (console output)
-- `io.read()` — ❌ Not implemented
-- `json.parse()` — ✅ Basic implementation
-- `json.stringify()` — ✅ Basic implementation
-- `fs.*` — ❌ Not implemented (no file system in WASM)
-- `net.*` — ❌ Not implemented (no direct network access)
+**Working:** `print`, `println`, `panic`, `exit`, `input` (a stub that warns and
+returns 0), `len`, and the maths `abs`, `pow`, `sqrt`, `min`, `max`, `rand`; the
+time functions `time` and `sleep` (`sleep` is a no-op — a synchronous WASM import
+cannot block).
+
+**Filesystem:** `fs.read`, `fs.write`, `fs.delete` exist and work under
+`runtime/run_secure.js` with the matching capability. `runtime/run.js` does not
+provide them at all, so a program using `fs.read` fails to instantiate under it.
+
+**Not implemented:** `io.read`, `json.parse`, `json.stringify`, `net.*`. The
+`stdlib/io.ax`, `stdlib/json.ax` and `stdlib/net.ax` files describe APIs that do
+not exist, and none of the three parses.
 
 ---
 
-## ⚠️ Smart Contracts
+## 🚧 Smart Contracts — not implemented
 
-### Current State: Proof-of-Concept
+There is no contract language. `contract`, `state`, `msg.sender`, `U256` and
+`Address` are all absent, and nothing emits EVM bytecode. Contract-shaped source
+is a compile error rather than a module that looks like a contract:
 
-ASTRIXA can **compile smart contract syntax**, but deployment and execution on real blockchains is **not supported**.
-
-**What works:**
-- ✅ Contract declaration syntax
-- ✅ State variables (simple)
-- ✅ Function definitions
-- ✅ Basic logic
-
-**What doesn't work:**
-- ❌ Deploying to Ethereum/L2s
-- ❌ Storage persistence
-- ❌ Contract interaction (calling other contracts)
-- ❌ Security audit-ready code
-- ❌ Gas optimization
-
-### Example (Works, but won't deploy)
-
-```astrixa
-contract SimpleTransfer {
-  state balance: u256
-  
-  fn transfer(to: address, amount: u256) {
-    balance = balance - amount
-    print("Transferred!")
-  }
-}
+```text
+SyntaxError in transfer.ax:1
+'contract' cannot start a declaration
+help: there is no contract language: 'contract', 'state' and 'msg.sender' are not
+implemented, so a contract body is not read as declarations. The examples that
+need them are in examples/wip/, each with what it waits on
 ```
 
-This compiles to WebAssembly, but:
-1. It won't persist state between calls
-2. It can't interact with real blockchain
-3. It's not audited for security
+It used to compile. The parser had no `contract` rule and skipped unrecognised
+top-level tokens, so `contract C { fn f() {} }` produced the same module as
+`fn f() {}` at the top level. The failure was silent and the output was
+indistinguishable from a real contract, which is how an earlier version of this
+document came to describe the contract language as a proof-of-concept.
 
-**Current Use:** Testing contract logic locally, prototyping DeFi ideas, learning smart contract programming.
+**The five examples that want this are quarantined** in
+[`examples/wip/`](../examples/wip/README.md), each with the specific missing
+feature, and `KNOWN_UNCOMPILABLE_EXAMPLES` in `compiler/tests/wat_validity.rs`
+fails both when an unlisted example breaks and when a listed one starts
+compiling — so the gap is tracked rather than hidden.
+
+There was gas metering in earlier versions. It was removed, because it measured an
+interpreter that was also removed; `docs/GAS_MODEL.md` is kept and marked
+historical.
 
 ---
 
-## 🚧 In Development
+## 🚧 Not implemented
 
 ### Web Server Runtime
 
-**Status:** Framework designed, implementation pending
+**Status:** Design only. There is no HTTP server, no routing, no middleware.
+`stdlib/web.ax` declares handlers as `handler: fn` — a function type the language
+does not have — and does not parse.
 
-**Planned syntax:**
+**The intended shape, kept on the record rather than implied:**
+
 ```astrixa
-use std::web
-
+// Intended syntax - not implemented
 server {
     route GET "/" {
         return json({ message: "Hello" })
     }
-    
-    route POST "/api/data" {
-        let body = request.body()
-        return json({ received: body })
-    }
 }
-
 server.listen(8080)
 ```
 
-**ETA:** v0.2.0 (Q2 2026)
+### Package Manager
+
+**Status:** Works against the local filesystem. No registry.
+
+**Shipped:**
+- ✅ `astrixa add <name>` — records the dependency in `astrixa.toml` and copies
+  the module in if it can find it
+- ✅ `astrixa remove <name>` and `astrixa list`
+
+**Not shipped:**
+- ❌ No registry, so `--version` is recorded and ignored — there is nothing to
+  resolve it against. `add` searches `./stdlib`, the project's own `modules/`,
+  and `/usr/local/lib/astrixa/modules`, and creates a skeleton when it finds
+  none, which is why the command warns "Package not found locally" and carries on.
 
 ### Package Manager
 
@@ -359,26 +457,20 @@ astrixa add math-tools --version 1.0.0
 
 ### Advanced AI Integration
 
-**Status:** OpenAI-compatible provider shipped; everything else pending
+**Status:** The OpenAI-compatible provider is shipped. Everything below is not.
 
 **Shipped:**
 - ✅ OpenAI-compatible provider for `ai.generate`, `ai.classify` and `ai.embed`
-- ✅ Tested against a local stub, so the live path is covered without an API key
+- ✅ Tested against `runtime/test_support/stub_openai.js`, so the live path is
+  covered in CI without an API key. Each test varies the stub's answer and
+  requires the program's decision to change, so a transcript comparison could not
+  pass
 
 **Planned:**
 - ❌ Anthropic Claude as a native provider
 - ❌ Local LLM support (Ollama, llama.cpp) without a gateway
 - ❌ Streaming responses
 - ❌ Fine-tuning API
-
-**Known limitation:** WebAssembly imports are synchronous and Node has no
-synchronous HTTP client, so a live call is made by `curl` in a subprocess and
-waited on. That is a process per call, and it is why a live provider is opt-in
-behind an environment variable rather than a default. `Atomics.wait` would block
-the main thread and is rejected by Node, so a worker-thread runtime would be
-needed to remove it.
-
-**ETA:** v0.3.0+ (Q3+ 2026)
 
 ---
 
@@ -433,8 +525,11 @@ this crate is listed as limited rather than complete.
 2. **No custom error recovery** — parsing stops at the first syntax error. The
    type checker does report every error it finds, so the behaviour differs by
    stage.
-3. **No import resolution** — `import` is parsed and then dropped, so a module
-   system is a design rather than a feature. See the caveat above.
+3. **A function body is required, and a `-> type` return annotation is not
+   syntax.** Both used to be accepted silently, and in the same way: a token the
+   parser did not expect was skipped rather than reported. `-> int` left the body
+   unparsed, so a whole function compiled to `i32.const 0; return`. Both are now
+   errors — see the caveats above.
 
 ### Runtime
 
@@ -442,82 +537,90 @@ this crate is listed as limited rather than complete.
 2. **No Real Async** — Sequential execution only (async syntax not yet implemented)
 3. **Limited Debugging** — No step debugger, print-based debugging only
 4. **No REPL** — Can't interactively test code
+5. **The two runtimes are not interchangeable** — `run.js` has no `fs.*` and
+   `run_secure.js` has no legacy `print`/`println`, so a program can instantiate
+   under one and fail under the other
 
 ### Ecosystem
 
 1. **No Package Registry** — Can't publish/download packages
-2. **Limited IDE Support** — Basic syntax highlighting only
+2. **Limited IDE Support** — The VS Code extension is source only; no CI job
+   builds or tests it, so it is not known to work
 3. **No Community Packages** — Standard library only
 4. **No Formal Verification** — Can't prove code correctness
 
 ---
 
-## 🔮 Future Roadmap
+## 🔮 What is next
 
-### v0.2.0 (Q2 2026)
-- [ ] Async/await support
-- [ ] Web server framework
-- [ ] Package manager v1
-- [ ] Better error messages
+Ordered by dependency rather than by calendar quarter; the reasoning is in
+[`ROADMAP.md`](ROADMAP.md), under *Ordered by dependency, not by version*.
 
-### v0.3.0 (Q3 2026)
-- [ ] Real LLM API integration
-- [ ] Advanced type features (generics, traits)
-- [ ] Formal verification support
-- [ ] IDE plugins (VS Code, Neovim, etc.)
-
-### v1.0.0 (2026)
-- [ ] Production-ready smart contracts
-- [ ] Full standard library
-- [ ] Community package ecosystem
-- [ ] Security audit for smart contract use
+1. **Make the language usable for real programs** — objects and field access is
+   the blocker. No `a.b`, so `msg.sender` is unreachable and `state` cannot be
+   keyed by string. Also: wider integers, string locals as values, freeing array
+   memory
+2. **Let text cross a function boundary** — needs a representation for text in a
+   return value and a parameter. A language decision, not a compiler one
+3. **Correct the remaining docs** — this file is one of them
+4. **Test depth** — the CLI has no tests, and no coverage measurement is configured
+5. **Decide the Web3 story honestly** — reach a chain, or say plainly that the
+   primitives are mocks. The current state is the worst of both: documented as a
+   feature, implemented as fixtures
+6. **Async** — only after 1–5, and only if a real workflow needs it
 
 ---
 
 ## 📋 Checklist: When Is ASTRIXA Ready for X?
 
 ### ✅ Ready for Learning
-- [x] Core language features complete
-- [x] Clear documentation
-- [x] Example programs
-- [x] IDE support
+- [x] Core language features
+- [x] Example programs that compile
+- [x] Documentation, with the caveats above
 
 ### ✅ Ready for Prototyping
-- [x] Type system complete
-- [x] WebAssembly working
-- [x] Basic standard library
-- [x] Deterministic AI operations
+- [x] Type checking with inference
+- [x] WebAssembly compilation and two runtimes
+- [x] 29 host builtins
+- [x] Deterministic AI operations offline, live ones behind an env var
 
 ### ⚠️ NOT Ready for Production
-- [ ] Smart contracts not audited
-- [ ] Package manager not built
-- [ ] Web server runtime not ready
-- [ ] Real LLM integration missing
+- [ ] No contract language at all, so nothing to deploy
+- [ ] Web3 primitives are fixtures, not a chain
+- [ ] No package registry
+- [ ] The VS Code extension is unbuilt and untested
 
 ### ❌ NOT Ready for Mission-Critical
 - [ ] No security audit
 - [ ] No formal verification
 - [ ] No production support channels
 - [ ] APIs may change
+- [ ] A configured AI provider is non-deterministic and network-dependent
 
 ---
 
 ## 🤔 FAQ
 
-**Q: Can I deploy ASTRIXA smart contracts to Ethereum?**  
-A: Not yet. Current contracts are proof-of-concept. Target: v1.0.0.
+**Q: Can I deploy ASTRIXA smart contracts to Ethereum?**
+A: No, and there is nothing to deploy — there is no contract language. `contract C { fn f() {} }` compiles, but only because the parser skips the word `contract` and reads `f` as an ordinary top-level function. See the caveat above.
 
-**Q: Do AI operations use real machine learning?**  
-A: No. Current AI is deterministic mock using heuristics. Real LLM integration planned for v0.3.0+.
+**Q: Do AI operations use a real model?**
+A: It depends on the environment, and the runtime tells you which before your program runs. With no `ASTRIXA_AI_API_KEY`, the answers are constants from the runtime process. With one, the same calls go to an OpenAI-compatible endpoint. A configured provider never falls back to the local answers.
 
-**Q: Can I build production web servers in ASTRIXA?**  
-A: Not yet. Web framework is in development. Target: v0.2.0.
+**Q: Can I build production web servers in ASTRIXA?**
+A: No. The web server is a design sketch in `stdlib/web.ax`, and that file does not parse.
 
-**Q: Will my code break when ASTRIXA updates?**  
-A: Possibly. Current version is v0.1.0 alpha — breaking changes expected until v1.0.0.
+**Q: Why does my `contract` block fail to compile, and why did it used to work?**
+A: Contracts are not implemented, so it should fail. It used to succeed by accident: the parser skipped tokens it did not recognise, so the header and braces were walked past and the `fn`s inside were read as ordinary top-level functions. It produced a module that was indistinguishable from a compiled contract, which was worse than an error.
 
-**Q: Is there an ASTRIXA community?**  
-A: Growing! Check [GitHub Discussions](https://github.com/Podamekalajagadeesh/astrixa-lang/discussions) and [GitHub Issues](https://github.com/Podamekalajagadeesh/astrixa-lang/issues).
+**Q: Why does my `fn` with `-> int` fail to compile?**
+A: A return type cannot be written. Parameters can be annotated — `fn add(a: int, b: int)` — but there is no `-> int`. That also used to compile, and produced a function that returned zero for every argument.
+
+**Q: Will my code break when ASTRIXA updates?**
+A: Possibly. This is v0.2.0-dev; breaking changes are expected until v1.0.0.
+
+**Q: Is there an ASTRIXA community?**
+A: Early. See [GitHub Discussions](https://github.com/Podamekalajagadeesh/astrixa-lang/discussions) and [GitHub Issues](https://github.com/Podamekalajagadeesh/astrixa-lang/issues).
 
 ---
 
