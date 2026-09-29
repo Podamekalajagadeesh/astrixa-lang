@@ -22,6 +22,16 @@ examples/*.wasm
 examples/*.wat
 *.wat.tmp
 
+# Generated WebAssembly text, everywhere.
+#
+# The compiler writes `<name>.wat` next to the `<name>.ax` it was given, so running
+# it over a source directory drops one beside every file. Only `examples/*.wat`
+# was ignored, which is why a corpus run committed 21 of them. The rule is here
+# rather than as more directory-specific lines because the output lands wherever
+# the input was.
+*.wat
+*.wasm
+
 # Logs
 *.log
 
