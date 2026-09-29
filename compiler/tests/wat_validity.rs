@@ -180,8 +180,11 @@ const KNOWN_UNCOMPILABLE_EXAMPLES: &[(&str, &str)] = &[
     ),
     (
         "package_usage_example.ax",
-        "calls `factorial`, which no module defines, and `print`s with several \
-         arguments at once",
+        "calls `factorial`, which no module defines. It also `print`s with several \
+         arguments at once, which used to be a second, quieter problem rather than \
+         an error: the call took the two most recent operands, left the string's \
+         pointer and length shifted by one, and produced a valid module that \
+         printed the wrong thing. A builtin's argument count is checked now",
     ),
     (
         "smart_contract_token.ax",

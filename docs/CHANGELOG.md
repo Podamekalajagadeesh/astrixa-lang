@@ -135,6 +135,11 @@ None (initial release)
 
 ### Fixed
 
+- **A builtin's argument count is checked.** `StdlibFunction` has carried a
+  `param_count` since the registry was written and nothing read it, so calls to
+  builtins were never measured against it while calls to declared functions were.
+  `print("a", 1)` reports `'print' expects 1 argument, got 2` instead of
+  compiling.
 - **A function body is now required.** The parser fell back to an empty body when
   it did not find `{` after the parameter list, and then skipped the unread
   tokens as unrecognised. Anything that left it looking for a body was silently
@@ -155,13 +160,29 @@ None (initial release)
 - **`Token::describe`** for naming a token in a diagnostic, rather than
   `Debug`'s `Number(5)` / `LBrace`.
 
-The second of the first two is why `docs/STATUS_REFERENCE.md` described the
+The second of the first three is why `docs/STATUS_REFERENCE.md` described the
 contract language as a proof-of-concept: contract-shaped source compiled to
 something that looked like a compiled contract. Both bundled example packages are
-affected by the first - they are written with `-> int`, which has no syntax, and
+affected by the third - they are written with `-> int`, which has no syntax, and
 every one of their twelve functions compiled to `i32.const 0; return`. They now
 fail with an error naming the annotation, and are listed in
 `KNOWN_UNCOMPILABLE_EXAMPLES`.
+
+The arity check is worth a note on its own, because the failure was not reliably
+a failure. An extra operand normally leaves the module invalid, so `println("a",
+1)` was caught by any assembler — eventually, and with an error that said nothing
+about the cause. Give the call two integers instead and it consumes the two most
+recent, leaving the string's own pointer and length shifted by one. The types
+still line up, the module validates, and `print("a", 1)` reports success, runs,
+and prints an empty line with the `1` discarded. So the wrong answer was reliably
+reachable and the rejection was not guaranteed.
+
+`param_count` is the argument count **as written in source**, not the number of
+machine parameters the import is declared with. A string reaches the host as a
+`(ptr, len)` pair, so `web3.sign` is imported as `(param i32 i32)` and called with
+one argument. `web3.verify` was recorded as 4 — the machine count for a message
+and a signature — and is 2; enforcing the registry as it stood would have
+rejected every correct call to it. The field now says which count it holds.
 
 The scope fix has a second half, which is the more interesting one. Lowering
 chooses between a one-value `print_int` and a two-value `println` by asking what

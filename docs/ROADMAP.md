@@ -40,7 +40,7 @@ test, and the test asserts on behaviour rather than on a substring.
 ## Current status
 
 **Version:** 0.2.0-dev (pre-release)
-**Tests:** 189 compiler (161 integration in `compiler/tests/`, 28 unit in
+**Tests:** 200 compiler (172 integration in `compiler/tests/`, 28 unit in
 `compiler/src/`), 5 language server, 0 CLI
 **CI:** 5 jobs — compiler, language server, CLI, runtime, playground — all gating
 **Coverage measurement:** none configured, so no coverage claim is made
@@ -204,12 +204,36 @@ unblocks what.
 Done so far: `for` loops, `break`/`continue`, logical operators (`&&`, `||`,
 `!`) that short-circuit, arrays of integers, type annotations, an optional
 statement terminator, and imports that can be called without qualifying. Still
-missing: **objects and field access** — which is the blocker, because without
-`a.b` there is no `msg.sender` and no string-keyed `state` — then wider
-integers, string locals as values, and freeing array memory. Each of the five
-examples in `examples/wip/` is blocked on field access, on `U256`, or on a module
-that does not exist; `compiler/tests/wat_validity.rs` names which, and fails if
-the list goes stale.
+missing: **objects and field access**, then wider integers, string locals as
+values, and freeing array memory.
+
+An earlier version of this entry called field access *the* blocker and said the
+five examples in `examples/wip/` were each blocked on it, on `U256`, or on a
+missing module. Having read all five, that is wrong in a way that would misorder
+the work. Field access is **necessary but nowhere near sufficient**; delivering
+it would leave all five still uncompilable. What they actually need, each
+verified against the source rather than the list:
+
+| Example | What is missing |
+|---|---|
+| `wallet_contract.ax` | a `contract` declaration form, and `msg.sender` |
+| `contract_with_ai_advanced.ax` | a `contract` form, a string-keyed `state` map, `emit`, and `ai.model`/`ai.infer` — none of which exist |
+| `smart_contract_token.ax` | a `contract` form, a string-keyed `state` map, `U256` |
+| `defi_portfolio_demo.ax` | an `ai-tools` module that does not exist |
+| `package_usage_example.ax` | `factorial`, `is_even`, `is_odd` in `math`; no field access at all |
+
+So the actual first blocker is a **`contract` declaration form** — there is no
+declaration in the language that groups fields and methods, and `contract` is
+not a keyword. Field access is the second piece of the same change, not the whole
+of it, and `U256` needs 64-bit integers, which is item 1's other half.
+`compiler/tests/wat_validity.rs` still names which examples are uncompilable and
+fails if the list goes stale.
+
+Both need an RFC: new syntax and a type system change, per
+`rfcs/RFC_PROCESS.md`. RFC 0003 already sketches a contract subset, over a
+language that does not exist — `state: [...]`, `U256`, `Address`, `require`,
+`emit`, `-> bool` — so it should be reconciled with whatever is actually built
+rather than treated as a spec to implement against.
 
 **2. Let text cross a function boundary — done for modules, not for functions**
 `import` now resolves, `export` is enforced, an imported function can be called
@@ -236,7 +260,7 @@ in line or mark it historical — `docs/ROADMAP.md` and `docs/STATUS_REFERENCE.m
 are the two that are load-bearing.
 
 **4. Test depth**
-The CLI has no tests; the compiler's 189 cover the pipeline well and the LSP's 5
+The CLI has no tests; the compiler's 200 cover the pipeline well and the LSP's 5
 cover the protocol. The 28 programs in `tests/` are orphaned — nothing compiles
 them, and 12 of them fail. Either wire them into CI as a tracked baseline or
 delete them; an invisible corpus is neither. Add coverage measurement before

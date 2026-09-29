@@ -29,8 +29,25 @@ pub struct StdlibFunction {
     pub name: &'static str,
     pub category: StdlibCategory,
     pub description: &'static str,
+    /// Arguments as written in source, which is not the number of machine
+    /// parameters the import is declared with.
+    ///
+    /// A string reaches the host as a `(ptr, len)` pair, so a builtin taking one
+    /// string is imported as `(param i32 i32)`. `web3.sign` is declared with two
+    /// machine parameters and is called with one argument. Counting the former
+    /// makes the arity check reject every correct call, so this is the source-level
+    /// count and nothing else.
     pub param_count: usize,
     pub return_type: &'static str,
+}
+
+/// The declared arity of a builtin, in source-level arguments.
+///
+/// `None` for a name that is not a registered builtin. The type checker uses this
+/// to reject a call with the wrong number of arguments; see [`StdlibFunction`]
+/// for why the count is not the import's machine parameter count.
+pub fn builtin_arity(name: &str) -> Option<usize> {
+    get_stdlib_info(name).map(|f| f.param_count)
 }
 
 /// Check if a function name is a standard library function
@@ -334,7 +351,11 @@ pub static STDLIB_FUNCTIONS: &[StdlibFunction] = &[
         name: "web3.verify",
         category: StdlibCategory::Web3,
         description: "Verify a signature (1 for valid, 0 for invalid)",
-        param_count: 4,
+        // Two arguments - a message and a signature - each a string, and each a
+        // (ptr, len) pair. The import is declared with four machine parameters,
+        // which is where the 4 came from; counting those would demand four
+        // arguments at the call site and reject every correct call.
+        param_count: 2,
         return_type: "int",
     },
     StdlibFunction {

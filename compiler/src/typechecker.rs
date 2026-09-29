@@ -661,6 +661,47 @@ impl TypeChecker {
                 // Clone the signature to avoid borrowing issues
                 let sig = self.functions.get(name).cloned();
 
+                // A builtin's arity used to go unchecked. The registry has carried
+                // a `param_count` throughout and nothing read it.
+                //
+                // `print("a", 1)` pushed a pointer, a length and the `1`, and
+                // `print_str` is imported as `(param i32 i32)`. An extra operand
+                // left the module invalid, so that shape was caught by any
+                // assembler - but only when the call did not happen to end in
+                // something that still type-checked. Given two integer arguments
+                // the call consumed the two most recent, leaving the string's own
+                // pointer and length shifted by one. That validates: `print("a",
+                // 1)` reported success, ran, and printed an empty line with the
+                // `1` discarded.
+                //
+                // Nothing caught it, because `wat_validity.rs` validates the
+                // examples rather than the language and no example does it. A
+                // declared function of the same name takes precedence and is
+                // checked against its own signature below, so a local `print`
+                // is not measured against the builtin's.
+                //
+                // Reported without changing the return type: a builtin that
+                // returns a host string still has to be typed as one, so that the
+                // rest of this match is left as it was.
+                if sig.is_none() {
+                    if let Some(arity) = crate::stdlib::builtin_arity(name) {
+                        if args.len() != arity {
+                            self.errors.push(CompileError::type_error(
+                                &format!(
+                                    "'{}' expects {} argument{}, got {}",
+                                    name,
+                                    arity,
+                                    if arity == 1 { "" } else { "s" },
+                                    args.len()
+                                ),
+                                self.file.clone(),
+                                0,
+                                0,
+                            ));
+                        }
+                    }
+                }
+
                 if let Some(sig) = sig {
                     // A private helper is registered under its bare name, so this
                     // is the check that stops an importing program reaching it.
@@ -1012,6 +1053,25 @@ impl TypeChecker {
                         0,
                         0,
                     ));
+                } else if let Some(arity) = crate::stdlib::builtin_arity(&qualified) {
+                    // The same unchecked arity as a bare builtin call. This is a
+                    // separate path because the import resolver has already
+                    // rewritten an imported call to its qualified name, so
+                    // `ai.classify("a", "b")` arrives here and not at `Expr::Call`.
+                    if args.len() != arity {
+                        self.errors.push(CompileError::type_error(
+                            &format!(
+                                "'{}' expects {} argument{}, got {}",
+                                qualified,
+                                arity,
+                                if arity == 1 { "" } else { "s" },
+                                args.len()
+                            ),
+                            self.file.clone(),
+                            0,
+                            0,
+                        ));
+                    }
                 }
 
                 if crate::stdlib::returns_host_string(&qualified) {
