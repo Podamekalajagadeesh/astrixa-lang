@@ -382,12 +382,21 @@ impl TypeChecker {
                         }
                     }
                 }
+                // The provisional signature exists so a body can call itself, and
+                // the *declared* return type is what such a call should be checked
+                // against: `fn f(n: int) -> int { return f(n - 1) }` has a recursive
+                // call whose type is known from the declaration. Without an
+                // annotation the provisional type is `Void`, which is what it was
+                // before RFC 0008 and is the honest answer for a function whose
+                // return type is not yet known.
+                let provisional_return = return_type.clone().unwrap_or(Type::Void);
+
                 let provisional_sig = FunctionSignature {
                     params: param_types.clone(),
-                    return_type: return_type.clone(),
+                    return_type: provisional_return.clone(),
                 };
                 self.functions.insert(name.clone(), provisional_sig);
-                self.symbols.insert(name.clone(), return_type.clone());
+                self.symbols.insert(name.clone(), provisional_return);
 
                 // The table as it stands *outside* this function: every function
                 // declared so far, plus whatever the caller had bound.
@@ -456,13 +465,14 @@ impl TypeChecker {
                 let returns = self.collect_return_types_in_body(body);
                 self.current_module = previous_module;
                 self.loop_depth = caller_loop_depth;
-                let inferred_return = if returns.is_empty() {
+                let return_types: Vec<Type> = returns.iter().map(|(t, _)| t.clone()).collect();
+                let inferred_return = if return_types.is_empty() {
                     Type::Void
                 } else {
                     // Ensure all return types are consistent
-                    let first = returns[0].clone();
+                    let first = return_types[0].clone();
                     let mut consistent = true;
-                    for t in &returns {
+                    for t in &return_types {
                         if *t != first && *t != Type::Unknown {
                             consistent = false;
                             break;
@@ -474,7 +484,7 @@ impl TypeChecker {
                         self.errors.push(CompileError::type_error(
                             &format!(
                                 "inconsistent return types in function '{}' (found {:?})",
-                                name, returns
+                                name, return_types
                             ),
                             self.file.clone(),
                             span.start.line,
@@ -484,9 +494,65 @@ impl TypeChecker {
                     }
                 };
 
+                // **Check a declared return type against the body.** RFC 0008.
+                //
+                // The inferred type is computed either way — a function with an
+                // annotation is not re-typed differently, it is *compared*. The
+                // comparison is skipped when either side is `Unknown`, because
+                // `Unknown` means a value was already reported and a second
+                // error about it is the cascade the checker avoids everywhere
+                // else.
+                if let Some(declared) = return_type.as_ref() {
+                    // The offending `return`, so the error lands where the reader
+                    // is looking. A function with one wrong return out of six is a
+                    // different problem from one where all six are wrong, and the
+                    // line is the only thing that tells them apart.
+                    let offending = returns
+                        .iter()
+                        .find(|(t, _)| t != declared && *t != Type::Unknown)
+                        .map(|(_, at)| *at)
+                        .unwrap_or(span);
+
+                    if returns.is_empty() {
+                        self.errors.push(CompileError::type_error(
+                            &format!(
+                                "'{}' is declared to return {} but its body never returns a value",
+                                name,
+                                Self::type_to_readable_name(declared)
+                            ),
+                            self.file.clone(),
+                            span.start.line,
+                            span.start.column,
+                        ));
+                    } else if offending != span {
+                        self.errors.push(CompileError::type_error(
+                            &format!(
+                                "'{}' is declared to return {} but returns {}",
+                                name,
+                                Self::type_to_readable_name(declared),
+                                Self::type_to_readable_name(&inferred_return)
+                            ),
+                            self.file.clone(),
+                            offending.start.line,
+                            offending.start.column,
+                        ));
+                    }
+                }
+
                 // Update function signature and symbol with inferred type
+                //
+                // With an annotation, the *declared* type is what callers see, so
+                // a mismatch above is the caller's problem too and not something
+                // to paper over by re-registering the body's own idea. A function
+                // declared `-> int` that returns a string should not be callable
+                // as if it returned a string.
+                let effective_return = match return_type.as_ref() {
+                    Some(declared) if inferred_return == Type::Unknown => declared.clone(),
+                    _ => inferred_return.clone(),
+                };
+
                 if let Some(sig) = self.functions.get_mut(name) {
-                    sig.return_type = inferred_return.clone();
+                    sig.return_type = effective_return.clone();
                 }
 
                 // Leave the table as it was found, then re-register this function
@@ -775,12 +841,18 @@ impl TypeChecker {
     }
 
     // Collect return types from a sequence of statements (recursively)
-    fn collect_return_types_in_body(&mut self, body: &[Stmt]) -> Vec<Type> {
+    /// Every `return` in a body, with the type it returns and where it is.
+    ///
+    /// The position is what lets a declared return type be reported at the
+    /// `return` that disagrees with it rather than at the declaration. A function
+    /// with six returns and one wrong one is a different problem from one where
+    /// all six are wrong, and the line is the only thing that tells them apart.
+    fn collect_return_types_in_body(&mut self, body: &[Stmt]) -> Vec<(Type, Span)> {
         let mut returns = Vec::new();
         for stmt in body {
             match &stmt.kind {
                 StmtKind::Return(expr) => {
-                    returns.push(self.check_expr(expr));
+                    returns.push((self.check_expr(expr), stmt.span));
                 }
                 StmtKind::If {
                     then_body,

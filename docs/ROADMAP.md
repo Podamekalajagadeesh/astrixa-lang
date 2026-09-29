@@ -40,7 +40,7 @@ test, and the test asserts on behaviour rather than on a substring.
 ## Current status
 
 **Version:** 0.2.0-dev (pre-release)
-**Tests:** 313 compiler (285 integration in `compiler/tests/`, 28 unit in
+**Tests:** 318 compiler (290 integration in `compiler/tests/`, 28 unit in
 `compiler/src/`), 16 language server (11 differential against the compiler, 5
 protocol), 26 CLI — every figure checked by
 `compiler/tests/docs_claims.rs`

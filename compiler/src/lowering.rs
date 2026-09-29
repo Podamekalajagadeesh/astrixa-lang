@@ -1049,7 +1049,6 @@ fn is_fs_function(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::Type;
 
     #[test]
     fn test_lower_empty_function() {
@@ -1057,7 +1056,8 @@ mod tests {
             StmtKind::Function {
                 name: "test".to_string(),
                 params: vec![],
-                return_type: Type::Void,
+                // An unannotated function: `None`, and the type checker infers.
+                return_type: None,
                 body: vec![],
                 exported: false,
             },
@@ -1081,7 +1081,8 @@ mod tests {
                 StmtKind::Function {
                     name: "foo".to_string(),
                     params: vec![],
-                    return_type: Type::Void,
+                    // An unannotated function: `None`, and the type checker infers.
+                    return_type: None,
                     body: vec![],
                     exported: false,
                 },
@@ -1091,7 +1092,8 @@ mod tests {
                 StmtKind::Function {
                     name: "bar".to_string(),
                     params: vec![],
-                    return_type: Type::Void,
+                    // An unannotated function: `None`, and the type checker infers.
+                    return_type: None,
                     body: vec![],
                     exported: false,
                 },

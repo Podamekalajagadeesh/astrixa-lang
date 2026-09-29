@@ -36,26 +36,61 @@ fn error_for(source: &str) -> String {
 }
 
 #[test]
-fn a_return_type_annotation_is_reported_as_a_missing_body() {
-    let msg = error_for("fn add(a: int, b: int) -> int {\n  return a + b;\n}\n");
+fn a_return_type_annotation_is_read_rather_than_skipped() {
+    // This test used to assert the opposite: that `-> int` was *rejected* as a
+    // missing body. It was written that way because the parser could not read the
+    // annotation, and the fix for the `i32.const 0; return` incident was to refuse
+    // it rather than to misread it — which was right at the time and left the
+    // syntax missing. RFC 0008 reads it.
+    //
+    // The regression it was written for is now asserted directly instead, and
+    // harder: the body has to survive, or the file is an `i32.const 0` module with
+    // a type annotation on it, which is the incident wearing a different hat.
+    let source =
+        "fn add(a: int, b: int) -> int {\n  return a + b\n}\nfn main { println(add(2, 3)) }\n";
+    let wat = compile_to_wat(source, None).expect("a return annotation is legal as of RFC 0008");
+
+    let body = wat
+        .split("(func $add")
+        .nth(1)
+        .and_then(|rest| rest.split("(export \"add\"").next())
+        .expect("$add should be in the module");
     assert!(
-        msg.contains("has no body"),
-        "the diagnostic should say the body is missing: {msg}"
+        body.contains("i32.add"),
+        "add(2, 3) is 5, so the body should compute it rather than return 0: {body}"
     );
     assert!(
-        msg.contains("add"),
-        "the diagnostic should name the function: {msg}"
+        !body.contains("i32.const 0"),
+        "and it must not have compiled to a constant zero: {body}"
     );
 }
 
 #[test]
-fn the_message_explains_that_a_return_type_cannot_be_written() {
-    // The annotation is the overwhelmingly common cause, and the message that
-    // only said "no body" would send the reader looking for a missing brace.
-    let msg = error_for("fn add(a: int, b: int) -> int {\n  return a + b;\n}\n");
+fn a_malformed_annotation_says_what_is_wrong_with_the_annotation() {
+    // The message that used to be here said "a function's return type cannot be
+    // written", which was advice to delete the annotation. The annotation is
+    // legal, so the only reason to be here is that something about it is wrong,
+    // and the message should say which part.
+    let msg = error_for("fn add(a: int, b: int) -> {\n  return a + b\n}\n");
     assert!(
-        msg.contains("return type") && msg.contains("->"),
-        "the help should name the return type annotation: {msg}"
+        msg.contains("after '->'"),
+        "an arrow with no type name should say so: {msg}"
+    );
+    assert!(
+        msg.contains("-> type"),
+        "and the help should show the shape: {msg}"
+    );
+}
+
+#[test]
+fn a_tuple_return_is_reported_as_a_tuple_rather_than_a_missing_type_name() {
+    // `stdlib/crypto.ax` is written with `-> (string, string)`. Reported as
+    // "expected a type name" that sends a reader looking for a missing name; it is
+    // a tuple, and tuples are a separate feature.
+    let msg = error_for("fn pair() -> (int, int) {\n  return 1\n}\n");
+    assert!(
+        msg.contains("tuple"),
+        "a tuple return should be named as one: {msg}"
     );
 }
 
@@ -72,7 +107,9 @@ fn a_function_with_no_body_and_no_annotation_is_still_an_error() {
 
 #[test]
 fn an_exported_function_needs_a_body_too() {
-    let msg = error_for("export fn add(a: int, b: int) -> int {\n  return a + b;\n}\n");
+    // Still an error with no body — the annotation is legal, the missing body is
+    // not, and the two are separate questions.
+    let msg = error_for("export fn add(a: int, b: int) -> int\n");
     assert!(msg.contains("has no body"), "unexpected message: {msg}");
 }
 
@@ -82,10 +119,13 @@ fn a_function_whose_body_is_missing_is_not_silently_empty() {
     // error at all. Assert that it is now a compile failure, and separately that
     // the same source with the annotation removed compiles to a real body - so
     // this cannot be satisfied by refusing the program for some other reason.
-    let with_annotation = "export fn add(a: int, b: int) -> int {\n  return a + b;\n}\n";
+    // The annotation is legal, so this can no longer be about the annotation. It
+    // is about a declaration that ends after its parameters: that is still an
+    // error, and the incident was exactly this case being silently defaulted.
+    let truncated = "export fn add(a: int, b: int) -> int\n";
     assert!(
-        compile_to_wat(with_annotation, None).is_err(),
-        "a function with no body must not compile"
+        compile_to_wat(truncated, None).is_err(),
+        "a declaration with no body must not compile"
     );
 
     let without_annotation =
@@ -113,28 +153,49 @@ fn a_legitimate_bodyless_looking_declaration_still_compiles() {
 }
 
 #[test]
-fn the_bundled_example_packages_now_fail_loudly() {
-    // Both are `examples/*-package/src/index.ax` and both write `-> int`. They
-    // are in `KNOWN_UNCOMPILABLE_EXAMPLES` in `wat_validity.rs`; this test is
-    // here so that the reason they are listed is executable too, rather than
-    // only being prose in a comment.
-    for path in [
-        "../examples/math-package/src/index.ax",
-        "../examples/ai-tools-package/src/index.ax",
-    ] {
-        let source = std::fs::read_to_string(path).expect("example package should be readable");
-        let msg = compile_to_wat(&source, None)
-            .err()
-            .map(|e| e.to_string())
-            .unwrap_or_else(|| {
-                panic!(
-                    "{path} compiled. If the package examples have been repaired, remove them \
-                     from KNOWN_UNCOMPILABLE_EXAMPLES in wat_validity.rs so they are validated"
-                )
-            });
+fn the_bundled_example_packages_are_where_the_annotation_bug_lives() {
+    // `examples/math-package` and `examples/ai-tools-package` are the two files
+    // that were compiled to `i32.const 0; return` for every function, and this
+    // test is why the parser now requires a body.
+    //
+    // It used to assert that both failed with "has no body", which was true only
+    // because the parser could not read `-> int`. RFC 0008 reads it, so
+    // `math-package` now compiles and is no longer in
+    // `KNOWN_UNCOMPILABLE_EXAMPLES`. What is left is the check that actually
+    // matters and was true all along: every function in the package computes
+    // something, and none of them is a constant.
+    let math_package = std::fs::read_to_string("../examples/math-package/src/index.ax")
+        .expect("math-package should be readable");
+
+    let wat = compile_to_wat(&math_package, None)
+        .expect("math-package has no annotation, recursion, or other reason to fail");
+
+    for name in ["add", "subtract", "multiply", "divide", "abs"] {
+        let body = wat
+            .split(&format!("(func ${name}"))
+            .nth(1)
+            .and_then(|rest| rest.split("(export").next())
+            .unwrap_or_else(|| panic!("${name} should be in the module"));
         assert!(
-            msg.contains("has no body"),
-            "{path} should fail on the return type annotation, got: {msg}"
+            !body.contains("i32.const 0\n    return"),
+            "${name} compiled to a constant zero. Every function in this package returned \
+             zero for every argument once, and a test that only checks the module validates \
+             cannot tell that from working"
         );
     }
+
+    // The one that is still listed, and why.
+    let ai_tools = std::fs::read_to_string("../examples/ai-tools-package/src/index.ax")
+        .expect("ai-tools-package should be readable");
+    let message = compile_to_wat(&ai_tools, None)
+        .err()
+        .map(|e| e.to_string())
+        .expect(
+            "ai-tools-package concatenates strings, which the language does not implement, \
+             so it should still be listed in KNOWN_UNCOMPILABLE_EXAMPLES",
+        );
+    assert!(
+        message.contains("concatenat"),
+        "and the reason should be the concatenation, not a return annotation: {message}"
+    );
 }

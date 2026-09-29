@@ -229,7 +229,13 @@ pub enum StmtKind {
     Function {
         name: String,
         params: Vec<Param>, // STEP 46: Function parameters
-        return_type: Type,
+        /// `Some` when the declaration says `-> type`, `None` when it does not.
+        ///
+        /// `Option` rather than a `Type::Void` sentinel, because `void` is not a
+        /// type a program can write today and the day it is, "not annotated" and
+        /// "declared to return nothing" would be the same value — and a function
+        /// returning nothing would silently stop being checked. RFC 0008.
+        return_type: Option<Type>,
         body: Vec<Stmt>,
         exported: bool, // STEP 49: export fn
     },

@@ -120,17 +120,48 @@ impl Parser {
     /// return, and `-> T` reads like something that ought to work. Saying so
     /// saves hunting for a missing brace somewhere further along.
     fn missing_function_body(&self, name: &str) -> CompileError {
+        // `fn Server::new()` reaches here with `:` where the body should be, and
+        // the message says so. Reported in the *message* rather than only in the
+        // help, because "function 'Server' has no body" is true and useless for a
+        // reader who wrote a body: the problem is the `::` two characters after
+        // the name. `stdlib/web.ax` and `stdlib/web3.ax` are both written this
+        // way, and until this was distinct from a missing arrow the acceptance
+        // test for RFC 0008 could not tell the two apart.
+        let about_a_path = self.current == Token::Colon;
+        let headline = if about_a_path {
+            format!("a function name cannot contain '::' (in '{name}')")
+        } else {
+            format!("function '{name}' has no body")
+        };
         let error = CompileError::syntax_error(
-            &format!("function '{name}' has no body"),
+            &headline,
             self.file.clone(),
             self.lexer.line,
             self.lexer.column,
         );
 
-        if self.current == Token::FatArrow || self.current == Token::Minus {
+        if about_a_path {
+            // `fn Server::new() -> Server { ... }`, as `stdlib/web.ax` and
+            // `stdlib/web3.ax` are written. The language has no associated
+            // functions and no `::`, so the name is read as `Server` and the two
+            // colons are found where a body should be.
+            //
+            // This used to be reported as "expected `{` to open the body of
+            // 'Server', found Colon", which is true and tells a reader nothing
+            // about the `::` two characters earlier that caused it. Found by the
+            // acceptance test for RFC 0008: it checks that no file fails *because
+            // of* a return annotation, and this message was the same as the
+            // annotation error, so the two could not be told apart.
             error.help(
-                "a function's return type cannot be written: parameters take `name: type`, but \
-                 there is no `-> type`. Delete the annotation and the body follows the parameters",
+                "a function name cannot contain '::'. There are no associated functions in \
+                 this language, so `fn Server::new()` is read as a function called 'Server' \
+                 followed by a stray colon. Give it one name: `fn server_new()`",
+            )
+        } else if self.current == Token::FatArrow || self.current == Token::Minus {
+            error.help(
+                "a return annotation is `-> type`: parameters take `name: type` and a return \
+                 takes `-> type`. The annotation is expected here, so either the type name is \
+                 missing or the `->` is not followed by one",
             )
         } else {
             error.help(&format!(
@@ -389,7 +420,63 @@ impl Parser {
             }
         }
 
-        let return_type = Type::Void;
+        // `-> type`, if it is there. RFC 0008.
+        //
+        // Lexed as `Minus` then `Greater` because the lexer has no `->` token and
+        // adding one would have to not collide with `=>` for a match arm. It is
+        // the only two-token operator in the grammar, and the help text below
+        // says so rather than leaving a reader to guess why `-` and `>` are
+        // separate.
+        let return_type = if self.current == Token::Minus {
+            // Two tokens: `-` then `>`. The first `advance` consumes the minus, the
+            // second the greater-than, and only then is the type name in front of
+            // us. Written as one advance the type name is read as the `>`, which
+            // is the mistake that made the first version of this reject every
+            // annotation with "Expected a type name after '->'".
+            self.advance();
+            if self.current == Token::Greater {
+                self.advance();
+            }
+
+            match &self.current {
+                Token::Identifier(type_name) => {
+                    let type_name = type_name.clone();
+                    self.advance();
+                    Some(Type::parse_annotation(&type_name))
+                }
+                // `-> (string, string)`, as `stdlib/crypto.ax` is written. A
+                // tuple is a separate feature and reporting it as a missing type
+                // name points a reader at the wrong problem entirely.
+                Token::LParen => {
+                    return Err(CompileError::syntax_error(
+                        "a tuple return type is not supported",
+                        self.file.clone(),
+                        self.lexer.line,
+                        self.lexer.column,
+                    )
+                    .help(
+                        "A function returns one value, so `-> (string, string)` has nowhere \
+                         to put the second. Return a record, or return one value and write \
+                         the other somewhere else",
+                    ));
+                }
+                _ => {
+                    return Err(CompileError::syntax_error(
+                        "Expected a type name after '->'",
+                        self.file.clone(),
+                        self.lexer.line,
+                        self.lexer.column,
+                    )
+                    .help(
+                        "A return annotation is `-> type`: `-> int`, `-> string`, or the name \
+                         of a record. An arrow with nothing after it is a typo rather than \
+                         an intent",
+                    ));
+                }
+            }
+        } else {
+            None
+        };
 
         // A body is required. This used to fall back to an empty one, which was
         // not a harmless default: a function written with a return type

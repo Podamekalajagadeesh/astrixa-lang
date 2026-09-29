@@ -10,9 +10,14 @@
 Add `-> type` to a function declaration, and check the body against it:
 `fn add(a: int, b: int) -> int { return a + b }`.
 
-This is one grammar production. It is also the single most common thing blocking
-code in this repository — **271 return annotations across 13 files**, every one of
-which the parser currently rejects.
+This is one grammar production, and it is the *first* error in 13 of the 15 `.ax`
+files in this repository that do not compile.
+
+**What it does not do, stated here because the obvious reading of the motivation
+below is wrong:** it unblocks one file. `examples/math-package` compiles. Every
+other file carrying an annotation is also missing something else — `export type`,
+`fn Name::method()`, a tuple return, a `?:` — and stripping the annotations from all
+of them leaves **zero** that compile. See "What this does not unblock".
 
 ## Motivation
 
@@ -22,7 +27,7 @@ in, and `StmtKind::Function.return_type` is set to `Type::Void` and never
 overwritten by the parser at all. The type *system* has types; the syntax for
 naming one in return position was never written.
 
-**What it blocks.** Counted across the repository:
+**What it was blocking, before this RFC.** Counted across the repository:
 
 | File | Annotations |
 |---|---|
@@ -40,12 +45,39 @@ naming one in return position was never written.
 | `examples/ai-tools-package/src/index.ax` | 5 |
 | `examples/wip/defi_portfolio_demo.ax` | 4 |
 
-Nine of the eleven files in `stdlib/` do not parse, which `docs/STATUS_REFERENCE.md`
+Nine of the eleven files in `stdlib/` did not parse, which `docs/STATUS_REFERENCE.md`
 records as a limitation of the *module system* and this repository has quoted
-backwards for several revisions. It is not a module-system limitation. It is one
-missing production. `docs/ROADMAP.md` item 2 says "only integer logic crosses a
-module boundary" — which is true, and separately true of the 271 annotations, and
-the second fact is the larger one.
+backwards for several revisions. It was not a module-system limitation. It was this
+missing production, reporting itself as `function 'Server' has no body` — a message
+that is about neither `Server` nor the arrow.
+
+**What this does not unblock.** One file. Measured rather than assumed, and the
+measurement contradicts the reading the table above invites:
+
+- 270 annotations exist, across 13 files.
+- **21** of them are in files the parser accepts once the annotation is removed.
+- Stripping the annotations from all 13 files leaves **zero** that compile.
+
+The rest are blocked by features this RFC does not touch: `export type X { }`
+(`ai.ax`, `io.ax`, `net.ax`, `json.ax`), `fn Server::new()` with no associated
+functions (`web.ax`, `web3.ax`), `-> (string, string)` with no tuples
+(`crypto.ax`), and one each in `fs.ax` and `async.ax`.
+
+So the honest account of the value is:
+
+1. **`examples/math-package` compiles.** One of two example packages, and the
+   first of them to build.
+2. **The error messages are now true.** `function 'X' has no body` for a function
+   that has a body and an arrow is a message that sends a reader to the wrong
+   line. Thirteen files now report the thing that is actually wrong with them.
+3. **The footgun is gone for good.** The `i32.const 0; return` failure cannot recur
+   through this syntax, because the syntax is read rather than skipped.
+4. **A function can state its contract**, which nothing in the language could do
+   before, and which is what 270 lines of documentation were written assuming.
+
+That is a real but modest return, and an earlier draft of this RFC claimed nine
+stdlib files. The claim was made by counting annotations and reading the first
+error, which is not the same as counting what a change unblocks.
 
 **And it caused the worst bug this repository has had.** `wat_validity.rs` carries
 a twenty-line comment about it:
@@ -333,11 +365,25 @@ checked" is a claim a reader might otherwise take on trust.
 - The same function returning a string is an error naming both types, on the line
   of the `return`.
 - A declared return with no `return` in the body is an error.
-- **Every one of the 271 annotations parses.** This is the acceptance criterion
-  that matters and it is mechanically checkable: count `fn … ->` occurrences in
-  every `.ax` file in the repository, compile each, and assert the count that fails
-  for this reason is zero. A syntax feature is not done because a fixture works; it
-  is done when the code that motivated it compiles.
+- **No file fails to parse *because of* a return annotation.** Not "every
+  annotated file compiles" — that is false, and thirteen files do not compile for
+  other reasons. The claim this makes is narrower and is the one that was true all
+  along: the `->` production reads a type name, and nothing else about the
+  annotation is missing.
+- `compiler/tests/return_annotations.rs` asserts this structurally: it counts
+  annotations by *parsing* rather than by grepping, and three text counts were wrong
+  before that. `grep -E 'fn .*-> '` gives 271 and misses `pub fn`, because
+  `stdlib/fs.ax` contains Rust and a `.ax` file is not required to be ASTRIXA.
+  Every `->` in every `.ax` file is 337, the extra 66 being prose in trailing
+  comments (`// Mapping: address -> balance`) and match arms. Counting `->` on
+  lines beginning `fn` is 270 and misses a declaration written across lines. The
+  test parses and counts `return_type.is_some()` instead, which is also the
+  strongest form of the claim: a file that parses is a file whose annotations the
+  parser read.
+- **A declared return type is checked**, so the feature is not a comment. And a
+  mismatch is reported at the offending `return` rather than at the declaration,
+  because a function with one wrong return out of six is a different problem from
+  one where all six are wrong.
 - A return annotation survives `import` resolution unchanged.
 
 ## Backwards Compatibility

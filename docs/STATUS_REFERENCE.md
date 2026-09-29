@@ -123,8 +123,13 @@ is a `(ptr, len)` pair, and a function's parameters are all typed as integers, s
 a module function cannot take or return a string. Every function in
 `stdlib/math.ax` and `stdlib/risk.ax` is therefore integer-valued. The other
 `stdlib/*.ax` files are interface sketches written in syntax the language does not
-have — typed parameters, `U256`, `map<K,V>`, `contract` — so they do not parse
-and cannot be imported yet.
+have, and each is blocked on a *different* thing: `export type X { }` in four of
+them, `fn Name::new()` with no associated functions in two, `-> (string, string)`
+with no tuples in one, and a `?:`-style operator in one. None of them is blocked
+on the return annotation any more — RFC 0008 added `-> type` — which is worth
+recording because for several revisions "9 of 11 stdlib files do not parse" was
+quoted here as a limitation of the *module system*, and it was one missing grammar
+production wearing the wrong label.
 
 **String locals are not general-purpose values.** A string literal is compiled to
 a `(ptr, len)` pair of `i32`, but a local holds one slot, so the pair does not

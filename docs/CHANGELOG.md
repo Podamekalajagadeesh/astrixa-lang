@@ -274,6 +274,39 @@ None (initial release)
   delegate, so a squiggle is still placed by the editor and is still not the
   compiler's line. `lsp/tests/differential.rs` has grown the location check its
   own module comment promised, one-sided for that reason.
+- **`fn f(a: int) -> int`, and the annotation is checked** (RFC 0008). A
+  parameter could be annotated and a return could not, and the asymmetry was never
+  a decision: `Param.ty` is an `Option<Type>` the parser fills in and
+  `return_type` was hardcoded to `Void`. 270 annotations existed across 13 `.ax`
+  files in this repository, and the parser rejected every one.
+
+  It is checked, not advisory. A mismatch names both types at the line of the
+  offending `return` — a function with one wrong return out of six is a different
+  problem from one where all six are wrong — and a declared return with no `return`
+  in the body is an error, which is the declaration form of the `i32.const 0;
+  return` bug this syntax once caused.
+
+  **What it does not do, because the obvious reading of the count is wrong:** it
+  unblocks one file. `examples/math-package` compiles and is off the
+  uncompilable list. Stripping the annotations from all 13 files leaves *zero* that
+  compile — the other 12 are each blocked on a different missing feature
+  (`export type`, `fn Name::method()`, tuple returns, a `?:`). The other 249
+  annotations are in files the parser never reaches. What the change does buy is
+  that thirteen files now report the thing actually wrong with them instead of
+  `function 'X' has no body`, and the footgun cannot recur.
+
+  Two messages were wrong in a way this surfaced: `fn Server::new()` was reported
+  as a function with no body, when the problem is the `::` two characters earlier;
+  and `-> (string, string)` was reported as a missing type name when it is a tuple.
+  Both now say so, which is what let the acceptance test distinguish them from a
+  real annotation problem at all.
+
+  `compiler/tests/return_annotations.rs` counts annotations by *parsing*, because
+  three text counts were wrong: `grep -E 'fn .*-> '` gives 271 and misses `pub
+  fn` (`stdlib/fs.ax` contains Rust, and a `.ax` file is not required to be
+  ASTRIXA); every `->` in every file is 337, the rest being prose in trailing
+  comments and match arms; and counting `fn`-leading lines is 270, which misses
+  a declaration written across lines.
 - **Repeated diagnostics are grouped instead of listed.** `tests/ai_test.ax` calls
   two non-existent functions on six lines each, and the compiler reported twelve
   errors for one mistake made twelve times. They are now two, each naming the
