@@ -41,7 +41,8 @@ test, and the test asserts on behaviour rather than on a substring.
 
 **Version:** 0.2.0-dev (pre-release)
 **Tests:** 275 compiler (247 integration in `compiler/tests/`, 28 unit in
-`compiler/src/`), 5 language server, 26 CLI
+`compiler/src/`), 11 language server (6 differential against the compiler, 5
+protocol), 26 CLI
 **CI:** 5 jobs — compiler, language server, CLI, runtime, playground — all gating
 **Coverage measurement:** none configured, so no coverage claim is made
 
@@ -155,8 +156,10 @@ call. It is why a live provider is opt-in behind an environment variable.
   projects that do not build
 - **Language server** — hover, completion, diagnostics, document symbols,
   go-to-definition. Its analysis is textual: `lsp/` has no dependency on the
-  compiler crate, so it never type-checks and its diagnostics can disagree with
-  the compiler in both directions
+  compiler crate, so it never type-checks. `lsp/tests/differential.rs` now runs
+  both over the `tests/` corpus and fails on a disagreement in either direction,
+  which is what "can disagree in both directions" was previously only a sentence
+  about. The root cause is on the compiler side — see item 7
 - **VS Code extension** — a real LSP client plus a TextMate grammar, ~420 lines.
   Source only: no CI job builds or tests it, so it is not known to work
 - **Browser playground** (`playground/`) — the real compiler as WebAssembly,
@@ -387,6 +390,32 @@ What is honestly still not there:
 
 **6. Async**
 Only after 1–5, and only if a real workflow needs it. RFC 0002 is still Draft.
+
+**7. Type errors carry no line number** — the prerequisite for the editor being
+able to trust the compiler
+
+`let y = 5  println(y)` reports `TypeError in file.ax:0`. Almost every type error
+is pushed with line 0 and column 0, because `CompileError` carries a position but
+the type checker works on an AST that has no positions at all — `ast.rs` has no
+span, line or column on any node. Parse errors have positions, because the parser
+still has the lexer; everything the checker finds does not.
+
+Two consequences, and the first is the worse one:
+
+- A CLI user gets `file.ax:0` for a type error, which says nothing about where to
+  look. The message is good — `'y' is not declared` names the mistake — and the
+  position is useless.
+- The editor cannot delegate. It cannot ask the compiler "where is this?" and
+  place a squiggle, so it does line-based pattern matching instead, and
+  `lsp/tests/differential.rs` exists to measure how far that drifts. Fixing the
+  position makes the LSP able to call the compiler for diagnostics and keep its
+  heuristics for what the compiler does not say.
+
+This is a change to the AST — a span on every expression and statement — and it
+touches the parser, the checker, lowering and every pass in between, so it wants
+an RFC rather than an afternoon. It is listed above `contract` because the editor
+is where a user meets the language, and an editor that cannot point at a mistake
+is a worse experience than no editor.
 
 ---
 

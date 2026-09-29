@@ -2,6 +2,16 @@ use tower_lsp::lsp_types::*;
 
 pub struct SymbolProvider;
 
+/// `new` with no arguments, so `Default` and `new` cannot disagree about what
+/// this type is. Expressed by construction rather than by delegation, because a
+/// delegated `Default` calling `new` and a `new` calling `Default` is a cycle
+/// waiting to happen.
+impl Default for SymbolProvider {
+    fn default() -> Self {
+        Self
+    }
+}
+
 impl SymbolProvider {
     pub fn new() -> Self {
         SymbolProvider

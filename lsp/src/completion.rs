@@ -4,6 +4,16 @@ use tower_lsp::lsp_types::*;
 /// Provides context-aware suggestions for stdlib, AI ops, Web3 primitives
 pub struct CompletionProvider;
 
+/// `new` with no arguments, so `Default` and `new` cannot disagree about what
+/// this type is. Expressed by construction rather than by delegation, because a
+/// delegated `Default` calling `new` and a `new` calling `Default` is a cycle
+/// waiting to happen.
+impl Default for CompletionProvider {
+    fn default() -> Self {
+        Self
+    }
+}
+
 impl CompletionProvider {
     pub fn new() -> Self {
         CompletionProvider

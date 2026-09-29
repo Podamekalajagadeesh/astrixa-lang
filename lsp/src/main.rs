@@ -9,15 +9,7 @@ use tower_lsp::lsp_types::*;
 use tower_lsp::{Client, LanguageServer, LspService, Server};
 use tracing::info;
 
-mod completion;
-mod diagnostics;
-mod hover;
-mod symbols;
-
-use completion::CompletionProvider;
-use diagnostics::DiagnosticsEngine;
-use hover::HoverProvider;
-use symbols::SymbolProvider;
+use astrixa_lsp::{CompletionProvider, DiagnosticsEngine, HoverProvider, SymbolProvider};
 
 #[derive(Clone)]
 struct AstrixaLanguageServer {

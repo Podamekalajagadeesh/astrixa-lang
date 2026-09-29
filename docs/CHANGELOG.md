@@ -133,6 +133,44 @@ None (initial release)
 
 ## [Unreleased] - 0.2.0-dev
 
+### Fixed
+
+- **The language server reported an error on `fn main {`.** The rule fired on any
+  `fn ` line without a `(`. A parameter list is optional — the parser reads
+  `fn main {` as a function with no parameters — and that is the dominant way it
+  is written here: 21 of the 35 `.ax` files use `fn main {` against 14 that use
+  `fn main()`. So the editor put a red squiggle on the majority of the language's
+  own code, and on the form every example in `examples/` is written in. The rule
+  now fires only on a declaration with nothing after the name, which is what was
+  actually wrong, and the message says so.
+- **The language server recommended an API that does not exist.** A line
+  containing `ai.infer` produced: *"`ai.infer()` needs a model. Use
+  `ai.infer(ai.model(\"name\"), text)"*. Neither `ai.infer` nor `ai.model` is a
+  builtin — the three that exist are `ai.generate`, `ai.embed` and `ai.classify`.
+  So a user following the hint wrote a program that could not compile, and the
+  editor had helped them do it. `tests/ai_test.ax` is written that way, which is
+  how it ended up on the uncompilable list. Replaced with a check on a real
+  builtin.
+- **A quote in a trailing comment was a type error.** The string/number rule read
+  both sides of a `+` from the whole line, so `let total = a + b // add "x" later`
+  was reported as "Cannot mix strings and numbers" — with the squiggle on the `+`,
+  nowhere near the comment that caused it. Comments are now excluded first.
+- **`msg`, `tx` and `chain` are no longer treated as defined names.** They were
+  seeded into the editor's set of "defined variables" on the reasoning that a
+  contract would supply them. Nothing does: the compiler rejects `msg.sender`,
+  and `STATUS_REFERENCE.md` lists them under what does not exist. The editor being
+  silent is the worst combination available — a person writing a contract gets no
+  complaint, and the build is where they find out. It now says which name is
+  missing, as a hint, since the compiler's verdict is the authoritative one.
+
+### Added
+
+- **`lsp/tests/differential.rs`** — runs the editor and the compiler over the same
+  corpus and fails on a disagreement in either direction. A false positive (red
+  squiggle on a program the compiler accepts) is the one a user pays for most,
+  because it teaches them to ignore squiggles. It found the `fn main {` false
+  positive above, which affects most of the repository's own programs.
+
 ### Changed
 
 - **`web3.*` are no longer hardcoded fixtures.** Every one returned a constant

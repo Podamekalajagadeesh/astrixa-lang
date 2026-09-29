@@ -20,6 +20,24 @@ lsp-types = "0.95"
 tracing = "0.1"
 tracing-subscriber = "0.3"
 
+# A library target as well as the binary, so the analysis can be called from a
+# test without speaking LSP over stdio. The binary is unaffected; this is the same
+# code.
+[lib]
+name = "astrixa_lsp"
+path = "src/lib.rs"
+
+# The compiler, as a *dev-dependency only*.
+#
+# `lsp/` deliberately does not depend on the compiler at run time: its analysis is
+# textual, and that is a real limitation rather than a design preference, so
+# making it a hard dependency would be hiding the thing worth measuring. But a
+# test that compares the two tools has to be able to call both, and
+# `tests/differential.rs` is that test. One direction of the edge, in dev only,
+# keeps the server itself free of it.
+[dev-dependencies]
+astrixa = { path = "../compiler" }
+
 [profile.release]
 opt-level = 3
 lto = true

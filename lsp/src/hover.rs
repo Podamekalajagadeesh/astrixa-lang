@@ -4,6 +4,16 @@ use tower_lsp::lsp_types::*;
 /// Shows function signatures, types, and usage examples
 pub struct HoverProvider;
 
+/// `new` with no arguments, so `Default` and `new` cannot disagree about what
+/// this type is. Expressed by construction rather than by delegation, because a
+/// delegated `Default` calling `new` and a `new` calling `Default` is a cycle
+/// waiting to happen.
+impl Default for HoverProvider {
+    fn default() -> Self {
+        Self
+    }
+}
+
 impl HoverProvider {
     pub fn new() -> Self {
         HoverProvider

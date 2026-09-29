@@ -23,7 +23,7 @@ any of it yourself.
 | **Web Server Runtime** | 🚧 Not implemented | ❌ No | Design only; `stdlib/web.ax` does not parse |
 | **Package Manager** | ⚠️ Local only | ❌ No | `add`/`remove`/`list` work; no registry, version ignored |
 | **VS Code Extension** | 🚧 Source only | ❌ No | ~420 lines; no CI job builds or tests it |
-| **Language Server (LSP)** | ✅ Working | ⚠️ Limited | Hover, completion, diagnostics, symbols, go-to-definition — all textual |
+| **Language Server (LSP)** | ✅ Working | ⚠️ Limited | Hover, completion, diagnostics, symbols, go-to-definition — all textual, and checked against the compiler by `lsp/tests/differential.rs` |
 
 ---
 
