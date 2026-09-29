@@ -40,9 +40,10 @@ test, and the test asserts on behaviour rather than on a substring.
 ## Current status
 
 **Version:** 0.2.0-dev (pre-release)
-**Tests:** 294 compiler (266 integration in `compiler/tests/`, 28 unit in
+**Tests:** 296 compiler (268 integration in `compiler/tests/`, 28 unit in
 `compiler/src/`), 11 language server (6 differential against the compiler, 5
-protocol), 26 CLI
+protocol), 26 CLI — every figure checked by
+`compiler/tests/docs_claims.rs`
 **CI:** 6 jobs — compiler, language server, CLI, runtime, VS Code extension,
 playground — all gating
 **Coverage measurement:** none configured, so no coverage claim is made
@@ -213,10 +214,9 @@ fails both when an unlisted example breaks and when a listed one starts compilin
 — so the gap is tracked rather than hidden. `main.ax` left the list when `import`
 started resolving.
 
-Separately, the 28 programs in the top-level `tests/` directory are run by
-nothing. Sixteen compile, twelve do not, and several of the failures are
-regressions the corpus is silently documenting rather than reports. The real
-tests are in `compiler/tests/*.rs`.
+The programs in the top-level `tests/` directory are not orphaned and are not
+counted here; `compiler/tests/corpus.rs` compiles all 27, runs the ones with a
+`main`, and records the ones it cannot. See item 4.
 
 ---
 
@@ -330,7 +330,7 @@ in line or mark it historical — `docs/ROADMAP.md` and `docs/STATUS_REFERENCE.m
 are the two that are load-bearing.
 
 **4. Test depth**
-The compiler's 275 and the CLI's 26 cover the pipeline and the toolchain; the
+The compiler's 294 and the CLI's 26 cover the pipeline and the toolchain; the
 LSP's 5 cover the protocol. Add coverage measurement before making any coverage
 claim.
 
@@ -338,11 +338,19 @@ The 27 programs in `tests/` are now **wired in** rather than orphaned.
 `compiler/tests/corpus.rs` compiles every one, runs the ones with a `main` through
 the real Node runtime, and compares the output against expectations derived by
 reading the source. A file not in its table fails the test, so a new program has
-to be triaged rather than left for a reader to trip over. 19 run, 2 are
-library-shaped with no `main`, and 6 are recorded as uncompilable with the
-documented limitation each one hits — `gas_test.ax` writes a `contract`, two
-write a unary minus that RFC 0005 has since added, one builds an array of
-strings, and two do arithmetic on floats.
+to be triaged rather than left for a reader to trip over. 17 run, 2 are
+library-shaped with no `main`, and 8 are recorded as uncompilable with the
+documented limitation each one hits: two do arithmetic on floats, one writes a
+`contract`, one builds an array of strings, one calls `ai.model` and `ai.infer`,
+one assigns a string to an integer local, and two call a helper without
+parentheses.
+
+`compiler/tests/corpus.rs` also checks those three numbers against the table
+above, so this paragraph cannot drift from it again. It drifted twice first,
+once when RFC 0005 promoted three programs out of the uncompilable list and
+once when the count itself was written down wrong — and the reason it went
+wrong twice is that a table and a sentence about a table are two places to
+change and nothing checked that both had been.
 
 Writing it has been the single most productive thing done to this repository.
 Every round of "make it run, then check the numbers" found a bug that produced a
@@ -426,11 +434,25 @@ Only after 1–5, and only if a real workflow needs it. RFC 0002 is still Draft.
 **7. Type errors carry no line number** — the prerequisite for the editor being
 able to trust the compiler
 
-`let y = 5  println(y)` reports `TypeError in file.ax:0`. Almost every type error
-is pushed with line 0 and column 0, because `CompileError` carries a position but
-the type checker works on an AST that has no positions at all — `ast.rs` has no
-span, line or column on any node. Parse errors have positions, because the parser
-still has the lexer; everything the checker finds does not.
+`let y = 5  println(y)` reports `TypeError in file.ax:0`. **All 52 of them** are
+pushed with line 0 and column 0 — there is no site in the type checker that
+pushes a real position — because `CompileError` carries a position but the type
+checker works on an AST that has no positions at all: `ast.rs` has no span, line
+or column on any node. Parse errors have positions, because the parser still has
+the lexer; everything the checker finds does not.
+
+The gap is narrower than it looks, which is worth recording before the work
+starts. The lexer *already* tracks `line` and `column` and updates them as it
+scans; `Token` is a bare enum and `next_token()` returns one, so the position is
+discarded at the earliest possible moment. Syntax errors are already correct —
+`let y = * 2` on line 3 reports line 3 — so the lexer needs no change at all.
+What is needed is a `Span` on `Expr`, the parser filling it in, and the 52 error
+sites reading it. That is 34 variants and 156 `Expr::` sites across the parser,
+the checker, lowering and the loader.
+
+Worth fixing before the LSP, not after: the editor currently reports a *correct*
+line for a syntax error and no line for a type error, so it cannot be asked to
+degrade gracefully, and every type error a user sees in a terminal says line 0.
 
 Two consequences, and the first is the worse one:
 

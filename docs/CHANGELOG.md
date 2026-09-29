@@ -206,6 +206,26 @@ None (initial release)
   because it teaches them to ignore squiggles. It found the `fn main {` false
   positive above, which affects most of the repository's own programs.
 
+### Added
+
+- **Two tests that check the numbers in `docs/ROADMAP.md`.** The status header
+  said 294 compiler tests when the suite runs 296, and its split said 266
+  integration against 28 unit where it is 268 and 28. A paragraph lower down said
+  the 27 programs in `tests/` "are run by nothing. Sixteen compile, twelve do
+  not", two paragraphs after the same document described the test that runs all
+  27 of them. And a sentence in the previous revision of this file said 19 corpus
+  programs run against a table holding 17.
+
+  None of that needed a bug report. A count is not a build artifact: it is true
+  when written and false the moment the next test lands, and every commit that adds
+  a test makes it stale without touching it.
+
+  `compiler/tests/docs_claims.rs` counts `#[test]` in `compiler/tests/`,
+  `compiler/src/`, the two language server test files and `astrixa-cli/src/`, and
+  compares all seven figures against the header. `compiler/tests/corpus.rs` counts
+  its own `CORPUS` table and compares the three numbers in the corpus paragraph.
+  Both were checked by changing the number and watching the right claim fail.
+
 ### Changed
 
 - **`web3.*` are no longer hardcoded fixtures.** Every one returned a constant

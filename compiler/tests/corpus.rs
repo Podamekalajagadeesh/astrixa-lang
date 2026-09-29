@@ -469,6 +469,98 @@ fn every_corpus_program_is_triaged() {
 }
 
 #[test]
+fn the_roadmaps_corpus_sentence_agrees_with_this_table() {
+    // A table and a sentence about a table are two places to change, and nothing
+    // checked that both had been. It drifted twice: once when RFC 0005 promoted
+    // three programs out of the uncompilable list without the sentence moving,
+    // and once when the sentence was rewritten with numbers that were never
+    // counted from the table in the first place. The prose is what a reader
+    // trusts, so the prose being wrong is the bug - and unlike a reason string,
+    // a count is something a test can check.
+    //
+    // It lives here rather than in a `docs_claims.rs` because the claim is about
+    // `CORPUS`, a private const in this file. Publishing the table to a second
+    // test crate to move one assertion would be the wrong trade.
+    let roadmap = fs::read_to_string(repo_root().join("docs/ROADMAP.md"))
+        .expect("ROADMAP should be readable");
+
+    let runs = CORPUS
+        .iter()
+        .filter(|(_, e)| matches!(e, Expect::Output(_) | Expect::Numbers(_) | Expect::Traps(_)))
+        .count();
+    let libraries = CORPUS
+        .iter()
+        .filter(|(_, e)| matches!(e, Expect::Library))
+        .count();
+    let uncompilable = CORPUS
+        .iter()
+        .filter(|(_, e)| matches!(e, Expect::Uncompilable(_)))
+        .count();
+
+    let stated = corpus_counts_in_roadmap(&roadmap);
+    let actual = [runs, libraries, uncompilable];
+
+    assert_eq!(
+        stated, actual,
+        "docs/ROADMAP.md reports the corpus as {:?} (run, library-shaped, uncompilable) and \
+         this table has {:?}. One is out of date, and the tests above check the table, so \
+         update the sentence in docs/ROADMAP.md.",
+        stated, actual
+    );
+
+    // The three numbers must account for every program, so a fourth bucket added
+    // to the enum cannot be silently absorbed into one of these.
+    assert_eq!(
+        runs + libraries + uncompilable,
+        CORPUS.len(),
+        "the three ROADMAP numbers must add up to the {} entries in CORPUS",
+        CORPUS.len()
+    );
+}
+
+/// The three counts in the ROADMAP's corpus sentence, in the order written.
+///
+/// The words are the anchor and the digits are read in order, so wrapping is
+/// free and rewording is not. If this cannot find the sentence, the assertion
+/// says so rather than reporting a count of zero.
+fn corpus_counts_in_roadmap(roadmap: &str) -> Vec<usize> {
+    const ANCHOR: &str = "are recorded as uncompilable";
+
+    let at = roadmap.find(ANCHOR).unwrap_or_else(|| {
+        panic!(
+            "docs/ROADMAP.md no longer contains {ANCHOR:?}. The sentence reporting how many \
+             corpus programs run has been reworded or removed; restore it, with the numbers \
+             counted from the CORPUS table in compiler/tests/corpus.rs."
+        )
+    });
+
+    // Back up to the start of the sentence, so the first two numbers are included.
+    let start = roadmap[..at].rfind(". ").map(|i| i + 2).unwrap_or_else(|| {
+        panic!("the sentence containing {ANCHOR:?} has no start; it should be a full sentence.")
+    });
+
+    let numbers: Vec<usize> = roadmap[start..at + ANCHOR.len()]
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|token| !token.is_empty())
+        .map(|token| {
+            token
+                .parse::<usize>()
+                .unwrap_or_else(|_| panic!("{token:?} in the corpus sentence is not a number"))
+        })
+        .collect();
+
+    assert_eq!(
+        numbers.len(),
+        3,
+        "the corpus sentence should hold exactly three numbers - how many run, how many have \
+         no `main`, and how many do not compile - and it has {numbers:?}. That means the \
+         sentence was reworded, or a number was added to it that is not one of those three."
+    );
+
+    numbers
+}
+
+#[test]
 fn a_program_is_compiled_and_the_result_is_what_was_declared() {
     for (name, expect) in CORPUS {
         match expect {
