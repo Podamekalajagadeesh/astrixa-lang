@@ -432,7 +432,7 @@ What is honestly still not there:
 Only after 1–5, and only if a real workflow needs it. RFC 0002 is still Draft.
 
 **7. Type errors carry no line number** — the prerequisite for the editor being
-able to trust the compiler
+able to trust the compiler. RFC 0006 specifies the fix; see `rfcs/0006-source-spans.md`
 
 `let y = 5  println(y)` reports `TypeError in file.ax:0`. **All 52 of them** are
 pushed with line 0 and column 0 — there is no site in the type checker that
