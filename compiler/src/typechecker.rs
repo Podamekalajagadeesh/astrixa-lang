@@ -1,4 +1,4 @@
-use crate::ast::{Expr, Pattern, Stmt};
+use crate::ast::{Expr, ExprKind, PatternKind, Span, Stmt, StmtKind};
 use crate::error::CompileError;
 pub use crate::types::Type;
 use std::collections::HashMap;
@@ -58,7 +58,7 @@ pub struct TypeChecker {
     /// check against - so `unknown type` is decided here rather than there.
     ///
     /// The first field is where it was written, so the message can say which.
-    pending_record_refs: Vec<(String, String)>,
+    pending_record_refs: Vec<(String, String, Span)>,
     /// Names bound by a `let`, parameter, loop variable or pattern in the function
     /// currently being checked.
     ///
@@ -157,22 +157,23 @@ impl TypeChecker {
     /// that declares it.
     fn collect_records(&mut self, stmts: &[Stmt]) {
         for stmt in stmts {
-            match stmt {
-                Stmt::Struct { name, fields } => {
+            let span = stmt.span;
+            match &stmt.kind {
+                StmtKind::Struct { name, fields } => {
                     if self.records.contains_key(name) {
                         self.errors.push(CompileError::type_error(
                             &format!("record '{name}' is declared more than once"),
                             self.file.clone(),
-                            0,
-                            0,
+                            span.start.line,
+                            span.start.column,
                         ));
                         continue;
                     }
                     self.records.insert(name.clone(), fields.clone());
                 }
-                Stmt::Function { body, .. } => self.collect_records(body),
-                Stmt::Block(body) => self.collect_records(body),
-                Stmt::If {
+                StmtKind::Function { body, .. } => self.collect_records(body),
+                StmtKind::Block(body) => self.collect_records(body),
+                StmtKind::If {
                     then_body,
                     else_body,
                     ..
@@ -182,7 +183,7 @@ impl TypeChecker {
                         self.collect_records(else_body);
                     }
                 }
-                Stmt::While { body, .. } => self.collect_records(body),
+                StmtKind::While { body, .. } => self.collect_records(body),
                 _ => {}
             }
         }
@@ -202,15 +203,20 @@ impl TypeChecker {
         declared.sort();
         let known = crate::types::Type::known_type_names(&declared);
 
-        for (where_written, target) in std::mem::take(&mut self.pending_record_refs) {
+        // The span travels with the pending reference rather than being looked up
+        // here, because by the time this runs the `Stmt::Struct` that declared the
+        // field has been checked and is no longer in scope. This is the one error
+        // site of 52 that had no node to point at, and RFC 0006 records it as an
+        // exception rather than claiming the fix was uniform.
+        for (where_written, target, span) in std::mem::take(&mut self.pending_record_refs) {
             if self.records.contains_key(&target) {
                 continue;
             }
             self.errors.push(CompileError::type_error(
                 &format!("unknown type '{target}' in {where_written}; expected one of {known}"),
                 self.file.clone(),
-                0,
-                0,
+                span.start.line,
+                span.start.column,
             ));
         }
     }
@@ -231,7 +237,7 @@ impl TypeChecker {
     fn infer_param_types_from_calls(&mut self, stmts: &[Stmt]) {
         let mut arities: HashMap<String, usize> = HashMap::new();
         for stmt in stmts {
-            if let Stmt::Function { name, params, .. } = stmt {
+            if let StmtKind::Function { name, params, .. } = &stmt.kind {
                 arities.insert(name.clone(), params.len());
             }
         }
@@ -243,8 +249,8 @@ impl TypeChecker {
 
         let bodies: Vec<&Vec<Stmt>> = stmts
             .iter()
-            .filter_map(|s| match s {
-                Stmt::Function { body, .. } => Some(body),
+            .filter_map(|s| match &s.kind {
+                StmtKind::Function { body, .. } => Some(body),
                 _ => None,
             })
             .collect();
@@ -289,12 +295,16 @@ impl TypeChecker {
     }
 
     fn check_stmt(&mut self, stmt: &Stmt) {
-        match stmt {
-            Stmt::Break | Stmt::Continue => {
+        // As in `check_expr`: the statement being checked is what a diagnostic
+        // from here is about.
+        let span = stmt.span;
+
+        match &stmt.kind {
+            StmtKind::Break | StmtKind::Continue => {
                 // Rejected here rather than left to reach codegen, where a
                 // branch with no target would have nothing to point at.
                 if self.loop_depth == 0 {
-                    let word = if matches!(stmt, Stmt::Break) {
+                    let word = if matches!(stmt.kind, StmtKind::Break) {
                         "break"
                     } else {
                         "continue"
@@ -302,28 +312,31 @@ impl TypeChecker {
                     self.errors.push(CompileError::type_error(
                         &format!("'{}' is only valid inside a loop", word),
                         self.file.clone(),
-                        0,
-                        0,
+                        span.start.line,
+                        span.start.column,
                     ));
                 }
             }
-            Stmt::Block(stmts) => {
+            StmtKind::Block(stmts) => {
                 for inner in stmts {
                     self.check_stmt(inner);
                 }
             }
-            Stmt::Import(_) => {
+            StmtKind::Import(_) => {
                 // Imports are handled at module level, not type-checked here
             }
-            Stmt::Struct { name, fields } => {
+            StmtKind::Struct { name, fields } => {
                 // Registered by `collect_records` before any of this ran, so the
                 // duplicate check and the field validation happen there. What is
                 // left is to note which field types name a record, so
                 // `resolve_record_refs` can reject the ones that do not exist.
                 for (field, ty) in fields {
                     if let Type::Record(target) = ty {
-                        self.pending_record_refs
-                            .push((format!("field '{name}.{field}'"), target.clone()));
+                        self.pending_record_refs.push((
+                            format!("field '{name}.{field}'"),
+                            target.clone(),
+                            span,
+                        ));
                     }
                     if ty.is_text() {
                         // A field is one slot. A string is a `(ptr, len)` pair, so
@@ -337,13 +350,13 @@ impl TypeChecker {
                                 Self::type_to_readable_name(ty)
                             ),
                             self.file.clone(),
-                            0,
-                            0,
+                            span.start.line,
+                            span.start.column,
                         ));
                     }
                 }
             }
-            Stmt::Function {
+            StmtKind::Function {
                 name,
                 params,
                 return_type,
@@ -410,6 +423,7 @@ impl TypeChecker {
                         self.pending_record_refs.push((
                             format!("parameter '{}' of '{name}'", param.name),
                             target.clone(),
+                            span,
                         ));
                     }
 
@@ -463,8 +477,8 @@ impl TypeChecker {
                                 name, returns
                             ),
                             self.file.clone(),
-                            0,
-                            0,
+                            span.start.line,
+                            span.start.column,
                         ));
                         Type::Unknown
                     }
@@ -489,14 +503,14 @@ impl TypeChecker {
                 self.locals = enclosing_locals;
                 self.symbols.insert(name.clone(), inferred_return);
             }
-            Stmt::Expression(expr) => {
+            StmtKind::Expression(expr) => {
                 // The value is discarded, but the expression still has to
                 // type-check. Skipping this let `print(42)` compile, even
                 // though a string builtin given an int emits a module that
                 // fails WebAssembly validation.
                 self.check_expr(expr);
             }
-            Stmt::Let { name, value, ty } => {
+            StmtKind::Let { name, value, ty } => {
                 // A written type is what the variable is; otherwise the type is
                 // whatever the initializer turned out to be.
                 let value_type = self.check_expr(value);
@@ -506,8 +520,11 @@ impl TypeChecker {
                     // As with a parameter: a written annotation may name a record,
                     // and whether it does is not known until every declaration is.
                     if let Type::Record(target) = &declared {
-                        self.pending_record_refs
-                            .push((format!("the declaration of '{name}'"), target.clone()));
+                        self.pending_record_refs.push((
+                            format!("the declaration of '{name}'"),
+                            target.clone(),
+                            span,
+                        ));
                     }
 
                     if value_type != Type::Unknown && value_type != declared {
@@ -519,8 +536,8 @@ impl TypeChecker {
                                 Self::type_to_readable_name(&value_type)
                             ),
                             self.file.clone(),
-                            0,
-                            0,
+                            span.start.line,
+                            span.start.column,
                         ));
                     }
                     self.locals.insert(name.clone());
@@ -530,7 +547,7 @@ impl TypeChecker {
                     self.symbols.insert(name.clone(), value_type);
                 }
             }
-            Stmt::If {
+            StmtKind::If {
                 condition,
                 then_body,
                 else_body,
@@ -544,8 +561,8 @@ impl TypeChecker {
                             Self::type_to_readable_name(&cond_type)
                         ),
                         self.file.clone(),
-                        0,
-                        0,
+                        span.start.line,
+                        span.start.column,
                     ));
                 }
 
@@ -561,7 +578,7 @@ impl TypeChecker {
                     }
                 }
             }
-            Stmt::IndexAssign { base, index, value } => {
+            StmtKind::IndexAssign { base, index, value } => {
                 // `a[i] = v` needs `a` to be an array, `i` an integer, and `v` an
                 // integer. Assigning through an index is the one write path into
                 // array storage, so it gets the same checks as a read.
@@ -573,8 +590,8 @@ impl TypeChecker {
                             Self::type_to_readable_name(&base_type)
                         ),
                         self.file.clone(),
-                        0,
-                        0,
+                        span.start.line,
+                        span.start.column,
                     ));
                 }
                 let index_type = self.check_expr(index);
@@ -582,8 +599,8 @@ impl TypeChecker {
                     self.errors.push(CompileError::type_error(
                         "an index must be an integer",
                         self.file.clone(),
-                        0,
-                        0,
+                        span.start.line,
+                        span.start.column,
                     ));
                 }
                 let value_type = self.check_expr(value);
@@ -591,13 +608,13 @@ impl TypeChecker {
                     self.errors.push(CompileError::type_error(
                         "array elements must be integers",
                         self.file.clone(),
-                        0,
-                        0,
+                        span.start.line,
+                        span.start.column,
                     ));
                 }
             }
 
-            Stmt::FieldAssign { base, field, value } => {
+            StmtKind::FieldAssign { base, field, value } => {
                 // `r.f = v` needs `r` to be a record with a field `f`, and `v` to
                 // be of that field's declared type. The base is checked as an
                 // expression, so `f().x = 1` type-checks the same way it lowers.
@@ -610,8 +627,8 @@ impl TypeChecker {
                                 Self::type_to_readable_name(&base_type)
                             ),
                             self.file.clone(),
-                            0,
-                            0,
+                            span.start.line,
+                            span.start.column,
                         ));
                     }
                     self.check_expr(value);
@@ -629,8 +646,8 @@ impl TypeChecker {
                     self.errors.push(CompileError::type_error(
                         &format!("'{record_name}' has no field '{field}'"),
                         self.file.clone(),
-                        0,
-                        0,
+                        span.start.line,
+                        span.start.column,
                     ));
                     self.check_expr(value);
                     return;
@@ -650,20 +667,20 @@ impl TypeChecker {
                             Self::type_to_readable_name(&declared)
                         ),
                         self.file.clone(),
-                        0,
-                        0,
+                        span.start.line,
+                        span.start.column,
                     ));
                 }
             }
 
-            Stmt::Assign { name, value } => {
+            StmtKind::Assign { name, value } => {
                 // Check that variable is already defined
                 if !self.symbols.contains_key(name) {
                     self.errors.push(CompileError::type_error(
                         &format!("variable '{}' not defined", name),
                         self.file.clone(),
-                        0,
-                        0,
+                        span.start.line,
+                        span.start.column,
                     ));
                 }
 
@@ -682,12 +699,12 @@ impl TypeChecker {
                             Self::type_to_readable_name(&var_type)
                         ),
                         self.file.clone(),
-                        0,
-                        0,
+                        span.start.line,
+                        span.start.column,
                     ));
                 }
             }
-            Stmt::While { condition, body } => {
+            StmtKind::While { condition, body } => {
                 // Check condition expression must be Bool or Int
                 let cond_type = self.check_expr(condition);
                 if cond_type != Type::Int && cond_type != Type::Bool && cond_type != Type::Unknown {
@@ -697,8 +714,8 @@ impl TypeChecker {
                             Self::type_to_readable_name(&cond_type)
                         ),
                         self.file.clone(),
-                        0,
-                        0,
+                        span.start.line,
+                        span.start.column,
                     ));
                 }
 
@@ -709,12 +726,12 @@ impl TypeChecker {
                 }
                 self.loop_depth -= 1;
             }
-            Stmt::Return(expr) => {
+            StmtKind::Return(expr) => {
                 // STEP 46: Check return expression type
                 let _return_type = self.check_expr(expr);
                 // Function-level inference happens in the function arm
             }
-            Stmt::Panic(expr) => {
+            StmtKind::Panic(expr) => {
                 // STEP 48: Check panic expression must be a string
                 let expr_type = self.check_expr(expr);
                 if expr_type != Type::String && expr_type != Type::Unknown {
@@ -724,12 +741,12 @@ impl TypeChecker {
                             Self::type_to_readable_name(&expr_type)
                         ),
                         self.file.clone(),
-                        0,
-                        0,
+                        span.start.line,
+                        span.start.column,
                     ));
                 }
             }
-            Stmt::TryCatch {
+            StmtKind::TryCatch {
                 try_body,
                 catch_var,
                 catch_body,
@@ -761,11 +778,11 @@ impl TypeChecker {
     fn collect_return_types_in_body(&mut self, body: &[Stmt]) -> Vec<Type> {
         let mut returns = Vec::new();
         for stmt in body {
-            match stmt {
-                Stmt::Return(expr) => {
+            match &stmt.kind {
+                StmtKind::Return(expr) => {
                     returns.push(self.check_expr(expr));
                 }
-                Stmt::If {
+                StmtKind::If {
                     then_body,
                     else_body,
                     ..
@@ -775,12 +792,12 @@ impl TypeChecker {
                         returns.extend(self.collect_return_types_in_body(else_b));
                     }
                 }
-                Stmt::While {
+                StmtKind::While {
                     body: loop_body, ..
                 } => {
                     returns.extend(self.collect_return_types_in_body(loop_body));
                 }
-                Stmt::TryCatch {
+                StmtKind::TryCatch {
                     try_body,
                     catch_body,
                     ..
@@ -788,7 +805,7 @@ impl TypeChecker {
                     returns.extend(self.collect_return_types_in_body(try_body));
                     returns.extend(self.collect_return_types_in_body(catch_body));
                 }
-                Stmt::Function { body: inner, .. } => {
+                StmtKind::Function { body: inner, .. } => {
                     // Nested function: do not consider its returns for outer function
                     let _ = inner; // explicitly ignore
                 }
@@ -799,9 +816,15 @@ impl TypeChecker {
     }
 
     fn check_expr(&mut self, expr: &Expr) -> Type {
-        match expr {
-            Expr::Number(_) => Type::Int,
-            Expr::Array(items) => {
+        // Every diagnostic raised from here is about `expr`, so the span is bound
+        // once and the 33 call sites below read it. Before RFC 0006 each of them
+        // pushed a literal 0, which is why a type error on line 9 of a 12-line
+        // file reported line 0.
+        let span = expr.span;
+
+        match &expr.kind {
+            ExprKind::Number(_) => Type::Int,
+            ExprKind::Array(items) => {
                 // Integers only. The element type is checked rather than assumed
                 // so that `[1, "two"]` is reported where it is written.
                 for item in items {
@@ -810,14 +833,14 @@ impl TypeChecker {
                         self.errors.push(CompileError::type_error(
                             "array elements must be integers",
                             self.file.clone(),
-                            0,
-                            0,
+                            span.start.line,
+                            span.start.column,
                         ));
                     }
                 }
                 Type::Array
             }
-            Expr::Index(base, index) => {
+            ExprKind::Index(base, index) => {
                 let base_type = self.check_expr(base);
                 let index_type = self.check_expr(index);
 
@@ -828,22 +851,22 @@ impl TypeChecker {
                             Self::type_to_readable_name(&base_type)
                         ),
                         self.file.clone(),
-                        0,
-                        0,
+                        span.start.line,
+                        span.start.column,
                     ));
                 }
                 if index_type != Type::Int && index_type != Type::Unknown {
                     self.errors.push(CompileError::type_error(
                         "an index must be an integer",
                         self.file.clone(),
-                        0,
-                        0,
+                        span.start.line,
+                        span.start.column,
                     ));
                 }
 
                 Type::Int
             }
-            Expr::RecordLit(name, fields) => {
+            ExprKind::RecordLit(name, fields) => {
                 // A record is built by naming every field. A field the record does
                 // not declare, one given twice, and one left out are all errors
                 // rather than a zero: a field that silently defaults is a value
@@ -853,8 +876,8 @@ impl TypeChecker {
                     self.errors.push(CompileError::type_error(
                         &format!("no record named '{name}' is declared"),
                         self.file.clone(),
-                        0,
-                        0,
+                        span.start.line,
+                        span.start.column,
                     ));
                     for (_, value) in fields {
                         self.check_expr(value);
@@ -868,8 +891,8 @@ impl TypeChecker {
                         self.errors.push(CompileError::type_error(
                             &format!("field '{field}' is given twice in '{name}'"),
                             self.file.clone(),
-                            0,
-                            0,
+                            span.start.line,
+                            span.start.column,
                         ));
                     }
                     seen.push(field);
@@ -881,8 +904,8 @@ impl TypeChecker {
                         self.errors.push(CompileError::type_error(
                             &format!("'{name}' has no field '{field}'"),
                             self.file.clone(),
-                            0,
-                            0,
+                            span.start.line,
+                            span.start.column,
                         ));
                         self.check_expr(value);
                         continue;
@@ -899,8 +922,8 @@ impl TypeChecker {
                                 Self::type_to_readable_name(&value_type)
                             ),
                             self.file.clone(),
-                            0,
-                            0,
+                            span.start.line,
+                            span.start.column,
                         ));
                     }
                 }
@@ -910,15 +933,15 @@ impl TypeChecker {
                         self.errors.push(CompileError::type_error(
                             &format!("field '{}.{}' is not given", name, declared_name),
                             self.file.clone(),
-                            0,
-                            0,
+                            span.start.line,
+                            span.start.column,
                         ));
                     }
                 }
 
                 Type::Record(name.clone())
             }
-            Expr::Field(base, field) => {
+            ExprKind::Field(base, field) => {
                 let base_type = self.check_expr(base);
 
                 let Some(record_name) = self.record_name_of(&base_type) else {
@@ -930,8 +953,8 @@ impl TypeChecker {
                                 Self::type_to_readable_name(&base_type)
                             ),
                             self.file.clone(),
-                            0,
-                            0,
+                            span.start.line,
+                            span.start.column,
                         ));
                     }
                     return Type::Unknown;
@@ -948,17 +971,17 @@ impl TypeChecker {
                         self.errors.push(CompileError::type_error(
                             &format!("'{record_name}' has no field '{field}'"),
                             self.file.clone(),
-                            0,
-                            0,
+                            span.start.line,
+                            span.start.column,
                         ));
                         Type::Unknown
                     }
                 }
             }
-            Expr::Float(_) => Type::Float,
-            Expr::Bool(_) => Type::Bool,
-            Expr::String(_) => Type::String,
-            Expr::Identifier(name) => {
+            ExprKind::Float(_) => Type::Float,
+            ExprKind::Bool(_) => Type::Bool,
+            ExprKind::String(_) => Type::String,
+            ExprKind::Identifier(name) => {
                 // A name that is not in scope is an error, not an `Unknown`.
                 //
                 // This used to fall through to `Type::Unknown`, which is the
@@ -978,7 +1001,7 @@ impl TypeChecker {
                 // This used to return `Unknown` silently, on the reasoning that
                 // "using one is rejected separately, by the call check". That is
                 // true of `f(x)` and false of a bare `f` — a statement that names
-                // a function and calls nothing. `Expr::Call` is a different
+                // a function and calls nothing. `ExprKind::Call` is a different
                 // variant, so the call check never saw it, and lowering reached it
                 // as a local: `fn main { helper }` compiled, reported
                 // "Parsing successful", and emitted
@@ -1005,8 +1028,8 @@ impl TypeChecker {
                             "'{name}' is a function, not a value: write '{name}()' to call it"
                         ),
                         self.file.clone(),
-                        0,
-                        0,
+                        span.start.line,
+                        span.start.column,
                     ));
                     return Type::Unknown;
                 }
@@ -1018,12 +1041,12 @@ impl TypeChecker {
                 self.errors.push(CompileError::type_error(
                     &format!("'{name}' is not declared"),
                     self.file.clone(),
-                    0,
-                    0,
+                    span.start.line,
+                    span.start.column,
                 ));
                 Type::Unknown
             }
-            Expr::Call(name, args) => {
+            ExprKind::Call(name, args) => {
                 // STEP 46: Check function call arguments
                 // Clone the signature to avoid borrowing issues
                 let sig = self.functions.get(name).cloned();
@@ -1055,8 +1078,8 @@ impl TypeChecker {
                         self.errors.push(CompileError::type_error(
                             &format!("'{name}' cannot be called: {reason}"),
                             self.file.clone(),
-                            0,
-                            0,
+                            span.start.line,
+                            span.start.column,
                         ));
                     }
 
@@ -1071,8 +1094,8 @@ impl TypeChecker {
                                     args.len()
                                 ),
                                 self.file.clone(),
-                                0,
-                                0,
+                                span.start.line,
+                                span.start.column,
                             ));
                         }
                     }
@@ -1092,8 +1115,8 @@ impl TypeChecker {
                                     .unwrap_or("?")
                             ),
                             self.file.clone(),
-                            0,
-                            0,
+                            span.start.line,
+                            span.start.column,
                         ));
                     }
 
@@ -1107,8 +1130,8 @@ impl TypeChecker {
                                 args.len()
                             ),
                             self.file.clone(),
-                            0,
-                            0,
+                            span.start.line,
+                            span.start.column,
                         ));
                     }
 
@@ -1144,8 +1167,8 @@ impl TypeChecker {
                                         Self::type_to_readable_name(&arg_type)
                                     ),
                                     self.file.clone(),
-                                    0,
-                                    0,
+                                    span.start.line,
+                                    span.start.column,
                                 ));
                             }
                         }
@@ -1178,8 +1201,8 @@ impl TypeChecker {
                                     i
                                 ),
                                 self.file.clone(),
-                                0,
-                                0,
+                                span.start.line,
+                                span.start.column,
                             ));
                         }
                     }
@@ -1209,7 +1232,9 @@ impl TypeChecker {
                                 "no function named '{}' is declared. A name that is not a parameter is resolved as a top-level function, and functions cannot be passed as values in this language yet",
                                 name
                             ),
-                            self.file.clone(), 0, 0,
+                            self.file.clone(),
+                            span.start.line,
+                            span.start.column,
                         ));
                     }
 
@@ -1229,7 +1254,9 @@ impl TypeChecker {
                                         "'len' does not accept a string literal (argument {}): a literal is a (ptr, len) pair but 'len' takes a single pointer. The length is already known at compile time; use 'len' on a string returned by the host",
                                         i
                                     ),
-                                    self.file.clone(), 0, 0,
+                                    self.file.clone(),
+                                    span.start.line,
+                                    span.start.column,
                                 ));
                             }
                         }
@@ -1239,7 +1266,7 @@ impl TypeChecker {
             }
 
             // Add operator: can work with Int (addition) or String (concatenation)
-            Expr::Add(left, right) => {
+            ExprKind::Add(left, right) => {
                 let left_type = self.check_expr(left);
                 let right_type = self.check_expr(right);
 
@@ -1254,7 +1281,9 @@ impl TypeChecker {
                     // it here and let the compile fail where it is fixable.
                     self.errors.push(CompileError::type_error(
                         "string concatenation is not implemented: \"a\" + \"b\" compiles but does not concatenate. Print the values on separate lines instead",
-                        self.file.clone(), 0, 0,
+                        self.file.clone(),
+                        span.start.line,
+                        span.start.column,
                     ));
                     Type::Unknown
                 } else if left_type == Type::Unknown || right_type == Type::Unknown {
@@ -1270,7 +1299,9 @@ impl TypeChecker {
                             Self::type_to_readable_name(&right_type),
                             Self::type_to_readable_name(&left_type)
                         ),
-                        self.file.clone(), 0, 0,
+                        self.file.clone(),
+                        span.start.line,
+                        span.start.column,
                     ));
                     Type::Unknown
                 } else {
@@ -1278,17 +1309,19 @@ impl TypeChecker {
                         &format!("cannot add {} and {} (both operands must be Int or both must be String)",
                             Self::type_to_readable_name(&left_type),
                             Self::type_to_readable_name(&right_type)),
-                        self.file.clone(), 0, 0,
+                        self.file.clone(),
+                        span.start.line,
+                        span.start.column,
                     ));
                     Type::Unknown
                 }
             }
 
             // Other arithmetic operators: require both operands to be Int
-            Expr::Sub(left, right)
-            | Expr::Mul(left, right)
-            | Expr::Div(left, right)
-            | Expr::Mod(left, right) => {
+            ExprKind::Sub(left, right)
+            | ExprKind::Mul(left, right)
+            | ExprKind::Div(left, right)
+            | ExprKind::Mod(left, right) => {
                 let left_type = self.check_expr(left);
                 let right_type = self.check_expr(right);
 
@@ -1304,8 +1337,8 @@ impl TypeChecker {
                             Self::type_to_readable_name(&right_type)
                         ),
                         self.file.clone(),
-                        0,
-                        0,
+                        span.start.line,
+                        span.start.column,
                     ));
                     Type::Unknown
                 }
@@ -1319,10 +1352,10 @@ impl TypeChecker {
             // combined arm the only thing in scope is the pair of operands, and
             // an operand is never itself a comparison - so a helper reading the
             // operator off the left operand always reports `==`, even for `!=`.
-            Expr::Eq(left, right) => self.check_equality(left, right, "=="),
-            Expr::Ne(left, right) => self.check_equality(left, right, "!="),
+            ExprKind::Eq(left, right) => self.check_equality(left, right, "=="),
+            ExprKind::Ne(left, right) => self.check_equality(left, right, "!="),
 
-            Expr::Neg(inner) => {
+            ExprKind::Neg(inner) => {
                 // `-a` where `a` is an integer.
                 //
                 // A record is refused, and the refusal is the point rather than an
@@ -1341,8 +1374,8 @@ impl TypeChecker {
                             Self::type_to_readable_name(&inner_type)
                         ),
                         self.file.clone(),
-                        0,
-                        0,
+                        span.start.line,
+                        span.start.column,
                     ));
                     return Type::Unknown;
                 }
@@ -1350,9 +1383,9 @@ impl TypeChecker {
                 Type::Int
             }
 
-            Expr::And(left, right) => self.check_logical(left, right, "&&"),
-            Expr::Or(left, right) => self.check_logical(left, right, "||"),
-            Expr::Not(inner) => {
+            ExprKind::And(left, right) => self.check_logical(left, right, "&&"),
+            ExprKind::Or(left, right) => self.check_logical(left, right, "||"),
+            ExprKind::Not(inner) => {
                 let inner_type = self.check_expr(inner);
                 if inner_type != Type::Bool && inner_type != Type::Unknown {
                     self.errors.push(CompileError::type_error(
@@ -1361,8 +1394,8 @@ impl TypeChecker {
                             Self::type_to_readable_name(&inner_type)
                         ),
                         self.file.clone(),
-                        0,
-                        0,
+                        span.start.line,
+                        span.start.column,
                     ));
                 }
                 Type::Bool
@@ -1371,10 +1404,10 @@ impl TypeChecker {
             // Ordering operators: Int operands only. There is no defined order
             // on text, so `<` on strings is rejected rather than given a
             // meaning.
-            Expr::Lt(left, right)
-            | Expr::Le(left, right)
-            | Expr::Gt(left, right)
-            | Expr::Ge(left, right) => {
+            ExprKind::Lt(left, right)
+            | ExprKind::Le(left, right)
+            | ExprKind::Gt(left, right)
+            | ExprKind::Ge(left, right) => {
                 let left_type = self.check_expr(left);
                 let right_type = self.check_expr(right);
 
@@ -1394,14 +1427,14 @@ impl TypeChecker {
                             Self::type_to_readable_name(&right_type)
                         ),
                         self.file.clone(),
-                        0,
-                        0,
+                        span.start.line,
+                        span.start.column,
                     ));
                     Type::Bool
                 }
             }
 
-            Expr::ModuleCall(module_name, func_name, args) => {
+            ExprKind::ModuleCall(module_name, func_name, args) => {
                 // The qualified name is what both the stdlib registry and the
                 // import resolver are keyed by: `ai.generate` is a builtin, and
                 // `crypto.digest` is a function an `import crypto` brought in.
@@ -1418,8 +1451,8 @@ impl TypeChecker {
                                 qualified
                             ),
                             self.file.clone(),
-                            0,
-                            0,
+                            span.start.line,
+                            span.start.column,
                         ));
                     }
 
@@ -1432,8 +1465,8 @@ impl TypeChecker {
                                 args.len()
                             ),
                             self.file.clone(),
-                            0,
-                            0,
+                            span.start.line,
+                            span.start.column,
                         ));
                     }
                     for arg in args {
@@ -1461,21 +1494,21 @@ impl TypeChecker {
                             qualified
                         ),
                         self.file.clone(),
-                        0,
-                        0,
+                        span.start.line,
+                        span.start.column,
                     ));
                 } else if let Some(reason) = crate::stdlib::uncallable_builtin(&qualified) {
                     self.errors.push(CompileError::type_error(
                         &format!("'{qualified}' cannot be called: {reason}"),
                         self.file.clone(),
-                        0,
-                        0,
+                        span.start.line,
+                        span.start.column,
                     ));
                 } else if let Some(arity) = crate::stdlib::builtin_arity(&qualified) {
                     // The same unchecked arity as a bare builtin call. This is a
                     // separate path because the import resolver has already
                     // rewritten an imported call to its qualified name, so
-                    // `ai.classify("a", "b")` arrives here and not at `Expr::Call`.
+                    // `ai.classify("a", "b")` arrives here and not at `ExprKind::Call`.
                     if args.len() != arity {
                         self.errors.push(CompileError::type_error(
                             &format!(
@@ -1486,8 +1519,8 @@ impl TypeChecker {
                                 args.len()
                             ),
                             self.file.clone(),
-                            0,
-                            0,
+                            span.start.line,
+                            span.start.column,
                         ));
                     }
                 }
@@ -1498,13 +1531,13 @@ impl TypeChecker {
                     Type::Int
                 }
             }
-            Expr::Match(scrutinee, arms) => {
+            ExprKind::Match(scrutinee, arms) => {
                 let scrutinee_type = self.check_expr(scrutinee);
                 let mut arm_types = Vec::new();
 
                 for arm in arms {
                     // For Variable patterns, register the variable with scrutinee type
-                    if let Pattern::Variable(name) = &arm.pattern {
+                    if let PatternKind::Variable(name) = &arm.pattern.kind {
                         self.symbols.insert(name.clone(), scrutinee_type.clone());
                     }
 
@@ -1512,7 +1545,7 @@ impl TypeChecker {
                     arm_types.push(arm_type);
 
                     // Clean up variable pattern binding
-                    if let Pattern::Variable(name) = &arm.pattern {
+                    if let PatternKind::Variable(name) = &arm.pattern.kind {
                         self.symbols.remove(name);
                     }
                 }
@@ -1527,8 +1560,8 @@ impl TypeChecker {
                     self.errors.push(CompileError::type_error(
                         "inconsistent types in match arms",
                         self.file.clone(),
-                        0,
-                        0,
+                        span.start.line,
+                        span.start.column,
                     ));
                     Type::Unknown
                 }
@@ -1561,6 +1594,12 @@ impl TypeChecker {
     /// its operands are Ints that the comparisons reduce to 0/1. Rejecting that
     /// would make the operators useless.
     fn check_logical(&mut self, left: &Expr, right: &Expr, operator: &str) -> Type {
+        // The whole expression, so `a && b` reports across both operands rather
+        // than at the left one alone.
+        let span = Span {
+            start: left.span.start,
+            end: right.span.end,
+        };
         let left_type = self.check_expr(left);
         let right_type = self.check_expr(right);
 
@@ -1574,8 +1613,8 @@ impl TypeChecker {
                         Self::type_to_readable_name(operand_type)
                     ),
                     self.file.clone(),
-                    0,
-                    0,
+                    span.start.line,
+                    span.start.column,
                 ));
             }
         }
@@ -1591,6 +1630,11 @@ impl TypeChecker {
     /// the point: it is what lets a program's decision depend on what an AI
     /// builtins answered.
     fn check_equality(&mut self, left: &Expr, right: &Expr, operator: &str) -> Type {
+        // The whole `a == b`, for the same reason as in `check_logical`.
+        let span = Span {
+            start: left.span.start,
+            end: right.span.end,
+        };
         let left_type = self.check_expr(left);
         let right_type = self.check_expr(right);
 
@@ -1625,8 +1669,8 @@ impl TypeChecker {
                     Self::type_to_readable_name(&right_type)
                 ),
                 self.file.clone(),
-                0,
-                0,
+                span.start.line,
+                span.start.column,
             ));
             Type::Bool
         }
@@ -1721,11 +1765,11 @@ pub fn infer_type(env: &TypeEnv, expr: &Expr) -> Type {
 /// two-argument form remains for callers that have no function to hand — it
 /// answers only for names a function's own scope does not define.
 pub fn infer_type_in(env: &TypeEnv, function: Option<&str>, expr: &Expr) -> Type {
-    match expr {
+    match &expr.kind {
         // An index reads an integer out of an array and yields an integer;
         // the array itself is only ever a value, never printed directly.
-        Expr::Index(_, _) => Type::Int,
-        Expr::Array(_) => Type::Array,
+        ExprKind::Index(_, _) => Type::Int,
+        ExprKind::Array(_) => Type::Array,
         // All three always produce a 0/1 whatever the operands are, which is
         // what makes them safe to use as a condition.
         // Every comparison yields a flag, whatever it compared. None of these had
@@ -1734,34 +1778,34 @@ pub fn infer_type_in(env: &TypeEnv, function: Option<&str>, expr: &Expr) -> Type
         // a module that failed validation with one value on the stack. A `Bool` is
         // `i32.const 0` or `1`, so `print_int` is the import that matches. See
         // RFC 0005.
-        Expr::Eq(_, _)
-        | Expr::Ne(_, _)
-        | Expr::Lt(_, _)
-        | Expr::Le(_, _)
-        | Expr::Gt(_, _)
-        | Expr::Ge(_, _)
-        | Expr::And(_, _)
-        | Expr::Or(_, _)
-        | Expr::Not(_) => Type::Bool,
+        ExprKind::Eq(_, _)
+        | ExprKind::Ne(_, _)
+        | ExprKind::Lt(_, _)
+        | ExprKind::Le(_, _)
+        | ExprKind::Gt(_, _)
+        | ExprKind::Ge(_, _)
+        | ExprKind::And(_, _)
+        | ExprKind::Or(_, _)
+        | ExprKind::Not(_) => Type::Bool,
         // A negation is an integer whatever its operand was, and the type checker
         // has already rejected the cases where it is not. Without this it came back
         // `Unknown`, which lowering reads as "might be text", so `println(-5)`
         // chose the two-value `println_str` import and produced a module that
         // fails validation with one value on the stack — the same shape of mistake
         // the `Field` arm records.
-        Expr::Neg(_) => Type::Int,
-        Expr::Number(_) => Type::Int,
-        Expr::Float(_) => Type::Float,
-        Expr::Bool(_) => Type::Bool,
-        Expr::String(_) => Type::String,
-        Expr::Identifier(name) => env.lookup(function, name).unwrap_or(Type::Unknown),
-        Expr::RecordLit(name, _) => Type::Record(name.clone()),
+        ExprKind::Neg(_) => Type::Int,
+        ExprKind::Number(_) => Type::Int,
+        ExprKind::Float(_) => Type::Float,
+        ExprKind::Bool(_) => Type::Bool,
+        ExprKind::String(_) => Type::String,
+        ExprKind::Identifier(name) => env.lookup(function, name).unwrap_or(Type::Unknown),
+        ExprKind::RecordLit(name, _) => Type::Record(name.clone()),
         // The field's declared type, found through the base's type. Without this
         // it came back `Unknown`, which lowering reads as "might be text", and it
         // chose the two-value `println_str` import for an integer - a module that
         // fails validation with one value on the stack, which is the same shape
         // the `ModuleCall` arm below records.
-        Expr::Field(base, field) => {
+        ExprKind::Field(base, field) => {
             let base_type = infer_type_in(env, function, base);
             match base_type {
                 Type::Record(record) => env
@@ -1777,14 +1821,14 @@ pub fn infer_type_in(env: &TypeEnv, function: Option<&str>, expr: &Expr) -> Type
                 _ => Type::Unknown,
             }
         }
-        Expr::Call(name, _) => {
+        ExprKind::Call(name, _) => {
             if let Some(sig) = env.function_returns.get(name) {
                 sig.clone()
             } else {
                 crate::stdlib::builtin_return_type(name)
             }
         }
-        Expr::ModuleCall(module_name, func_name, _) => {
+        ExprKind::ModuleCall(module_name, func_name, _) => {
             let qualified = format!("{}.{}", module_name, func_name);
             // An imported function is in the table under its qualified name.
             // Without this it came back `Unknown`, and lowering read that as
@@ -1796,7 +1840,7 @@ pub fn infer_type_in(env: &TypeEnv, function: Option<&str>, expr: &Expr) -> Type
                 crate::stdlib::builtin_return_type(&qualified)
             }
         }
-        Expr::Add(l, r) | Expr::Sub(l, r) | Expr::Mul(l, r) | Expr::Mod(l, r) => {
+        ExprKind::Add(l, r) | ExprKind::Sub(l, r) | ExprKind::Mul(l, r) | ExprKind::Mod(l, r) => {
             // Numeric if either side is; string concatenation is a separate
             // case that the type checker already validates.
             let lt = infer_type_in(env, function, l);
@@ -1825,10 +1869,10 @@ fn collect_calls(stmts: &[Stmt]) -> Vec<(String, &Vec<Expr>)> {
 
 fn collect_calls_into<'a>(stmts: &'a [Stmt], out: &mut Vec<(String, &'a Vec<Expr>)>) {
     for stmt in stmts {
-        match stmt {
-            Stmt::Function { body, .. } => collect_calls_into(body, out),
-            Stmt::Block(inner) => collect_calls_into(inner, out),
-            Stmt::If {
+        match &stmt.kind {
+            StmtKind::Function { body, .. } => collect_calls_into(body, out),
+            StmtKind::Block(inner) => collect_calls_into(inner, out),
+            StmtKind::If {
                 then_body,
                 else_body,
                 ..
@@ -1838,12 +1882,12 @@ fn collect_calls_into<'a>(stmts: &'a [Stmt], out: &mut Vec<(String, &'a Vec<Expr
                     collect_calls_into(else_body, out);
                 }
             }
-            Stmt::While { body, .. } => collect_calls_into(body, out),
-            Stmt::Expression(e) | Stmt::Return(e) => collect_calls_in_expr(e, out),
-            Stmt::Let { value, .. } | Stmt::Assign { value, .. } => {
+            StmtKind::While { body, .. } => collect_calls_into(body, out),
+            StmtKind::Expression(e) | StmtKind::Return(e) => collect_calls_in_expr(e, out),
+            StmtKind::Let { value, .. } | StmtKind::Assign { value, .. } => {
                 collect_calls_in_expr(value, out)
             }
-            Stmt::IndexAssign { base, index, value } => {
+            StmtKind::IndexAssign { base, index, value } => {
                 collect_calls_in_expr(base, out);
                 collect_calls_in_expr(index, out);
                 collect_calls_in_expr(value, out);
@@ -1854,26 +1898,26 @@ fn collect_calls_into<'a>(stmts: &'a [Stmt], out: &mut Vec<(String, &'a Vec<Expr
 }
 
 fn collect_calls_in_expr<'a>(expr: &'a Expr, out: &mut Vec<(String, &'a Vec<Expr>)>) {
-    match expr {
-        Expr::Call(name, args) => {
+    match &expr.kind {
+        ExprKind::Call(name, args) => {
             out.push((name.clone(), args));
             for arg in args {
                 collect_calls_in_expr(arg, out);
             }
         }
-        Expr::And(a, b)
-        | Expr::Or(a, b)
-        | Expr::Add(a, b)
-        | Expr::Sub(a, b)
-        | Expr::Mul(a, b)
-        | Expr::Div(a, b)
-        | Expr::Mod(a, b)
-        | Expr::Index(a, b) => {
+        ExprKind::And(a, b)
+        | ExprKind::Or(a, b)
+        | ExprKind::Add(a, b)
+        | ExprKind::Sub(a, b)
+        | ExprKind::Mul(a, b)
+        | ExprKind::Div(a, b)
+        | ExprKind::Mod(a, b)
+        | ExprKind::Index(a, b) => {
             collect_calls_in_expr(a, out);
             collect_calls_in_expr(b, out);
         }
-        Expr::Not(inner) => collect_calls_in_expr(inner, out),
-        Expr::Array(items) => {
+        ExprKind::Not(inner) => collect_calls_in_expr(inner, out),
+        ExprKind::Array(items) => {
             for item in items {
                 collect_calls_in_expr(item, out);
             }
@@ -1902,10 +1946,10 @@ fn collect_let_bindings(stmts: &[Stmt]) -> Vec<(String, LetBinding)> {
 
 fn collect_let_bindings_into(stmts: &[Stmt], out: &mut Vec<(String, LetBinding)>) {
     for stmt in stmts {
-        match stmt {
-            Stmt::Function { body, .. } => collect_let_bindings_into(body, out),
-            Stmt::Block(inner) => collect_let_bindings_into(inner, out),
-            Stmt::If {
+        match &stmt.kind {
+            StmtKind::Function { body, .. } => collect_let_bindings_into(body, out),
+            StmtKind::Block(inner) => collect_let_bindings_into(inner, out),
+            StmtKind::If {
                 then_body,
                 else_body,
                 ..
@@ -1915,10 +1959,10 @@ fn collect_let_bindings_into(stmts: &[Stmt], out: &mut Vec<(String, LetBinding)>
                     collect_let_bindings_into(else_body, out);
                 }
             }
-            Stmt::While { body, .. } => collect_let_bindings_into(body, out),
-            Stmt::Let { name, value, .. } => match value {
-                Expr::Array(_) => out.push((name.clone(), LetBinding::Literal(true))),
-                Expr::Identifier(other) => {
+            StmtKind::While { body, .. } => collect_let_bindings_into(body, out),
+            StmtKind::Let { name, value, .. } => match &value.kind {
+                ExprKind::Array(_) => out.push((name.clone(), LetBinding::Literal(true))),
+                ExprKind::Identifier(other) => {
                     out.push((name.clone(), LetBinding::Name(other.clone())))
                 }
                 _ => out.push((name.clone(), LetBinding::Literal(false))),
@@ -1930,9 +1974,9 @@ fn collect_let_bindings_into(stmts: &[Stmt], out: &mut Vec<(String, LetBinding)>
 
 /// Whether an expression is an array, given the body's array-typed locals.
 fn is_array_expression(expr: &Expr, locals: &HashMap<String, bool>) -> bool {
-    match expr {
-        Expr::Array(_) => true,
-        Expr::Identifier(name) => locals.get(name).copied().unwrap_or(false),
+    match &expr.kind {
+        ExprKind::Array(_) => true,
+        ExprKind::Identifier(name) => locals.get(name).copied().unwrap_or(false),
         _ => false,
     }
 }

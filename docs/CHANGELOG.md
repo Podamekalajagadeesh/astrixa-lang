@@ -208,6 +208,37 @@ None (initial release)
 
 ### Added
 
+- **Type errors carry a source position** (RFC 0006). All 52 reported line 0, and
+  a 53rd in the module loader did too, so `let bad = count + "text"` on line 9 of
+  a 12-line file was reported as line 0 in the terminal. `CompileError` has had
+  `line` and `column` since it was written; `ast.rs` had no position on any node
+  and so nothing had one to pass.
+
+  Nothing tested either, which is why it survived five releases. There was no
+  test in 296 compiler tests, 11 language server tests or the CLI that read
+  `CompileError::line` — the value was permanently 0, nothing depended on it,
+  and a test that depended on it would have failed the day the first type error
+  was written.
+
+  `Expr`, `Stmt` and `Pattern` are now `{kind, span}`; the lexer records where
+  each token started; all 53 sites read a span. `compiler/tests/error_positions.rs`
+  pins the positions, and each of its seven tests was checked by reverting the
+  spans to confirm it fails.
+
+  The lexer already tracked `line` and `column`; `Token` is a bare enum and
+  `next_token()` returned one, discarding them. One field in `next_token` gives
+  exact spans without touching `Token` or its 142 use sites in the parser. And
+  `peek_ahead` clones the lexer rather than advancing it, so lookahead cannot
+  disturb a recorded position — an invariant nothing enforced, and one whose
+  loss would have produced subtly wrong columns in the programs that use record
+  literals. `compiler/tests/lexer_positions.rs` pins it.
+
+  **The editor still does not use any of this.** `lsp/src/diagnostics.rs` re-
+  implements a few checks textually because there was nowhere to ask where a
+  mistake was, and that excuse is now gone. The editor has not been changed to
+  delegate, so a squiggle is still placed by the editor and is still not the
+  compiler's line. `lsp/tests/differential.rs` has grown the location check its
+  own module comment promised, one-sided for that reason.
 - **Two tests that check the numbers in `docs/ROADMAP.md`.** The status header
   said 294 compiler tests when the suite runs 296, and its split said 266
   integration against 28 unit where it is 268 and 28. A paragraph lower down said

@@ -10,7 +10,7 @@
 //! 4. Produces optimizable IR
 //! 5. Maps stdlib calls to CallStd instructions
 
-use crate::ast::{Expr, Param, Pattern, Stmt};
+use crate::ast::{Expr, ExprKind, Param, PatternKind, Span, Stmt, StmtKind};
 use crate::ir::{IRFunction, IRInstr, IRModule};
 use std::collections::HashMap;
 
@@ -121,8 +121,8 @@ impl LowerCtx {
     /// field directly rather than going through a type that would lose the
     /// distinction.
     fn leaves_value(&self, expr: &Expr) -> bool {
-        match expr {
-            Expr::Call(name, _) => !matches!(
+        match &expr.kind {
+            ExprKind::Call(name, _) => !matches!(
                 crate::stdlib::get_stdlib_info(name).map(|f| f.return_type),
                 Some("void")
             ),
@@ -208,11 +208,11 @@ pub fn lower_with_types(stmts: &[Stmt], types: crate::typechecker::TypeEnv) -> I
     let mut module = IRModule::new();
 
     for stmt in stmts {
-        match stmt {
-            Stmt::Import(_) => {
+        match &stmt.kind {
+            StmtKind::Import(_) => {
                 // Imports are handled at compilation level, not lowered to IR
             }
-            Stmt::Function {
+            StmtKind::Function {
                 name,
                 params,
                 body,
@@ -289,25 +289,25 @@ fn lower_function(
 
 /// Lower a single statement
 fn lower_statement(stmt: &Stmt, function: &mut IRFunction, ctx: &mut LowerCtx) {
-    match stmt {
-        Stmt::Struct { .. } => {
+    match &stmt.kind {
+        StmtKind::Struct { .. } => {
             // A declaration, not a runtime event. Lowering a function that
             // declares one produces nothing for it, and a declaration outside a
             // function is a type checker error, so this is only reached for a
             // nested one.
         }
 
-        Stmt::Import(_) => {
+        StmtKind::Import(_) => {
             // Resolved before lowering; the import resolver put the module's
             // functions into the program already.
         }
-        Stmt::Block(stmts) => {
+        StmtKind::Block(stmts) => {
             for inner in stmts {
                 lower_statement(inner, function, ctx);
             }
         }
 
-        Stmt::Break => {
+        StmtKind::Break => {
             // Resolved against the depth recorded when the loop was entered, so
             // a `break` inside a nested `if` still leaves the loop rather than
             // the `if`. A `break` with no enclosing loop is a type error, so
@@ -317,18 +317,18 @@ fn lower_statement(stmt: &Stmt, function: &mut IRFunction, ctx: &mut LowerCtx) {
             }
         }
 
-        Stmt::Continue => {
+        StmtKind::Continue => {
             if let Some(target) = ctx.loop_rel(0) {
                 function.add_instruction(IRInstr::Br(target));
             }
         }
 
-        Stmt::Expression(expr) => {
+        StmtKind::Expression(expr) => {
             lower_expression(expr, function, ctx);
             // Don't emit Pop - let the WASM codegen decide whether to drop based on context
             // In most cases, expression statements don't have their result used
         }
-        Stmt::Let { name, value, .. } => {
+        StmtKind::Let { name, value, .. } => {
             // Allocate a new local variable slot
             let slot = ctx.alloc(name.clone());
 
@@ -338,10 +338,10 @@ fn lower_statement(stmt: &Stmt, function: &mut IRFunction, ctx: &mut LowerCtx) {
             // Store to the local slot
             function.add_instruction(IRInstr::StoreLocal(slot));
         }
-        Stmt::Function { .. } => {
+        StmtKind::Function { .. } => {
             // Nested functions not supported yet
         }
-        Stmt::If {
+        StmtKind::If {
             condition,
             then_body,
             else_body,
@@ -366,7 +366,7 @@ fn lower_statement(stmt: &Stmt, function: &mut IRFunction, ctx: &mut LowerCtx) {
             function.add_instruction(IRInstr::IfEnd);
             ctx.close(1);
         }
-        Stmt::IndexAssign { base, index, value } => {
+        StmtKind::IndexAssign { base, index, value } => {
             // Order matters: codegen's store reads base, then index, then
             // value, which is the order the three are pushed here.
             lower_expression(base, function, ctx);
@@ -375,7 +375,7 @@ fn lower_statement(stmt: &Stmt, function: &mut IRFunction, ctx: &mut LowerCtx) {
             function.add_instruction(IRInstr::StoreElem);
         }
 
-        Stmt::FieldAssign { base, field, value } => {
+        StmtKind::FieldAssign { base, field, value } => {
             // The base is lowered first and stays under the value, which is the
             // order `StoreField` reads them. The offset comes from the
             // declaration, so it is a constant here rather than a lookup at run
@@ -390,7 +390,7 @@ fn lower_statement(stmt: &Stmt, function: &mut IRFunction, ctx: &mut LowerCtx) {
             function.add_instruction(IRInstr::StoreField { offset });
         }
 
-        Stmt::Assign { name, value } => {
+        StmtKind::Assign { name, value } => {
             // Get the slot for the variable (must be already allocated)
             if let Some(slot) = ctx.get(name) {
                 // Lower the right-hand side expression
@@ -401,7 +401,7 @@ fn lower_statement(stmt: &Stmt, function: &mut IRFunction, ctx: &mut LowerCtx) {
             }
             // If variable not found, the type checker should have caught this
         }
-        Stmt::While { condition, body } => {
+        StmtKind::While { condition, body } => {
             // `LoopStart` emits a `block` immediately outside the `loop`. That
             // block is what a false condition must target in order to exit,
             // because in WASM `br` targeting a `loop` jumps back to its start
@@ -430,19 +430,19 @@ fn lower_statement(stmt: &Stmt, function: &mut IRFunction, ctx: &mut LowerCtx) {
             function.add_instruction(IRInstr::LoopEnd);
             ctx.close(2);
         }
-        Stmt::Return(expr) => {
+        StmtKind::Return(expr) => {
             // STEP 46: Lower return statement
             lower_expression(expr, function, ctx);
             function.add_instruction(IRInstr::Return);
         }
-        Stmt::Panic(expr) => {
+        StmtKind::Panic(expr) => {
             // STEP 48: Lower panic statement
             // Evaluate the error message expression
             lower_expression(expr, function, ctx);
             // Emit panic instruction (message is on stack)
             function.add_instruction(IRInstr::Panic);
         }
-        Stmt::TryCatch {
+        StmtKind::TryCatch {
             try_body,
             catch_var,
             catch_body,
@@ -642,28 +642,46 @@ fn lower_and(left: &Expr, right: &Expr, function: &mut IRFunction, ctx: &mut Low
 /// precisely when the rewritten `&&` skips `!right`, so the right operand is
 /// still evaluated only when it has to be.
 fn lower_or(left: &Expr, right: &Expr, function: &mut IRFunction, ctx: &mut LowerCtx) {
-    let negated_left = Expr::Not(Box::new(left.clone()));
-    let negated_right = Expr::Not(Box::new(right.clone()));
-    let conjunction = Expr::And(Box::new(negated_left), Box::new(negated_right));
+    // The rewritten tree covers both operands, so its span is theirs: from the
+    // start of the left to the end of the right. Nothing reads it — lowering
+    // reports no errors and runs after the checker — but a synthesised node
+    // carrying `Span::default()` would put a line 0 in the tree, and the next
+    // pass to use spans should not have to wonder whether a zero here means
+    // "unknown" or "synthesised".
+    let span = Span {
+        start: left.span.start,
+        end: right.span.end,
+    };
 
-    lower_expression(&Expr::Not(Box::new(conjunction)), function, ctx);
+    let negated_left = Expr::new(ExprKind::Not(Box::new(left.clone())), span);
+    let negated_right = Expr::new(ExprKind::Not(Box::new(right.clone())), span);
+    let conjunction = Expr::new(
+        ExprKind::And(Box::new(negated_left), Box::new(negated_right)),
+        span,
+    );
+
+    lower_expression(
+        &Expr::new(ExprKind::Not(Box::new(conjunction)), span),
+        function,
+        ctx,
+    );
 }
 
 fn lower_expression(expr: &Expr, function: &mut IRFunction, ctx: &mut LowerCtx) {
-    match expr {
-        Expr::Number(n) => {
+    match &expr.kind {
+        ExprKind::Number(n) => {
             function.add_instruction(IRInstr::LoadConstInt(*n));
         }
-        Expr::Float(f) => {
+        ExprKind::Float(f) => {
             function.add_instruction(IRInstr::LoadConstFloat(*f));
         }
-        Expr::Bool(b) => {
+        ExprKind::Bool(b) => {
             function.add_instruction(IRInstr::LoadConstBool(*b));
         }
-        Expr::String(s) => {
+        ExprKind::String(s) => {
             function.add_instruction(IRInstr::LoadConstString(s.clone()));
         }
-        Expr::Identifier(name) => {
+        ExprKind::Identifier(name) => {
             // Check if it's a local variable first
             if let Some(slot) = ctx.get(name) {
                 function.add_instruction(IRInstr::LoadLocal(slot));
@@ -672,7 +690,7 @@ fn lower_expression(expr: &Expr, function: &mut IRFunction, ctx: &mut LowerCtx) 
                 function.add_instruction(IRInstr::LoadVar(name.clone()));
             }
         }
-        Expr::Call(name, args) => {
+        ExprKind::Call(name, args) => {
             // `len` is one host import and two meanings. The runtime's is a
             // NUL-terminated cstring reader, which is right for a host string and
             // wrong for an array: the array's header is a length word followed by
@@ -734,7 +752,7 @@ fn lower_expression(expr: &Expr, function: &mut IRFunction, ctx: &mut LowerCtx) 
         }
 
         // STEP 49: Module-qualified function call: module.function(args)
-        Expr::ModuleCall(module_name, func_name, args) => {
+        ExprKind::ModuleCall(module_name, func_name, args) => {
             // Lower arguments first (left to right)
             for arg in args {
                 lower_expression(arg, function, ctx);
@@ -759,7 +777,7 @@ fn lower_expression(expr: &Expr, function: &mut IRFunction, ctx: &mut LowerCtx) 
             }
         }
 
-        Expr::Array(items) => {
+        ExprKind::Array(items) => {
             // The header first, then each element stored into it. The base
             // address is duplicated per element so one allocation serves the
             // whole literal.
@@ -774,12 +792,12 @@ fn lower_expression(expr: &Expr, function: &mut IRFunction, ctx: &mut LowerCtx) 
                 function.add_instruction(IRInstr::StoreElem);
             }
         }
-        Expr::Index(base, index) => {
+        ExprKind::Index(base, index) => {
             lower_expression(base, function, ctx);
             lower_expression(index, function, ctx);
             function.add_instruction(IRInstr::LoadElem);
         }
-        Expr::RecordLit(name, fields) => {
+        ExprKind::RecordLit(name, fields) => {
             // Allocate, then store each field, then leave the address on the
             // stack as the record's value.
             //
@@ -816,7 +834,7 @@ fn lower_expression(expr: &Expr, function: &mut IRFunction, ctx: &mut LowerCtx) 
 
             function.add_instruction(IRInstr::LoadLocal(addr));
         }
-        Expr::Field(base, field) => {
+        ExprKind::Field(base, field) => {
             let Some(offset) = ctx.record_field_offset(base, field) else {
                 return;
             };
@@ -825,7 +843,7 @@ fn lower_expression(expr: &Expr, function: &mut IRFunction, ctx: &mut LowerCtx) 
             function.add_instruction(IRInstr::LoadField { offset });
         }
 
-        Expr::Neg(inner) => {
+        ExprKind::Neg(inner) => {
             // `-a` as `0 - a`.
             //
             // Not a dedicated instruction. `i32.sub` is the same speed as a negate
@@ -838,36 +856,36 @@ fn lower_expression(expr: &Expr, function: &mut IRFunction, ctx: &mut LowerCtx) 
             function.add_instruction(IRInstr::Sub);
         }
 
-        Expr::And(left, right) => lower_and(left, right, function, ctx),
-        Expr::Or(left, right) => lower_or(left, right, function, ctx),
-        Expr::Not(inner) => {
+        ExprKind::And(left, right) => lower_and(left, right, function, ctx),
+        ExprKind::Or(left, right) => lower_or(left, right, function, ctx),
+        ExprKind::Not(inner) => {
             lower_expression(inner, function, ctx);
             function.add_instruction(IRInstr::LoadConstInt(0));
             function.add_instruction(IRInstr::Eq);
         }
 
         // Binary arithmetic operators (STEP 43)
-        Expr::Add(left, right) => {
+        ExprKind::Add(left, right) => {
             lower_expression(left, function, ctx);
             lower_expression(right, function, ctx);
             function.add_instruction(IRInstr::Add);
         }
-        Expr::Sub(left, right) => {
+        ExprKind::Sub(left, right) => {
             lower_expression(left, function, ctx);
             lower_expression(right, function, ctx);
             function.add_instruction(IRInstr::Sub);
         }
-        Expr::Mul(left, right) => {
+        ExprKind::Mul(left, right) => {
             lower_expression(left, function, ctx);
             lower_expression(right, function, ctx);
             function.add_instruction(IRInstr::Mul);
         }
-        Expr::Div(left, right) => {
+        ExprKind::Div(left, right) => {
             lower_expression(left, function, ctx);
             lower_expression(right, function, ctx);
             function.add_instruction(IRInstr::Div);
         }
-        Expr::Mod(left, right) => {
+        ExprKind::Mod(left, right) => {
             lower_expression(left, function, ctx);
             lower_expression(right, function, ctx);
             function.add_instruction(IRInstr::Mod);
@@ -880,7 +898,7 @@ fn lower_expression(expr: &Expr, function: &mut IRFunction, ctx: &mut LowerCtx) 
         // is a bare pointer to a NUL-terminated buffer. A host string's length
         // is not known at compile time, so it is asked for with the `len`
         // builtin and the four values are handed to `string_eq` as two pairs.
-        Expr::Eq(left, right) => {
+        ExprKind::Eq(left, right) => {
             if lower_text_comparison(left, right, function, ctx) {
                 return;
             }
@@ -888,7 +906,7 @@ fn lower_expression(expr: &Expr, function: &mut IRFunction, ctx: &mut LowerCtx) 
             lower_expression(right, function, ctx);
             function.add_instruction(IRInstr::Eq);
         }
-        Expr::Ne(left, right) => {
+        ExprKind::Ne(left, right) => {
             if lower_text_comparison(left, right, function, ctx) {
                 // `string_eq` reports 1 for equal; `!=` is the negation of
                 // `==`, so the result is used as a condition rather than
@@ -901,22 +919,22 @@ fn lower_expression(expr: &Expr, function: &mut IRFunction, ctx: &mut LowerCtx) 
             lower_expression(right, function, ctx);
             function.add_instruction(IRInstr::Ne);
         }
-        Expr::Lt(left, right) => {
+        ExprKind::Lt(left, right) => {
             lower_expression(left, function, ctx);
             lower_expression(right, function, ctx);
             function.add_instruction(IRInstr::Lt);
         }
-        Expr::Le(left, right) => {
+        ExprKind::Le(left, right) => {
             lower_expression(left, function, ctx);
             lower_expression(right, function, ctx);
             function.add_instruction(IRInstr::Le);
         }
-        Expr::Gt(left, right) => {
+        ExprKind::Gt(left, right) => {
             lower_expression(left, function, ctx);
             lower_expression(right, function, ctx);
             function.add_instruction(IRInstr::Gt);
         }
-        Expr::Ge(left, right) => {
+        ExprKind::Ge(left, right) => {
             lower_expression(left, function, ctx);
             lower_expression(right, function, ctx);
             function.add_instruction(IRInstr::Ge);
@@ -925,7 +943,7 @@ fn lower_expression(expr: &Expr, function: &mut IRFunction, ctx: &mut LowerCtx) 
         // at all. Because every arm must leave the same value behind and WASM
         // `if` here is a statement (no result type), the arm value is written
         // to a temporary local and reloaded once after the chain.
-        Expr::Match(scrutinee, arms) => {
+        ExprKind::Match(scrutinee, arms) => {
             if arms.is_empty() {
                 // No arms: the match has no value. Leave 0 so the enclosing
                 // expression still has a well-defined operand.
@@ -944,14 +962,14 @@ fn lower_expression(expr: &Expr, function: &mut IRFunction, ctx: &mut LowerCtx) 
             let mut depth = 0usize;
 
             for arm in arms.iter() {
-                match &arm.pattern {
+                match &arm.pattern.kind {
                     // A catch-all arm needs no condition and terminates the
                     // chain; any arms after it are unreachable.
-                    Pattern::Wildcard | Pattern::Variable(_) => {
+                    PatternKind::Wildcard | PatternKind::Variable(_) => {
                         lower_arm_result(arm, function, ctx, result_slot);
                         break;
                     }
-                    Pattern::Literal(pattern_expr) => {
+                    PatternKind::Literal(pattern_expr) => {
                         function.add_instruction(IRInstr::LoadLocal(scrutinee_slot));
                         lower_expression(pattern_expr, function, ctx);
                         function.add_instruction(IRInstr::Eq);
@@ -1035,13 +1053,16 @@ mod tests {
 
     #[test]
     fn test_lower_empty_function() {
-        let stmts = vec![Stmt::Function {
-            name: "test".to_string(),
-            params: vec![],
-            return_type: Type::Void,
-            body: vec![],
-            exported: false,
-        }];
+        let stmts = vec![Stmt::new(
+            StmtKind::Function {
+                name: "test".to_string(),
+                params: vec![],
+                return_type: Type::Void,
+                body: vec![],
+                exported: false,
+            },
+            Span::default(),
+        )];
 
         let module = lower(&stmts);
         assert_eq!(module.functions.len(), 1);
@@ -1056,20 +1077,26 @@ mod tests {
     #[test]
     fn test_lower_multiple_functions() {
         let stmts = vec![
-            Stmt::Function {
-                name: "foo".to_string(),
-                params: vec![],
-                return_type: Type::Void,
-                body: vec![],
-                exported: false,
-            },
-            Stmt::Function {
-                name: "bar".to_string(),
-                params: vec![],
-                return_type: Type::Void,
-                body: vec![],
-                exported: false,
-            },
+            Stmt::new(
+                StmtKind::Function {
+                    name: "foo".to_string(),
+                    params: vec![],
+                    return_type: Type::Void,
+                    body: vec![],
+                    exported: false,
+                },
+                Span::default(),
+            ),
+            Stmt::new(
+                StmtKind::Function {
+                    name: "bar".to_string(),
+                    params: vec![],
+                    return_type: Type::Void,
+                    body: vec![],
+                    exported: false,
+                },
+                Span::default(),
+            ),
         ];
 
         let module = lower(&stmts);

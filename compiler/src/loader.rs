@@ -1,4 +1,4 @@
-use crate::ast::{Expr, Module, Stmt};
+use crate::ast::{Expr, ExprKind, Module, Stmt, StmtKind};
 use crate::error::{CompileError, ErrorKind};
 use crate::lexer::Lexer;
 use crate::parser::Parser;
@@ -98,7 +98,7 @@ impl ModuleLoader {
 
         let mut imports = Vec::new();
         for stmt in &statements {
-            if let Stmt::Import(module) = stmt {
+            if let StmtKind::Import(module) = &stmt.kind {
                 imports.push(module.clone());
             }
         }
@@ -124,7 +124,7 @@ impl ModuleLoader {
     ///
     /// An imported `export fn digest(text)` in `crypto.ax` becomes a top-level
     /// function named `crypto.digest`, so the call site already in the tree as
-    /// `Expr::ModuleCall("crypto", "digest", ..)` matches it and nothing
+    /// `ExprKind::ModuleCall("crypto", "digest", ..)` matches it and nothing
     /// downstream needs to know modules exist. The type checker registers it
     /// like any other function - including inferring its return type from its
     /// `return` statements - and codegen emits it as `$crypto_digest`.
@@ -146,7 +146,7 @@ impl ModuleLoader {
         let mut seen: Vec<String> = Vec::new();
 
         for stmt in stmts {
-            if let Stmt::Import(name) = stmt {
+            if let StmtKind::Import(name) = &stmt.kind {
                 self.resolve_one(
                     name,
                     &mut exported,
@@ -191,28 +191,35 @@ impl ModuleLoader {
         // A module may import further modules, and they are prefixed with their
         // own name so `a.b.fn` is reachable from the importing file.
         for stmt in &module.statements {
-            if let Stmt::Import(nested) = stmt {
+            if let StmtKind::Import(nested) = &stmt.kind {
                 self.resolve_one(nested, exported, private, private_owners, seen)?;
             }
         }
 
         for stmt in &module.statements {
-            if let Stmt::Function {
+            if let StmtKind::Function {
                 name: fn_name,
                 params,
                 body,
                 return_type,
                 exported: is_exported,
                 ..
-            } = stmt
+            } = &stmt.kind
             {
-                let declaration = Stmt::Function {
-                    name: format!("{name}.{fn_name}"),
-                    params: params.clone(),
-                    return_type: return_type.clone(),
-                    body: body.clone(),
-                    exported: *is_exported,
-                };
+                // Carries the declared function's own span. The declaration is
+                // synthesised - only the name is rewritten - so a diagnostic
+                // about it should point at the function in the module file,
+                // which is where the user wrote it.
+                let declaration = Stmt::new(
+                    StmtKind::Function {
+                        name: format!("{name}.{fn_name}"),
+                        params: params.clone(),
+                        return_type: return_type.clone(),
+                        body: body.clone(),
+                        exported: *is_exported,
+                    },
+                    stmt.span,
+                );
 
                 if *is_exported {
                     exported.push(declaration);
@@ -224,8 +231,8 @@ impl ModuleLoader {
                     // resolves as it stands, and the type checker refuses it
                     // from outside the module - which is the only thing that
                     // distinguishes the two cases.
-                    if let Some(owner) = private.iter().find_map(|existing| match existing {
-                        Stmt::Function { name, .. } if name == fn_name => Some(name.clone()),
+                    if let Some(owner) = private.iter().find_map(|existing| match &existing.kind {
+                        StmtKind::Function { name, .. } if name == fn_name => Some(name.clone()),
                         _ => None,
                     }) {
                         return Err(CompileError::new(
@@ -242,13 +249,16 @@ impl ModuleLoader {
                     }
 
                     private_owners.insert(fn_name.clone(), name.to_string());
-                    private.push(Stmt::Function {
-                        name: fn_name.clone(),
-                        params: params.clone(),
-                        return_type: return_type.clone(),
-                        body: body.clone(),
-                        exported: false,
-                    });
+                    private.push(Stmt::new(
+                        StmtKind::Function {
+                            name: fn_name.clone(),
+                            params: params.clone(),
+                            return_type: return_type.clone(),
+                            body: body.clone(),
+                            exported: false,
+                        },
+                        stmt.span,
+                    ));
                 }
             }
         }
@@ -298,11 +308,11 @@ pub fn qualify_imported_calls(
     // What each imported module exports, as bare name -> qualified name.
     let mut exported: HashMap<&str, Vec<String>> = HashMap::new();
     for decl in &resolved.functions {
-        let Stmt::Function {
+        let StmtKind::Function {
             name: qualified,
             exported: is_exported,
             ..
-        } = decl
+        } = &decl.kind
         else {
             continue;
         };
@@ -328,7 +338,7 @@ pub fn qualify_imported_calls(
 
 fn collect_local_function_names<'a>(stmts: &'a [Stmt], out: &mut Vec<&'a str>) {
     for stmt in stmts {
-        if let Stmt::Function { name, .. } = stmt {
+        if let StmtKind::Function { name, .. } = &stmt.kind {
             out.push(name);
         }
     }
@@ -366,8 +376,14 @@ fn qualify_stmt(
     local: &[&str],
     out: &mut Vec<Stmt>,
 ) -> Result<(), CompileError> {
-    match stmt {
-        Stmt::Function {
+    // Every rebuilt statement keeps `stmt.span`, for the reason given in
+    // `qualify_expr`: only the names inside change, so the statement is still in
+    // the place it was written.
+    let span = stmt.span;
+    let push = |out: &mut Vec<Stmt>, kind: StmtKind| out.push(Stmt::new(kind, span));
+
+    match &stmt.kind {
+        StmtKind::Function {
             name,
             params,
             return_type,
@@ -378,92 +394,108 @@ fn qualify_stmt(
             for s in body {
                 qualify_stmt(s, exported, local, &mut inner)?;
             }
-            out.push(Stmt::Function {
-                name: name.clone(),
-                params: params.clone(),
-                return_type: return_type.clone(),
-                body: inner,
-                exported: *is_exported,
-            });
+            push(
+                out,
+                StmtKind::Function {
+                    name: name.clone(),
+                    params: params.clone(),
+                    return_type: return_type.clone(),
+                    body: inner,
+                    exported: *is_exported,
+                },
+            );
         }
-        Stmt::If {
+        StmtKind::If {
             condition,
             then_body,
             else_body,
         } => {
             let condition = qualify_expr(condition, exported, local)?;
-            let mut then_stmts = Vec::with_capacity(then_body.len());
+            let mut inner = Vec::with_capacity(then_body.len());
             for s in then_body {
-                qualify_stmt(s, exported, local, &mut then_stmts)?;
+                qualify_stmt(s, exported, local, &mut inner)?;
             }
             let else_body = match else_body {
                 Some(body) => {
-                    let mut inner = Vec::with_capacity(body.len());
+                    let mut nested = Vec::with_capacity(body.len());
                     for s in body {
-                        qualify_stmt(s, exported, local, &mut inner)?;
+                        qualify_stmt(s, exported, local, &mut nested)?;
                     }
-                    Some(inner)
+                    Some(nested)
                 }
                 None => None,
             };
-            out.push(Stmt::If {
-                condition,
-                then_body: then_stmts,
-                else_body,
-            });
+            push(
+                out,
+                StmtKind::If {
+                    condition,
+                    then_body: inner,
+                    else_body,
+                },
+            );
         }
-        Stmt::While { condition, body } => {
+        StmtKind::While { condition, body } => {
             let condition = qualify_expr(condition, exported, local)?;
             let mut inner = Vec::with_capacity(body.len());
             for s in body {
                 qualify_stmt(s, exported, local, &mut inner)?;
             }
-            out.push(Stmt::While {
-                condition,
-                body: inner,
-            });
+            push(
+                out,
+                StmtKind::While {
+                    condition,
+                    body: inner,
+                },
+            );
         }
-        Stmt::Block(inner) => {
+        StmtKind::Block(inner) => {
             let mut nested = Vec::with_capacity(inner.len());
             for s in inner {
                 qualify_stmt(s, exported, local, &mut nested)?;
             }
-            out.push(Stmt::Block(nested));
+            push(out, StmtKind::Block(nested));
         }
-        Stmt::Expression(e) => {
-            let e = qualify_expr(e, exported, local)?;
-            out.push(Stmt::Expression(e));
+        StmtKind::Expression(e) => {
+            push(out, StmtKind::Expression(qualify_expr(e, exported, local)?));
         }
-        Stmt::Return(e) => {
-            let e = qualify_expr(e, exported, local)?;
-            out.push(Stmt::Return(e));
+        StmtKind::Return(e) => {
+            push(out, StmtKind::Return(qualify_expr(e, exported, local)?));
         }
-        Stmt::Let { name, ty, value } => {
+        StmtKind::Let { name, ty, value } => {
             let value = qualify_expr(value, exported, local)?;
-            out.push(Stmt::Let {
-                name: name.clone(),
-                ty: ty.clone(),
-                value,
-            });
+            push(
+                out,
+                StmtKind::Let {
+                    name: name.clone(),
+                    ty: ty.clone(),
+                    value,
+                },
+            );
         }
-        Stmt::Assign { name, value } => {
+        StmtKind::Assign { name, value } => {
             let value = qualify_expr(value, exported, local)?;
-            out.push(Stmt::Assign {
-                name: name.clone(),
-                value,
-            });
+            push(
+                out,
+                StmtKind::Assign {
+                    name: name.clone(),
+                    value,
+                },
+            );
         }
-        Stmt::IndexAssign { base, index, value } => {
+        StmtKind::IndexAssign { base, index, value } => {
             let base = qualify_expr(base, exported, local)?;
             let index = qualify_expr(index, exported, local)?;
             let value = qualify_expr(value, exported, local)?;
-            out.push(Stmt::IndexAssign {
-                base: Box::new(base),
-                index: Box::new(index),
-                value: Box::new(value),
-            });
+            push(
+                out,
+                StmtKind::IndexAssign {
+                    base: Box::new(base),
+                    index: Box::new(index),
+                    value: Box::new(value),
+                },
+            );
         }
-        other => out.push(other.clone()),
+        other => push(out, other.clone()),
     }
     Ok(())
 }
@@ -473,61 +505,97 @@ fn qualify_expr(
     exported: &HashMap<&str, Vec<String>>,
     local: &[&str],
 ) -> Result<Expr, CompileError> {
-    Ok(match expr {
-        Expr::Call(name, args) => {
-            // A local declaration shadows an import of the same name, so the
-            // name is left alone and resolves as written.
-            if !local.contains(&name.as_str()) {
-                match resolve_qualified(name, exported) {
-                    Some(Ok(qualified)) => {
-                        let mut new_args = Vec::with_capacity(args.len());
-                        for arg in args {
-                            new_args.push(qualify_expr(arg, exported, local)?);
+    // Every rebuilt node keeps `expr.span`. Qualifying a name does not move the
+    // expression - `ai.generate("x")` and `generate("x")` are the same text in
+    // the same place - so the span is carried through unchanged rather than
+    // recomputed. Recomputing it would be wrong as well as pointless: this pass
+    // runs after parsing, so nothing here has a position other than the one it
+    // was given.
+    let span = expr.span;
+
+    Ok(Expr::new(
+        match &expr.kind {
+            ExprKind::Call(name, args) => {
+                // A local declaration shadows an import of the same name, so the
+                // name is left alone and resolves as written.
+                if !local.contains(&name.as_str()) {
+                    match resolve_qualified(name, exported) {
+                        Some(Ok(qualified)) => {
+                            let mut new_args = Vec::with_capacity(args.len());
+                            for arg in args {
+                                new_args.push(qualify_expr(arg, exported, local)?);
+                            }
+                            return Ok(Expr::new(ExprKind::Call(qualified, new_args), span));
                         }
-                        return Ok(Expr::Call(qualified, new_args));
+                        Some(Err(message)) => {
+                            // The one diagnostic in this pass that had no
+                            // position. It has one to point at: the call being
+                            // qualified, which is where the name that could not
+                            // be resolved was written.
+                            //
+                            // The file name is still absent, because
+                            // `qualify_expr` is a free function and the file is a
+                            // field of the loader that called it — threading it
+                            // through would touch about twenty call sites for one
+                            // diagnostic. The message names the symbol and the
+                            // ambiguity is between two imported modules of a single
+                            // entry point, so a line and column without a file is
+                            // the useful half rather than none of it. Passing the
+                            // file as well is left for whoever wants it.
+                            return Err(CompileError::new(
+                                ErrorKind::Other,
+                                &message,
+                                None,
+                                span.start.line,
+                                span.start.column,
+                            ));
+                        }
+                        None => {}
                     }
-                    Some(Err(message)) => {
-                        return Err(CompileError::new(ErrorKind::Other, &message, None, 0, 0))
-                    }
-                    None => {}
                 }
+                let mut new_args = Vec::with_capacity(args.len());
+                for arg in args {
+                    new_args.push(qualify_expr(arg, exported, local)?);
+                }
+                ExprKind::Call(name.clone(), new_args)
             }
-            let mut new_args = Vec::with_capacity(args.len());
-            for arg in args {
-                new_args.push(qualify_expr(arg, exported, local)?);
+            ExprKind::Add(a, b) => binary(a, b, exported, local, ExprKind::Add)?,
+            ExprKind::Sub(a, b) => binary(a, b, exported, local, ExprKind::Sub)?,
+            ExprKind::Mul(a, b) => binary(a, b, exported, local, ExprKind::Mul)?,
+            ExprKind::Div(a, b) => binary(a, b, exported, local, ExprKind::Div)?,
+            ExprKind::Mod(a, b) => binary(a, b, exported, local, ExprKind::Mod)?,
+            ExprKind::And(a, b) => binary(a, b, exported, local, ExprKind::And)?,
+            ExprKind::Or(a, b) => binary(a, b, exported, local, ExprKind::Or)?,
+            ExprKind::Index(a, b) => ExprKind::Index(
+                Box::new(qualify_expr(a, exported, local)?),
+                Box::new(qualify_expr(b, exported, local)?),
+            ),
+            ExprKind::Not(inner) => ExprKind::Not(Box::new(qualify_expr(inner, exported, local)?)),
+            ExprKind::Array(items) => {
+                let mut new_items = Vec::with_capacity(items.len());
+                for item in items {
+                    new_items.push(qualify_expr(item, exported, local)?);
+                }
+                ExprKind::Array(new_items)
             }
-            Expr::Call(name.clone(), new_args)
-        }
-        Expr::Add(a, b) => binary(a, b, exported, local, Expr::Add)?,
-        Expr::Sub(a, b) => binary(a, b, exported, local, Expr::Sub)?,
-        Expr::Mul(a, b) => binary(a, b, exported, local, Expr::Mul)?,
-        Expr::Div(a, b) => binary(a, b, exported, local, Expr::Div)?,
-        Expr::Mod(a, b) => binary(a, b, exported, local, Expr::Mod)?,
-        Expr::And(a, b) => binary(a, b, exported, local, Expr::And)?,
-        Expr::Or(a, b) => binary(a, b, exported, local, Expr::Or)?,
-        Expr::Index(a, b) => Expr::Index(
-            Box::new(qualify_expr(a, exported, local)?),
-            Box::new(qualify_expr(b, exported, local)?),
-        ),
-        Expr::Not(inner) => Expr::Not(Box::new(qualify_expr(inner, exported, local)?)),
-        Expr::Array(items) => {
-            let mut new_items = Vec::with_capacity(items.len());
-            for item in items {
-                new_items.push(qualify_expr(item, exported, local)?);
-            }
-            Expr::Array(new_items)
-        }
-        other => other.clone(),
-    })
+            other => other.clone(),
+        },
+        span,
+    ))
 }
 
+/// Rebuilds a binary node with both operands qualified.
+///
+/// Returns the `ExprKind` and not a whole `Expr`, because the caller wraps every
+/// arm of its match in one `Expr::new` with the span it carried in — so a span
+/// attached here would have to be threaded in and then overwritten.
 fn binary(
     a: &Expr,
     b: &Expr,
     exported: &HashMap<&str, Vec<String>>,
     local: &[&str],
-    make: fn(Box<Expr>, Box<Expr>) -> Expr,
-) -> Result<Expr, CompileError> {
+    make: fn(Box<Expr>, Box<Expr>) -> ExprKind,
+) -> Result<ExprKind, CompileError> {
     Ok(make(
         Box::new(qualify_expr(a, exported, local)?),
         Box::new(qualify_expr(b, exported, local)?),

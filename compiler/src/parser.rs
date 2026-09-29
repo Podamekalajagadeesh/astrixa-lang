@@ -1,4 +1,6 @@
-use crate::ast::{Expr, MatchArm, Param, Pattern, Stmt};
+use crate::ast::{
+    Expr, ExprKind, MatchArm, Param, Pattern, PatternKind, Pos, Span, Stmt, StmtKind,
+};
 use crate::error::CompileError;
 use crate::lexer::Lexer;
 use crate::token::Token;
@@ -175,6 +177,8 @@ impl Parser {
     }
 
     fn parse_import(&mut self) -> Result<Stmt, CompileError> {
+        // Where this statement began, for its span. See RFC 0006.
+        let stmt_start = self.lexer.token_start;
         self.advance();
 
         // Both spellings are accepted, because both are in the examples and in
@@ -196,7 +200,10 @@ impl Parser {
 
         self.advance();
 
-        Ok(Stmt::Import(module_name))
+        Ok(Stmt::new(
+            StmtKind::Import(module_name),
+            self.span_from(stmt_start),
+        ))
     }
 
     /// Parse `struct Name { field: type, ... }`.
@@ -206,6 +213,8 @@ impl Parser {
     /// value of the record exists. A parameter's type is inferred from its call
     /// sites because a parameter is one whole slot; a field is a position.
     fn parse_struct(&mut self) -> Result<Stmt, CompileError> {
+        // Where this statement began, for its span. See RFC 0006.
+        let stmt_start = self.lexer.token_start;
         self.advance(); // consume 'struct'
 
         let name = match &self.current {
@@ -307,10 +316,16 @@ impl Parser {
         }
         self.advance(); // consume '}'
 
-        Ok(Stmt::Struct { name, fields })
+        Ok(Stmt::new(
+            StmtKind::Struct { name, fields },
+            self.span_from(stmt_start),
+        ))
     }
 
     fn parse_export_function(&mut self) -> Result<Stmt, CompileError> {
+        // No span captured here: `parse_function` records the `fn` keyword, which
+        // is where the declaration it produces actually starts, and this function
+        // only checks that the `fn` is there at all.
         self.advance();
 
         if self.current != Token::Fn {
@@ -327,6 +342,8 @@ impl Parser {
     }
 
     fn parse_function(&mut self, exported: bool) -> Result<Stmt, CompileError> {
+        // Where this statement began, for its span. See RFC 0006.
+        let stmt_start = self.lexer.token_start;
         self.advance();
 
         let name = match &self.current {
@@ -405,13 +422,16 @@ impl Parser {
         }
         self.advance();
 
-        Ok(Stmt::Function {
-            name,
-            params,
-            return_type,
-            body,
-            exported,
-        })
+        Ok(Stmt::new(
+            StmtKind::Function {
+                name,
+                params,
+                return_type,
+                body,
+                exported,
+            },
+            self.span_from(stmt_start),
+        ))
     }
 
     fn parse_block(&mut self) -> Result<Vec<Stmt>, CompileError> {
@@ -430,6 +450,8 @@ impl Parser {
     }
 
     fn parse_statement(&mut self) -> Result<Stmt, CompileError> {
+        // Where this statement began, for its span. See RFC 0006.
+        let stmt_start = self.lexer.token_start;
         match &self.current {
             Token::Let => {
                 self.advance();
@@ -468,21 +490,24 @@ impl Parser {
 
                 let value = self.parse_expression()?;
 
-                Ok(Stmt::Let {
-                    name,
-                    ty: declared.flatten(),
-                    value,
-                })
+                Ok(Stmt::new(
+                    StmtKind::Let {
+                        name,
+                        ty: declared.flatten(),
+                        value,
+                    },
+                    self.span_from(stmt_start),
+                ))
             }
             Token::While => self.parse_while(),
             Token::For => self.parse_for(),
             Token::Break => {
                 self.advance();
-                Ok(Stmt::Break)
+                Ok(Stmt::new(StmtKind::Break, self.span_from(stmt_start)))
             }
             Token::Continue => {
                 self.advance();
-                Ok(Stmt::Continue)
+                Ok(Stmt::new(StmtKind::Continue, self.span_from(stmt_start)))
             }
             Token::If => {
                 self.advance();
@@ -541,16 +566,22 @@ impl Parser {
                     None
                 };
 
-                Ok(Stmt::If {
-                    condition,
-                    then_body,
-                    else_body,
-                })
+                Ok(Stmt::new(
+                    StmtKind::If {
+                        condition,
+                        then_body,
+                        else_body,
+                    },
+                    self.span_from(stmt_start),
+                ))
             }
             Token::Return => {
                 self.advance();
                 let expr = self.parse_expression()?;
-                Ok(Stmt::Return(expr))
+                Ok(Stmt::new(
+                    StmtKind::Return(expr),
+                    self.span_from(stmt_start),
+                ))
             }
             Token::Panic => {
                 // STEP 48: Parse panic statement: panic("message")
@@ -581,7 +612,7 @@ impl Parser {
                 }
                 self.advance(); // consume ')'
 
-                Ok(Stmt::Panic(expr))
+                Ok(Stmt::new(StmtKind::Panic(expr), self.span_from(stmt_start)))
             }
             Token::Try => {
                 self.advance(); // consume 'try'
@@ -674,11 +705,14 @@ impl Parser {
                 }
                 self.advance(); // consume '}'
 
-                Ok(Stmt::TryCatch {
-                    try_body,
-                    catch_var,
-                    catch_body,
-                })
+                Ok(Stmt::new(
+                    StmtKind::TryCatch {
+                        try_body,
+                        catch_var,
+                        catch_body,
+                    },
+                    self.span_from(stmt_start),
+                ))
             }
             Token::Identifier(_) => {
                 // Could be assignment: name = value, or just an expression (function call, etc.)
@@ -687,14 +721,17 @@ impl Parser {
                 let expr = self.parse_expression()?;
 
                 // Check if it's an assignment we just parsed
-                if let Expr::Identifier(name) = &expr {
+                if let ExprKind::Identifier(name) = &expr.kind {
                     if let Token::Assign = self.current {
                         self.advance(); // consume '='
                         let value = self.parse_expression()?;
-                        return Ok(Stmt::Assign {
-                            name: name.clone(),
-                            value,
-                        });
+                        return Ok(Stmt::new(
+                            StmtKind::Assign {
+                                name: name.clone(),
+                                value,
+                            },
+                            self.span_from(stmt_start),
+                        ));
                     }
                 }
 
@@ -702,15 +739,18 @@ impl Parser {
                 // `a[i]` already parsed. Catching it here rather than as an
                 // assignment expression keeps assignment a statement, which is
                 // what it already is for plain names.
-                if let Expr::Index(base, index) = &expr {
+                if let ExprKind::Index(base, index) = &expr.kind {
                     if let Token::Assign = self.current {
                         self.advance();
                         let value = self.parse_expression()?;
-                        return Ok(Stmt::IndexAssign {
-                            base: base.clone(),
-                            index: index.clone(),
-                            value: Box::new(value),
-                        });
+                        return Ok(Stmt::new(
+                            StmtKind::IndexAssign {
+                                base: base.clone(),
+                                index: index.clone(),
+                                value: Box::new(value),
+                            },
+                            self.span_from(stmt_start),
+                        ));
                     }
                 }
 
@@ -718,23 +758,32 @@ impl Parser {
                 // `p.x` already parsed. Kept as its own statement rather than
                 // folded into `Assign`, because a field is not a name in this
                 // scope and the base has to be evaluated once.
-                if let Expr::Field(base, field) = &expr {
+                if let ExprKind::Field(base, field) = &expr.kind {
                     if let Token::Assign = self.current {
                         self.advance();
                         let value = self.parse_expression()?;
-                        return Ok(Stmt::FieldAssign {
-                            base: base.clone(),
-                            field: field.clone(),
-                            value,
-                        });
+                        return Ok(Stmt::new(
+                            StmtKind::FieldAssign {
+                                base: base.clone(),
+                                field: field.clone(),
+                                value,
+                            },
+                            self.span_from(stmt_start),
+                        ));
                     }
                 }
 
-                Ok(Stmt::Expression(expr))
+                Ok(Stmt::new(
+                    StmtKind::Expression(expr),
+                    self.span_from(stmt_start),
+                ))
             }
             _ => {
                 let expr = self.parse_expression()?;
-                Ok(Stmt::Expression(expr))
+                Ok(Stmt::new(
+                    StmtKind::Expression(expr),
+                    self.span_from(stmt_start),
+                ))
             }
         }
     }
@@ -756,6 +805,14 @@ impl Parser {
     /// leaves the loop the way it would in any other language. The range is
     /// half-open, matching `0..10` being ten iterations.
     fn parse_for(&mut self) -> Result<Stmt, CompileError> {
+        // Every node the desugaring below invents - the `i = i + 1` increment, the
+        // `i >= end` test, the `i = start - 1` - is given the span of the whole
+        // `for` loop. That is not where the increment is written, because the
+        // increment is not written at all: it does not exist in the source. The
+        // `for` loop is the thing a user typed and the thing these nodes belong
+        // to, so a diagnostic about one of them points at the loop, which is a
+        // line the user can find.
+        let for_span_start = self.lexer.token_start;
         self.advance(); // consume 'for'
 
         let name = match &self.current {
@@ -827,41 +884,61 @@ impl Parser {
         // increment at the bottom would be skipped and the loop would never
         // end. Starting from `start - 1` keeps the first iteration at `start`
         // while putting the increment on the path `continue` takes.
+        // Closed after the body, so a synthetic node covers the whole loop.
+        let for_span = self.span_from(for_span_start);
+        // Both closures carry the whole loop's span, for the reason given where
+        // `for_span_start` is captured: the increment, the bound test and the
+        // starting assignment are not written anywhere, so the loop is the only
+        // place a diagnostic about one of them can point.
+        let synth = |kind: ExprKind| Expr::new(kind, for_span);
+        let synth_stmt = |kind: StmtKind| Stmt::new(kind, for_span);
+
         let mut inner = vec![
-            Stmt::Assign {
+            synth_stmt(StmtKind::Assign {
                 name: name.clone(),
-                value: Expr::Add(
-                    Box::new(Expr::Identifier(name.clone())),
-                    Box::new(Expr::Number(1)),
-                ),
-            },
-            Stmt::If {
-                condition: Expr::Ge(Box::new(Expr::Identifier(name.clone())), Box::new(end)),
-                then_body: vec![Stmt::Break],
+                value: synth(ExprKind::Add(
+                    Box::new(synth(ExprKind::Identifier(name.clone()))),
+                    Box::new(synth(ExprKind::Number(1))),
+                )),
+            }),
+            synth_stmt(StmtKind::If {
+                condition: synth(ExprKind::Ge(
+                    Box::new(synth(ExprKind::Identifier(name.clone()))),
+                    Box::new(end),
+                )),
+                then_body: vec![synth_stmt(StmtKind::Break)],
                 else_body: None,
-            },
+            }),
         ];
         inner.extend(body);
 
         let block = vec![
-            Stmt::Let {
+            synth_stmt(StmtKind::Let {
                 name: name.clone(),
                 ty: None,
-                value: Expr::Sub(Box::new(start), Box::new(Expr::Number(1))),
-            },
-            Stmt::While {
+                value: synth(ExprKind::Sub(
+                    Box::new(start),
+                    Box::new(synth(ExprKind::Number(1))),
+                )),
+            }),
+            synth_stmt(StmtKind::While {
                 // `true`, because leaving is the `break` above rather than a
                 // condition. A `continue` skips that test too, which is right:
                 // it should get straight to the next value.
-                condition: Expr::Bool(true),
+                condition: synth(ExprKind::Bool(true)),
                 body: inner,
-            },
+            }),
         ];
 
-        Ok(Stmt::Block(block))
+        Ok(Stmt::new(
+            StmtKind::Block(block),
+            self.span_from(for_span_start),
+        ))
     }
 
     fn parse_while(&mut self) -> Result<Stmt, CompileError> {
+        // Where this statement began, for its span. See RFC 0006.
+        let stmt_start = self.lexer.token_start;
         self.advance(); // consume 'while'
 
         let condition = self.parse_expression()?;
@@ -888,7 +965,36 @@ impl Parser {
         }
         self.advance(); // consume '}'
 
-        Ok(Stmt::While { condition, body })
+        Ok(Stmt::new(
+            StmtKind::While { condition, body },
+            self.span_from(stmt_start),
+        ))
+    }
+
+    /// A span from `start` to wherever the lexer has reached.
+    ///
+    /// The parser records `self.lexer.token_start` on entry to a production and
+    /// closes the span on the way out, so a span always runs from the first
+    /// character of the expression to just past its last. For a binary operator
+    /// that is from the start of the left operand to the end of the right, which
+    /// is the whole expression rather than the operator in the middle — a squiggle
+    /// under `count + name` is more use to a reader than one under `+`.
+    fn span_from(&self, start: Pos) -> Span {
+        Span {
+            start,
+            end: self.end_pos(),
+        }
+    }
+
+    /// The position just past the token in `self.current`.
+    ///
+    /// `lexer.line`/`column` describe the character after the token that was last
+    /// read, which is exactly the end of what has been parsed so far.
+    fn end_pos(&self) -> Pos {
+        Pos {
+            line: self.lexer.line,
+            column: self.lexer.column,
+        }
     }
 
     fn parse_expression(&mut self) -> Result<Expr, CompileError> {
@@ -903,7 +1009,11 @@ impl Parser {
         while self.current == Token::OrOr {
             self.advance();
             let right = self.parse_and()?;
-            left = Expr::Or(Box::new(left), Box::new(right));
+            let start = left.span.start;
+            left = Expr::new(
+                ExprKind::Or(Box::new(left), Box::new(right)),
+                self.span_from(start),
+            );
         }
 
         Ok(left)
@@ -916,7 +1026,11 @@ impl Parser {
         while self.current == Token::AndAnd {
             self.advance();
             let right = self.parse_not()?;
-            left = Expr::And(Box::new(left), Box::new(right));
+            let start = left.span.start;
+            left = Expr::new(
+                ExprKind::And(Box::new(left), Box::new(right)),
+                self.span_from(start),
+            );
         }
 
         Ok(left)
@@ -927,10 +1041,15 @@ impl Parser {
     /// Bound tighter than `&&`, which is what makes `!a && b` mean
     /// `(!a) && b` - the reading every language that has these uses.
     fn parse_not(&mut self) -> Result<Expr, CompileError> {
+        let start = self.lexer.token_start;
+
         if self.current == Token::Bang {
             self.advance();
             let operand = self.parse_not()?;
-            return Ok(Expr::Not(Box::new(operand)));
+            return Ok(Expr::new(
+                ExprKind::Not(Box::new(operand)),
+                self.span_from(start),
+            ));
         }
 
         self.parse_comparison()
@@ -953,15 +1072,17 @@ impl Parser {
             self.advance();
             let right = self.parse_additive()?;
 
-            left = match op {
-                Token::Greater => Expr::Gt(Box::new(left), Box::new(right)),
-                Token::Less => Expr::Lt(Box::new(left), Box::new(right)),
-                Token::GreaterEqual => Expr::Ge(Box::new(left), Box::new(right)),
-                Token::LessEqual => Expr::Le(Box::new(left), Box::new(right)),
-                Token::EqualEqual => Expr::Eq(Box::new(left), Box::new(right)),
-                Token::NotEqual => Expr::Ne(Box::new(left), Box::new(right)),
+            let start = left.span.start;
+            let kind = match op {
+                Token::Greater => ExprKind::Gt(Box::new(left), Box::new(right)),
+                Token::Less => ExprKind::Lt(Box::new(left), Box::new(right)),
+                Token::GreaterEqual => ExprKind::Ge(Box::new(left), Box::new(right)),
+                Token::LessEqual => ExprKind::Le(Box::new(left), Box::new(right)),
+                Token::EqualEqual => ExprKind::Eq(Box::new(left), Box::new(right)),
+                Token::NotEqual => ExprKind::Ne(Box::new(left), Box::new(right)),
                 _ => unreachable!(),
             };
+            left = Expr::new(kind, self.span_from(start));
         }
 
         Ok(left)
@@ -976,11 +1097,13 @@ impl Parser {
             self.advance();
             let right = self.parse_multiplicative()?;
 
-            left = match op {
-                Token::Plus => Expr::Add(Box::new(left), Box::new(right)),
-                Token::Minus => Expr::Sub(Box::new(left), Box::new(right)),
+            let start = left.span.start;
+            let kind = match op {
+                Token::Plus => ExprKind::Add(Box::new(left), Box::new(right)),
+                Token::Minus => ExprKind::Sub(Box::new(left), Box::new(right)),
                 _ => unreachable!(),
             };
+            left = Expr::new(kind, self.span_from(start));
         }
 
         Ok(left)
@@ -1005,10 +1128,15 @@ impl Parser {
     /// decomposition — the same one every other language makes — and it means a
     /// negated literal and a negated variable are the same expression.
     fn parse_unary(&mut self) -> Result<Expr, CompileError> {
+        let start = self.lexer.token_start;
+
         if self.current == Token::Minus {
             self.advance();
             let operand = self.parse_unary()?;
-            return Ok(Expr::Neg(Box::new(operand)));
+            return Ok(Expr::new(
+                ExprKind::Neg(Box::new(operand)),
+                self.span_from(start),
+            ));
         }
 
         self.parse_call()
@@ -1023,12 +1151,14 @@ impl Parser {
             self.advance();
             let right = self.parse_unary()?;
 
-            left = match op {
-                Token::Star => Expr::Mul(Box::new(left), Box::new(right)),
-                Token::Slash => Expr::Div(Box::new(left), Box::new(right)),
-                Token::Percent => Expr::Mod(Box::new(left), Box::new(right)),
+            let start = left.span.start;
+            let kind = match op {
+                Token::Star => ExprKind::Mul(Box::new(left), Box::new(right)),
+                Token::Slash => ExprKind::Div(Box::new(left), Box::new(right)),
+                Token::Percent => ExprKind::Mod(Box::new(left), Box::new(right)),
                 _ => unreachable!(),
             };
+            left = Expr::new(kind, self.span_from(start));
         }
 
         Ok(left)
@@ -1036,12 +1166,16 @@ impl Parser {
 
     fn parse_call(&mut self) -> Result<Expr, CompileError> {
         let mut expr = self.parse_primary()?;
+        // Where the whole call starts - the callee, not the `(`. Captured before
+        // the arguments are parsed, because a module-qualified call rebuilds the
+        // base name and a record literal has no base at all.
+        let call_start = expr.span.start;
 
         // A bare name can be a callee or a record being built. Copied out rather
         // than borrowed from `expr`, because both arms below replace `expr` and a
         // borrow held across that would not compile.
-        let bare_name = match &expr {
-            Expr::Identifier(name) => Some(name.clone()),
+        let bare_name = match &expr.kind {
+            ExprKind::Identifier(name) => Some(name.clone()),
             _ => None,
         };
 
@@ -1082,14 +1216,26 @@ impl Parser {
                         self.advance(); // consume )
                     }
 
-                    expr = Expr::ModuleCall(base_name, after_dot, args);
+                    expr = Expr::new(
+                        ExprKind::ModuleCall(base_name, after_dot, args),
+                        self.span_from(call_start),
+                    );
                 } else {
                     // A field read. The parenthesis is what separates the two
                     // readings, and it is enough because the language has no
                     // function values, so a field can never be called. This form
                     // was a syntax error before: the dot and the name were
                     // consumed and then a `(` was demanded.
-                    expr = Expr::Field(Box::new(Expr::Identifier(base_name)), after_dot);
+                    expr = Expr::new(
+                        ExprKind::Field(
+                            Box::new(Expr::new(
+                                ExprKind::Identifier(base_name),
+                                self.span_from(call_start),
+                            )),
+                            after_dot,
+                        ),
+                        self.span_from(call_start),
+                    );
                 }
             } else if let Token::LParen = self.current {
                 // A regular function call.
@@ -1107,7 +1253,7 @@ impl Parser {
                     self.advance(); // consume )
                 }
 
-                expr = Expr::Call(name, args);
+                expr = Expr::new(ExprKind::Call(name, args), self.span_from(call_start));
             } else if self.at_record_literal() {
                 // A record being built: `Name { field: value, ... }`.
                 //
@@ -1165,7 +1311,10 @@ impl Parser {
                 }
                 self.advance(); // consume '}'
 
-                expr = Expr::RecordLit(name, fields);
+                expr = Expr::new(
+                    ExprKind::RecordLit(name, fields),
+                    self.span_from(call_start),
+                );
             }
         }
 
@@ -1173,6 +1322,7 @@ impl Parser {
         // `a[0]`, `[1, 2][1]` and `f()[0]` all work. Looped rather than
         // single-shot so `a[0][1]` parses the way it reads.
         while let Token::LBracket = self.current {
+            let postfix_start = expr.span.start;
             self.advance();
             let index = self.parse_expression()?;
             if self.current != Token::RBracket {
@@ -1184,7 +1334,10 @@ impl Parser {
                 ));
             }
             self.advance();
-            expr = Expr::Index(Box::new(expr), Box::new(index));
+            expr = Expr::new(
+                ExprKind::Index(Box::new(expr), Box::new(index)),
+                self.span_from(postfix_start),
+            );
         }
 
         // Postfix field reads on anything, so `f().x` and `pairs[0].first` work
@@ -1193,6 +1346,7 @@ impl Parser {
         //
         // `p.x.y` chains: the loop re-reads the dot each time round.
         while let Token::Dot = self.current {
+            let postfix_start = expr.span.start;
             self.advance();
 
             let field = match &self.current {
@@ -1219,13 +1373,17 @@ impl Parser {
                 .help("Functions cannot be passed as values in this language yet, so a field is never callable"));
             }
 
-            expr = Expr::Field(Box::new(expr), field);
+            expr = Expr::new(
+                ExprKind::Field(Box::new(expr), field),
+                self.span_from(postfix_start),
+            );
         }
 
         Ok(expr)
     }
 
     fn parse_match_expression(&mut self) -> Result<Expr, CompileError> {
+        let start = self.lexer.token_start;
         self.advance(); // consume 'match'
 
         // Parse the scrutinee expression
@@ -1276,37 +1434,63 @@ impl Parser {
         }
         self.advance(); // consume '}'
 
-        Ok(Expr::Match(Box::new(scrutinee), arms))
+        Ok(Expr::new(
+            ExprKind::Match(Box::new(scrutinee), arms),
+            self.span_from(start),
+        ))
     }
 
     fn parse_pattern(&mut self) -> Result<Pattern, CompileError> {
+        // A pattern carries a span for the same reason an expression does: a
+        // non-exhaustive match is reported against the arm, and the arm is where
+        // the pattern was written.
+        let start = self.lexer.token_start;
         match &self.current.clone() {
             Token::Identifier(id) if id == "_" => {
                 self.advance();
-                Ok(Pattern::Wildcard)
+                Ok(Pattern::new(PatternKind::Wildcard, self.span_from(start)))
             }
             Token::Identifier(id) => {
                 let name = id.clone();
                 self.advance();
-                Ok(Pattern::Variable(name))
+                Ok(Pattern::new(
+                    PatternKind::Variable(name),
+                    self.span_from(start),
+                ))
             }
             Token::Number(n) => {
                 let n = *n;
+                let start = self.lexer.token_start;
                 self.advance();
-                Ok(Pattern::Literal(Expr::Number(n)))
+                Ok(Pattern::new(
+                    PatternKind::Literal(Expr::new(ExprKind::Number(n), self.span_from(start))),
+                    self.span_from(start),
+                ))
             }
             Token::String(s) => {
                 let s = s.clone();
+                let start = self.lexer.token_start;
                 self.advance();
-                Ok(Pattern::Literal(Expr::String(s)))
+                Ok(Pattern::new(
+                    PatternKind::Literal(Expr::new(ExprKind::String(s), self.span_from(start))),
+                    self.span_from(start),
+                ))
             }
             Token::True => {
+                let start = self.lexer.token_start;
                 self.advance();
-                Ok(Pattern::Literal(Expr::Bool(true)))
+                Ok(Pattern::new(
+                    PatternKind::Literal(Expr::new(ExprKind::Bool(true), self.span_from(start))),
+                    self.span_from(start),
+                ))
             }
             Token::False => {
+                let start = self.lexer.token_start;
                 self.advance();
-                Ok(Pattern::Literal(Expr::Bool(false)))
+                Ok(Pattern::new(
+                    PatternKind::Literal(Expr::new(ExprKind::Bool(false), self.span_from(start))),
+                    self.span_from(start),
+                ))
             }
             _ => Err(CompileError::syntax_error(
                 "Invalid pattern in match arm",
@@ -1347,29 +1531,33 @@ impl Parser {
     }
 
     fn parse_primary(&mut self) -> Result<Expr, CompileError> {
-        let expr = match &self.current.clone() {
+        // Captured before the token in `self.current` is consumed, and closed
+        // after the whole primary is read - so an array literal spans from its
+        // `[` to its `]` rather than to the end of its last element.
+        let start = self.lexer.token_start;
+        let kind = match &self.current.clone() {
             Token::Number(n) => {
                 let n = *n;
                 self.advance();
-                Expr::Number(n)
+                ExprKind::Number(n)
             }
             Token::Float(f) => {
                 let f = *f;
                 self.advance();
-                Expr::Float(f)
+                ExprKind::Float(f)
             }
             Token::True => {
                 self.advance();
-                Expr::Bool(true)
+                ExprKind::Bool(true)
             }
             Token::False => {
                 self.advance();
-                Expr::Bool(false)
+                ExprKind::Bool(false)
             }
             Token::String(s) => {
                 let s = s.clone();
                 self.advance();
-                Expr::String(s)
+                ExprKind::String(s)
             }
             Token::LBracket => {
                 self.advance();
@@ -1393,12 +1581,12 @@ impl Parser {
                     ));
                 }
                 self.advance();
-                Expr::Array(items)
+                ExprKind::Array(items)
             }
             Token::Identifier(id) => {
                 let id = id.clone();
                 self.advance();
-                Expr::Identifier(id)
+                ExprKind::Identifier(id)
             }
             Token::Match => {
                 return self.parse_match_expression();
@@ -1409,7 +1597,11 @@ impl Parser {
                 if let Token::RParen = self.current {
                     self.advance();
                 }
-                expr
+                // The inner expression's kind, with the span of the whole
+                // parenthesised form. The inner node keeps its own span, so a
+                // diagnostic about the contents still points inside the
+                // parentheses rather than at them.
+                expr.kind
             }
             _ => {
                 return Err(CompileError::syntax_error(
@@ -1421,6 +1613,6 @@ impl Parser {
             }
         };
 
-        Ok(expr)
+        Ok(Expr::new(kind, self.span_from(start)))
     }
 }

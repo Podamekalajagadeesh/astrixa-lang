@@ -24,9 +24,14 @@
 //! recorded in `docs/ROADMAP.md` and is the reason the fix for the real problem is
 //! on the compiler side.
 //!
-//! So this compares *verdicts* — does the editor object to this program — and not
-//! *locations*. When the compiler grows positions, this test should grow a
-//! location check beside itself.
+//! So this compared *verdicts* — does the editor object to this program — and not
+//! *locations*. RFC 0006 gave every node a span and filled in all 52 error sites,
+//! so the compiler now has positions and this file has grown the location check
+//! the comment used to promise: `the_compiler_points_at_the_line_of_the_mistake`
+//! below. The editor half of that comparison is still not possible — it does not
+//! call the type checker, for the reason in the first paragraph, and a squiggle
+//! it places from its own textual analysis is not the compiler's line. So the
+//! check is one-sided, and says so.
 
 use astrixa_lsp::{lsp_types, DiagnosticsEngine};
 use std::fs;
@@ -253,4 +258,47 @@ fn a_program_the_compiler_rejects_is_reported_as_an_error_sometime() {
             );
         }
     }
+}
+
+/// The check this file's own module comment promised, and could not make until
+/// the compiler had positions.
+///
+/// One-sided on purpose. The interesting assertion would be that the editor's
+/// squiggle and the compiler's diagnostic land on the same line, and that is
+/// still not available: `DiagnosticsEngine` does not call the type checker, and
+/// this repository has a test asserting that the two disagree about the corpus
+/// in both directions. Until the editor delegates, comparing the two would
+/// compare two independent implementations on purpose.
+///
+/// So what is checked is the compiler half, which is the part that was broken:
+/// the line it reports is the line the mistake is written on. Before RFC 0006
+/// this was 0 for all 52 type errors, and nothing in the repository could have
+/// noticed.
+#[test]
+fn the_compiler_points_at_the_line_of_the_mistake() {
+    // Laid out so the answer is a number only one implementation produces. Line 3
+    // is inside `helper`; the call to it is on line 6, and a compiler reporting
+    // the call site would be reporting a line where nothing is wrong.
+    let source =
+        "fn helper() {\n    let n = 10\n    let bad = n + \"x\"\n}\n\nfn main {\n    helper()\n}\n";
+
+    let error = match astrixa::pipeline::compile_to_wat(source, None) {
+        Err(astrixa::pipeline::CompileError_::Type(errors)) => {
+            assert_eq!(errors.len(), 1, "expected one error, got {}", errors.len());
+            errors.into_iter().next().expect("one error")
+        }
+        Err(other) => panic!("the fixture should reach the type checker: {other}"),
+        Ok(_) => panic!("adding an int and a string should not compile"),
+    };
+
+    assert_eq!(
+        error.line, 3,
+        "the mistake is on line 3, inside `helper`; the call is on line 6. Got {}.",
+        error.line
+    );
+    assert_ne!(
+        error.line, 0,
+        "every type error reported line 0 before RFC 0006; this is the check that \
+         was missing while that was true"
+    );
 }

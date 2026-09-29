@@ -40,8 +40,8 @@ test, and the test asserts on behaviour rather than on a substring.
 ## Current status
 
 **Version:** 0.2.0-dev (pre-release)
-**Tests:** 296 compiler (268 integration in `compiler/tests/`, 28 unit in
-`compiler/src/`), 11 language server (6 differential against the compiler, 5
+**Tests:** 307 compiler (279 integration in `compiler/tests/`, 28 unit in
+`compiler/src/`), 12 language server (7 differential against the compiler, 5
 protocol), 26 CLI — every figure checked by
 `compiler/tests/docs_claims.rs`
 **CI:** 6 jobs — compiler, language server, CLI, runtime, VS Code extension,
@@ -431,45 +431,47 @@ What is honestly still not there:
 **6. Async**
 Only after 1–5, and only if a real workflow needs it. RFC 0002 is still Draft.
 
-**7. Type errors carry no line number** — the prerequisite for the editor being
-able to trust the compiler. RFC 0006 specifies the fix; see `rfcs/0006-source-spans.md`
+**7. Type errors carry no line number — fixed, and the editor still does not use it**
 
-`let y = 5  println(y)` reports `TypeError in file.ax:0`. **All 52 of them** are
-pushed with line 0 and column 0 — there is no site in the type checker that
-pushes a real position — because `CompileError` carries a position but the type
-checker works on an AST that has no positions at all: `ast.rs` has no span, line
-or column on any node. Parse errors have positions, because the parser still has
-the lexer; everything the checker finds does not.
+Every one of the 52 type errors reported line 0, and a 53rd in the module loader
+did too. `CompileError` has carried a `line` and a `column` since it was written;
+`ast.rs` had no position on any node, so nothing had one to fill in. Nothing
+checked either, which is why it survived five releases: there was no test
+anywhere — not in 296 compiler tests, 11 language server tests or the CLI — that
+read `CompileError::line`.
 
-The gap is narrower than it looks, which is worth recording before the work
-starts. The lexer *already* tracks `line` and `column` and updates them as it
-scans; `Token` is a bare enum and `next_token()` returns one, so the position is
-discarded at the earliest possible moment. Syntax errors are already correct —
-`let y = * 2` on line 3 reports line 3 — so the lexer needs no change at all.
-What is needed is a `Span` on `Expr`, the parser filling it in, and the 52 error
-sites reading it. That is 34 variants and 156 `Expr::` sites across the parser,
-the checker, lowering and the loader.
+RFC 0006 fixed it. `Expr`, `Stmt` and `Pattern` are now `{kind, span}`, the lexer
+records where each token started, and all 53 sites read a span. About 276
+mechanical edits across the parser, the type checker, lowering and the module
+loader. `compiler/tests/error_positions.rs` pins the lines, and each of its seven
+tests was checked by reverting the spans to see it fail.
 
-Worth fixing before the LSP, not after: the editor currently reports a *correct*
-line for a syntax error and no line for a type error, so it cannot be asked to
-degrade gracefully, and every type error a user sees in a terminal says line 0.
+Two things came out of it that were not the point:
 
-Two consequences, and the first is the worse one:
+- **The lexer already had the positions.** It tracks `line` and `column` as it
+  scans; `Token` is a bare enum and `next_token()` returned one, throwing them
+  away. Recording the token start in `next_token()` gives exact spans without
+  touching `Token` or its 142 use sites in the parser. A spanned token was the
+  obvious design and cost several times more for the same result.
+- **`peek_ahead` clones the lexer** rather than advancing it, so two tokens of
+  lookahead cannot move the real position. Nothing enforced that, and a parser
+  change that made it advance in place would have corrupted every span subtly —
+  wrong columns in exactly the programs that use record literals, with nothing to
+  blame it on. `compiler/tests/lexer_positions.rs` pins both invariants.
 
-- A CLI user gets `file.ax:0` for a type error, which says nothing about where to
-  look. The message is good — `'y' is not declared` names the mistake — and the
-  position is useless.
-- The editor cannot delegate. It cannot ask the compiler "where is this?" and
-  place a squiggle, so it does line-based pattern matching instead, and
-  `lsp/tests/differential.rs` exists to measure how far that drifts. Fixing the
-  position makes the LSP able to call the compiler for diagnostics and keep its
-  heuristics for what the compiler does not say.
+**What is still missing is the half that was the actual goal.** The editor does
+not call the type checker. `lsp/src/diagnostics.rs` re-implements a textual
+approximation of a few checks because there was nowhere to ask where a mistake
+was, and that reason is now gone — the positions exist and are tested. The
+editor has not been changed to use them, so a squiggle is still placed by
+`diagnostics.rs` and still not the compiler's line.
+`lsp/tests/differential.rs` has grown the location check its own module comment
+promised, and it is one-sided for exactly that reason: it checks the compiler's
+line and cannot yet compare it to the editor's.
 
-This is a change to the AST — a span on every expression and statement — and it
-touches the parser, the checker, lowering and every pass in between, so it wants
-an RFC rather than an afternoon. It is listed above `contract` because the editor
-is where a user meets the language, and an editor that cannot point at a mistake
-is a worse experience than no editor.
+That is the next piece of item 7, and it is smaller than what came before it.
+The editor delegating to the checker means deleting code from `diagnostics.rs`
+rather than adding it, which is the unusual direction for this repository.
 
 ---
 

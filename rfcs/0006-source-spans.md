@@ -46,7 +46,7 @@ TypeError in demo.ax:0
 negate the pointer
 ```
 
-The first mistake is on line 9 and the second on line 12. Both report line 0.
+The first mistake is on line 8 and the second on line 11. Both report line 0.
 
 Three separate things are wrong with that, and they get worse in the order a
 person meets them:
@@ -106,13 +106,19 @@ TypeError in totals.ax:0
 **After:**
 
 ```
-TypeError in totals.ax:6:16
-'+' requires two Int operands or two text operands, got Int and String
+TypeError in totals.ax:6
+cannot add Int and String (both operands must be Int or both must be String)
 ```
 
-Line 6 is `let total = count + name`, column 16 is the `+`. For a multi-line
-expression the span covers the whole expression rather than only the operator,
-which is what a squiggle should underline.
+Line 6 is `let total = count + name`. Note that the CLI prints the line and not
+the column: the column is carried for the language server, which needs it to
+place a squiggle, and nothing in the terminal output uses it yet.
+
+The column that *is* recorded is where the expression starts rather than where
+the operator is — 17, the `count`, not the `+` at 23. That is the "whole
+expression or just the operator" question below, settled on the whole
+expression, and `compiler/tests/error_positions.rs` pins it so the next reader
+who expects 23 finds a test explaining why it is 17.
 
 ## Reference-level Explanation
 
@@ -211,7 +217,15 @@ records that by reading `self.lexer.line`/`.column` after the sub-parser returns
 | `collect_records` | 1 | `Stmt::Struct` |
 | `resolve_record_refs` | 1 | **none** |
 
-The last one is a real exception and not an oversight. `pending_record_refs` is a
+There is a 53rd site, in `loader.rs` rather than the type checker, and it was
+found after this RFC was written: a name that looks imported but is exported by
+more than one module reported `0, 0` as well. It is fixed here for the same
+reason, and it is the one place where the *file* is still absent — `qualify_expr`
+is a free function and the filename lives on the loader, so passing it would touch
+about twenty call sites for one diagnostic. It reports line and column without a
+filename, which is the useful half rather than none of it.
+
+The last of the type checker's 52 is a real exception and not an oversight. `pending_record_refs` is a
 `Vec<(String, String)>` where the first element is a human-readable description,
 `format!("field '{name}.{field}'")`, pushed while checking a `Stmt::Struct`. It
 is a deferred check: the set of declared records is not known until every
@@ -354,10 +368,16 @@ new public shape on `Expr` is worth ten minutes of writing down.
 
 ## Unresolved Questions
 
-**Should a span cover the whole expression or just the operator?** Whole
-expression, on the reasoning that a squiggle under `count + name` is more useful
-than one under `+`. The compiler's messages name the operator, so there is a case
-for the tighter span. Not resolved; the wrapper makes either possible later.
+**Should a span cover the whole expression or just the operator?** **Resolved
+while implementing: the whole expression**, from the start of the left operand to
+the end of the right. A squiggle under `count + name` says which value is
+involved; one under `+` only says the addition is wrong, which the message
+already says. The counter-argument — that the messages name the operator, so the
+operator is the thing being complained about — has real force, and the wrapper
+makes it a one-line change if the language server's squiggles turn out to want
+it. `compiler/tests/error_positions.rs` pins the current choice with a comment
+explaining it, because a reader checking the implementation would otherwise
+reasonably expect the operator's column and go looking for a bug.
 
 **What about the 52nd error site — should `pending_record_refs` carry a span, or
 should record resolution move earlier so the node is still in scope?** Carrying a

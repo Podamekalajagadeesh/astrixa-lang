@@ -1,5 +1,49 @@
 use crate::types::Type;
 
+/// A place in a source file, 1-based.
+///
+/// 1-based because that is what a person reading `file.ax:9:16` counts, and every
+/// diagnostic in this compiler is read by a person.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Pos {
+    pub line: usize,
+    pub column: usize,
+}
+
+/// A range in a source file, `start` inclusive and `end` exclusive.
+///
+/// `end` is the position just past the last character, so `end - start` is a
+/// length and adjacent spans tile rather than overlap.
+///
+/// `Default` is line 0, column 0 — the position this compiler used to report for
+/// every type error, and what a synthesised node gets. That is a deliberate
+/// lesser evil against `Option<Span>`: with an `Option`, a consumer that forgets
+/// to handle absence gets a type error at build time, and with `Default` it gets
+/// a diagnostic that points at the top of the file, which is exactly the bug
+/// RFC 0006 fixes. A missing span should look like a missing span, and a line 0
+/// does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Span {
+    pub start: Pos,
+    pub end: Pos,
+}
+
+impl Span {
+    /// A zero-width span at one position, used where only a point is known.
+    pub fn at(pos: Pos) -> Self {
+        Span {
+            start: pos,
+            end: pos,
+        }
+    }
+}
+
+impl From<Pos> for Span {
+    fn from(pos: Pos) -> Self {
+        Span::at(pos)
+    }
+}
+
 // STEP 49: Module structure
 #[derive(Debug, Clone)]
 pub struct Module {
@@ -8,8 +52,26 @@ pub struct Module {
     pub statements: Vec<Stmt>,
 }
 
+/// An expression: a kind, and where it was written.
+///
+/// The wrapper is what RFC 0006 asks for. `Expr` was an enum, which left nowhere
+/// to put a position, and every one of the 52 type errors reported line 0 as a
+/// result. `ExprKind` is the enum that used to be `Expr`, unchanged.
 #[derive(Debug, Clone)]
-pub enum Expr {
+pub struct Expr {
+    pub kind: ExprKind,
+    pub span: Span,
+}
+
+impl Expr {
+    /// An expression at a known span.
+    pub fn new(kind: ExprKind, span: Span) -> Self {
+        Expr { kind, span }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum ExprKind {
     Number(i64),
     Float(f64),
     Bool(bool),
@@ -79,8 +141,21 @@ pub struct MatchArm {
 }
 
 /// Pattern for match expressions
+/// A match pattern: a kind, and where it was written.
 #[derive(Debug, Clone)]
-pub enum Pattern {
+pub struct Pattern {
+    pub kind: PatternKind,
+    pub span: Span,
+}
+
+impl Pattern {
+    pub fn new(kind: PatternKind, span: Span) -> Self {
+        Pattern { kind, span }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum PatternKind {
     Wildcard,
     Literal(Expr),
     Variable(String),
@@ -97,8 +172,26 @@ pub struct Param {
     pub ty: Option<Type>,
 }
 
+/// A statement: a kind, and where it was written.
+///
+/// Same shape as `Expr`, and for the same reason. Fifteen of the 52 type-error
+/// sites are reported from `check_stmt`, so leaving `Stmt` without a span would
+/// fix the expression errors and leave the statement ones at line 0 — a fix that
+/// cannot be told apart from no fix by someone hitting one.
 #[derive(Debug, Clone)]
-pub enum Stmt {
+pub struct Stmt {
+    pub kind: StmtKind,
+    pub span: Span,
+}
+
+impl Stmt {
+    pub fn new(kind: StmtKind, span: Span) -> Self {
+        Stmt { kind, span }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum StmtKind {
     Import(String), // STEP 49: import module_name
 
     /// `struct Name { field: type, ... }`

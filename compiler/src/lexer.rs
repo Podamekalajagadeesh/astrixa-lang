@@ -1,3 +1,4 @@
+use crate::ast::Pos;
 use crate::token::Token;
 
 /// Turns source into tokens.
@@ -11,6 +12,21 @@ pub struct Lexer {
     position: usize,
     pub line: usize,
     pub column: usize,
+    /// Where the token returned by the most recent `next_token` began.
+    ///
+    /// Set immediately after `skip_whitespace` and before the token's first
+    /// character is read, which is the whole contract: once `next_token` returns,
+    /// this is the start of the token it returned. The parser reads it to fill in
+    /// an AST span, and it is one field rather than a spanned `Token` so that
+    /// `Token` stays a bare enum and its 52 variants and 142 use sites in the
+    /// parser do not move. See RFC 0006.
+    ///
+    /// `skip_whitespace` has to be skipped *first*. After a token is read,
+    /// `line`/`column` describe the character just past it, and the next
+    /// `next_token` advances past whatever whitespace follows — so those two
+    /// fields are the start of the next token plus its leading whitespace, and a
+    /// column read from them drifts by the width of that whitespace.
+    pub token_start: Pos,
 }
 
 impl Lexer {
@@ -20,11 +36,16 @@ impl Lexer {
             position: 0,
             line: 1,
             column: 1,
+            token_start: Pos { line: 1, column: 1 },
         }
     }
 
     pub fn next_token(&mut self) -> Token {
         self.skip_whitespace();
+        self.token_start = Pos {
+            line: self.line,
+            column: self.column,
+        };
 
         if self.position >= self.input.len() {
             return Token::Eof;

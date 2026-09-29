@@ -80,7 +80,7 @@ fn compile_with_modules(input_file: &str, output_file: &str) -> Result<(), Strin
     let mut imported_modules = Vec::new();
 
     for stmt in &main_ast {
-        if let ast::Stmt::Import(module_name) = stmt {
+        if let ast::StmtKind::Import(module_name) = &stmt.kind {
             println!("📦 Loading module: {}", module_name);
 
             let module = loader.load_module(module_name).map_err(|e| {
@@ -110,7 +110,7 @@ fn compile_with_modules(input_file: &str, output_file: &str) -> Result<(), Strin
     for module_stmts in all_modules {
         for stmt in module_stmts {
             // Skip import statements (already processed)
-            if !matches!(stmt, ast::Stmt::Import(_)) {
+            if !matches!(stmt.kind, ast::StmtKind::Import(_)) {
                 combined_ast.push(stmt);
             }
         }
