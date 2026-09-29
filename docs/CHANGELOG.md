@@ -274,6 +274,24 @@ None (initial release)
   delegate, so a squiggle is still placed by the editor and is still not the
   compiler's line. `lsp/tests/differential.rs` has grown the location check its
   own module comment promised, one-sided for that reason.
+- **Repeated diagnostics are grouped instead of listed.** `tests/ai_test.ax` calls
+  two non-existent functions on six lines each, and the compiler reported twelve
+  errors for one mistake made twelve times. They are now two, each naming the
+  other five lines:
+
+  ```
+  TypeError in tests/ai_test.ax:7
+  no function named 'ai.model'. ...
+    and 2 more on lines: 10, 13
+  ```
+
+  **Grouping, not deduplication.** Deduplicating would show one error and drop
+  five lines; the user would fix the first call, rebuild, and be told about the
+  second — the one thing a compiler must not make a user do. A message occurring
+  once is byte-identical to before, so nothing downstream can change, and
+  `compiler/tests/error_grouping.rs` checks that directly as well as checking
+  that every line is still named.
+
 - **Every markdown file is now checked against the language it documents.**
   `compiler/tests/docs_builtins.rs` reads all 32 of them and fails on a fenced
   `astrixa` block that shows a call to a function which does not exist, asking

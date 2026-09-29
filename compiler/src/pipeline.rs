@@ -27,9 +27,19 @@ impl std::fmt::Display for CompileError_ {
         match self {
             CompileError_::Parse(e) => write!(f, "{e}"),
             CompileError_::Type(errors) => {
-                let joined = errors
+                // Grouped, so twelve copies of two messages read as two errors
+                // with the lines named rather than as twelve lines of output.
+                //
+                // The grouping adds a continuation to a *repeated* message and
+                // changes nothing for a message that occurs once, so a program
+                // with one error prints exactly what it printed before.
+                let joined = crate::error::group_by_message(errors)
                     .iter()
-                    .map(|e| e.to_string())
+                    .map(|group| {
+                        let mut text = group.first.to_string();
+                        text.push_str(&group.continuation());
+                        text
+                    })
                     .collect::<Vec<_>>()
                     .join("\n");
                 write!(f, "{joined}")

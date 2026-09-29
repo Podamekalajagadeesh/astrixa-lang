@@ -71,7 +71,24 @@ impl DiagnosticsEngine {
             Err(CompileError_::Parse(error)) => return vec![from_compile_error(&error)],
         };
 
-        errors.iter().map(from_compile_error).collect()
+        // **Grouped, and the continuation goes in the message.** Six calls to a
+        // missing function on six lines are one mistake made six times, and six
+        // squiggles for it is six times the work of finding them. Grouping puts
+        // one squiggle on the first line and names the rest in the text, so nothing
+        // is hidden — a user who fixes the first and rebuilds finds the second.
+        //
+        // Dedupication would be wrong here, not just noisier: it would drop the
+        // other five lines entirely, and the user would fix one call, rebuild, and
+        // be told about the next one. A squiggle that says where else to look is
+        // worth more than six squiggles that say the same thing.
+        astrixa::error::group_by_message(&errors)
+            .iter()
+            .map(|group| {
+                let mut diagnostic = from_compile_error(&group.first);
+                diagnostic.message.push_str(&group.continuation());
+                diagnostic
+            })
+            .collect()
     }
 
     /// Check document for errors and send diagnostics to client

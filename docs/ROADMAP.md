@@ -40,7 +40,7 @@ test, and the test asserts on behaviour rather than on a substring.
 ## Current status
 
 **Version:** 0.2.0-dev (pre-release)
-**Tests:** 308 compiler (280 integration in `compiler/tests/`, 28 unit in
+**Tests:** 313 compiler (285 integration in `compiler/tests/`, 28 unit in
 `compiler/src/`), 16 language server (11 differential against the compiler, 5
 protocol), 26 CLI — every figure checked by
 `compiler/tests/docs_claims.rs`
@@ -506,6 +506,20 @@ writes it — and the unclosed-string message was suppressed by a `retain` predi
 written backwards. So the editor is authoritative on explanation and advice, the
 compiler on verdict and position, and a text rule that only adds advice fails
 safe.
+
+**Repeated errors are grouped, and none is hidden.** `tests/ai_test.ax` calls two
+non-existent functions on six lines each: twelve diagnostics for one mistake made
+twelve times. They are now two, each naming where else it occurs. Grouping rather
+than deduplicating is the whole point — dropping the other five lines would mean a
+user fixed one call, rebuilt, and heard about the next one. A message occurring
+once is unchanged, so a single-error program prints exactly what it printed before.
+
+**There is no error cascade to suppress, which was worth checking rather than
+assuming.** Every rule here is guarded by `Type::Unknown` propagation, so
+`let y = zzz + 1` with `zzz` undeclared reports one error and not two: the operand
+type comes back `Unknown` and the operator's arm returns without complaining. The
+two errors `test_floats.ax` produces are two different operators on two different
+lines, not a cascade — an earlier reading of them as one was wrong.
 
 **What is still not done.** The editor delegates for *errors*; its own rules still
 fire alongside for hints, and the two are combined by four rules in `merge` that
