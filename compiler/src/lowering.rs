@@ -150,6 +150,37 @@ impl LowerCtx {
         self.locals.get(name).copied()
     }
 
+    /// Bind `name` to a fresh slot, returning the new slot and what the name
+    /// was bound to before.
+    ///
+    /// A `match` arm's variable pattern is the one binding whose scope is the
+    /// arm and not the whole function. The name map is one flat table keyed by
+    /// name, so binding it the way `let` does rebinds the name for every
+    /// statement after the match as well — `let x = 1  match x { x => 2 }  x`
+    /// would read the pattern's slot, and a pattern that shadowed an unrelated
+    /// name would read whatever the pattern bound instead.
+    ///
+    /// The caller puts the previous binding back with [`LowerCtx::unshadow`]
+    /// once the arm body has been lowered. A prior of `None` means the name was
+    /// not bound at all, which is what `unshadow` removes again.
+    pub fn shadow(&mut self, name: String) -> (u32, Option<u32>) {
+        let prior = self.locals.get(&name).copied();
+        let slot = self.alloc(name);
+        (slot, prior)
+    }
+
+    /// Put `name` back the way [`LowerCtx::shadow`] found it.
+    pub fn unshadow(&mut self, name: &str, prior: Option<u32>) {
+        match prior {
+            Some(slot) => {
+                self.locals.insert(name.to_string(), slot);
+            }
+            None => {
+                self.locals.remove(name);
+            }
+        }
+    }
+
     /// Number of scratch slots to reserve at the end of the function.
     ///
     /// Codegen computes the indices of its scratch locals as `local_count - 5`,
@@ -270,10 +301,21 @@ fn lower_function(
     //
     // `StoreField` needs the value one of these too, for the same reason: the
     // value is on top of the address and `i32.store` wants the address on top.
+    //
+    // `LoadElem` is here for a different reason: it has to hold the base and the
+    // index still long enough to read the length out of the header and compare,
+    // which is what the bounds check does. Without it in this list a function
+    // that only ever *reads* an element would reserve none of these, and codegen
+    // would still compute its scratch indices as `local_count - 5` - landing on
+    // the function's own variable slots and clobbering them.
     if function.instructions.iter().any(|i| {
         matches!(
             i,
-            IRInstr::StoreElem | IRInstr::Dup | IRInstr::NewArray | IRInstr::StoreField { .. }
+            IRInstr::StoreElem
+                | IRInstr::LoadElem
+                | IRInstr::Dup
+                | IRInstr::NewArray
+                | IRInstr::StoreField { .. }
         )
     }) {
         for _ in 0..LowerCtx::SCRATCH_SLOTS {
@@ -325,8 +367,19 @@ fn lower_statement(stmt: &Stmt, function: &mut IRFunction, ctx: &mut LowerCtx) {
 
         StmtKind::Expression(expr) => {
             lower_expression(expr, function, ctx);
-            // Don't emit Pop - let the WASM codegen decide whether to drop based on context
-            // In most cases, expression statements don't have their result used
+            // An `if` is a bare `if` with no result type, so its body has to
+            // leave the operand stack exactly as it found it. The void builtins
+            // do; everything else in the language pushes one value, and the only
+            // instruction that takes it away is `Pop` — which lowering never
+            // emitted, so `if c { helper(1) }` assembled a module the validator
+            // rejected with "expected 0 elements on the stack for fallthru".
+            //
+            // A value at the top level of a function is tolerated by `return`
+            // and inside a `loop` is discarded by the back edge, which is why
+            // this was invisible until it sat inside an `if`.
+            if ctx.leaves_value(expr) {
+                function.add_instruction(IRInstr::Pop);
+            }
         }
         StmtKind::Let { name, value, .. } => {
             // Allocate a new local variable slot
@@ -432,7 +485,34 @@ fn lower_statement(stmt: &Stmt, function: &mut IRFunction, ctx: &mut LowerCtx) {
         }
         StmtKind::Return(expr) => {
             // STEP 46: Lower return statement
-            lower_expression(expr, function, ctx);
+            //
+            // A bare `return` has nothing to evaluate and arrives here with no
+            // expression at all. The padding below is emitted for it, and it is
+            // not a fabricated *result*: every generated function is declared
+            // `(result i32)`, so a `return` with an empty stack is a module the
+            // validator rejects. The zero is the same one `return println(1)`
+            // already gets for a void call and the same one `lower_function`
+            // appends to a body that falls off its end — a value nothing reads,
+            // because the checker refuses a bare `return` against a declared
+            // non-void type before anything is emitted.
+            let leaves_value = match expr {
+                None => false,
+                Some(expr) => {
+                    lower_expression(expr, function, ctx);
+                    // A void builtin leaves the stack as it found it, but every
+                    // generated function is declared `(result i32)` — so `return
+                    // println(1)` reached the validator as a `return` with nothing
+                    // to return. The zero a void function hands back anyway (the
+                    // same one `lower_function` appends when a body falls off its
+                    // end) is what this returns. The checker's job is to refuse a
+                    // *value* the backend cannot represent; a void expression in
+                    // return position is representable and stays accepted.
+                    ctx.leaves_value(expr)
+                }
+            };
+            if !leaves_value {
+                function.add_instruction(IRInstr::LoadConstInt(0));
+            }
             function.add_instruction(IRInstr::Return);
         }
         StmtKind::Panic(expr) => {
@@ -494,9 +574,15 @@ fn lower_statement(stmt: &Stmt, function: &mut IRFunction, ctx: &mut LowerCtx) {
 ///
 /// `None` means "not a print call", in which case the caller lowers it normally.
 fn print_host_import(name: &str, arg: Option<&Expr>, ctx: &LowerCtx) -> Option<&'static str> {
-    let (str_import, int_import, host_import) = match name {
-        "print" => ("print", "print_int", "print_cstr"),
-        "println" => ("println", "println_int", "println_cstr"),
+    // Two imports, not three. `print` and `println` each reach the runtime as
+    // either "a number" or "a pointer to NUL-terminated bytes", and since RFC 0009
+    // every text value is the pointer: a literal is stored NUL-terminated in the
+    // data section and a host builtin returns a pointer to a NUL-terminated
+    // buffer. The `print_str`/`print_cstr` pair this replaces existed only to serve
+    // two representations of the same thing.
+    let (text_import, int_import) = match name {
+        "print" => ("print_text", "print_int"),
+        "println" => ("println_text", "println_int"),
         _ => return None,
     };
 
@@ -505,53 +591,34 @@ fn print_host_import(name: &str, arg: Option<&Expr>, ctx: &LowerCtx) -> Option<&
         {
             // `Bool` for the same reason as `Int`: a true is `i32.const 1`, so the
             // one-value import matches the value the compiler already produces.
-            // Without it this fell to the two-value text import and
-            // `println(flag)` produced a module that failed validation with one
-            // value on the stack.
+            // Without it this fell to the text import and `println(flag)` produced a
+            // module that failed validation with one value on the stack.
             crate::types::Type::Int | crate::types::Type::Bool => Some(int_import),
-            // The host handed back an address rather than a (ptr, len) pair,
-            // so the print has to pass that address on its own and let the
-            // runtime read to the NUL terminator.
-            crate::types::Type::HostString => Some(host_import),
-            // No type information, or a literal string: keep the historical
-            // two-value import.
-            _ => Some(str_import),
+            // Anything else is text. An unknown type lands here too, which is the
+            // one guess left in this function: an unannotated parameter reaches
+            // codegen as `Int` or as whatever its callers pinned it to, and a
+            // name the checker never saw is more likely text than a number.
+            _ => Some(text_import),
         },
-        None => Some(str_import),
+        None => Some(text_import),
     }
 }
 
-/// Push a text operand onto the stack as a `(ptr, len)` pair, whichever shape
-/// it has in the source.
+/// Push a text operand onto the stack as a single pointer.
 ///
-/// A literal already is a pair. A host string is a bare pointer to a
-/// NUL-terminated buffer, so its length has to be asked for; `len` consumes the
-/// pointer it is given, so the pointer goes through a temporary and is pushed
-/// twice. Returns false for a non-text operand, which the caller treats as "not
-/// a text comparison".
+/// This used to push a `(ptr, len)` pair, and a host string was the case that
+/// needed work: it is a bare pointer, so its length had to be asked for with `len`,
+/// stored to a temporary and pushed alongside. Since RFC 0009 a literal is stored
+/// NUL-terminated too, so both are one pointer and there is nothing to materialise.
+///
+/// Returns false for a non-text operand, which the caller treats as "not a text
+/// comparison".
 fn lower_text_operand(expr: &Expr, function: &mut IRFunction, ctx: &mut LowerCtx) -> bool {
-    match crate::typechecker::infer_type_in(&ctx.types, ctx.scope.as_deref(), expr) {
-        crate::types::Type::String => {
-            lower_expression(expr, function, ctx);
-            true
-        }
-        crate::types::Type::HostString => {
-            let ptr_slot = ctx.alloc_temp("text_ptr");
-            let len_slot = ctx.alloc_temp("text_len");
-
-            lower_expression(expr, function, ctx);
-            function.add_instruction(IRInstr::StoreLocal(ptr_slot));
-            function.add_instruction(IRInstr::LoadLocal(ptr_slot));
-            function.add_instruction(IRInstr::CallStd("len".to_string()));
-            function.add_instruction(IRInstr::StoreLocal(len_slot));
-
-            // (ptr, len), in the order `string_eq` declares them.
-            function.add_instruction(IRInstr::LoadLocal(ptr_slot));
-            function.add_instruction(IRInstr::LoadLocal(len_slot));
-            true
-        }
-        _ => false,
+    if !crate::typechecker::infer_type_in(&ctx.types, ctx.scope.as_deref(), expr).is_text() {
+        return false;
     }
+    lower_expression(expr, function, ctx);
+    true
 }
 
 /// Lower `left`/`right` as a text comparison, leaving a 1/0 equality flag.
@@ -713,7 +780,7 @@ fn lower_expression(expr: &Expr, function: &mut IRFunction, ctx: &mut LowerCtx) 
                 if let Some(arg) = args.first() {
                     let arg_type =
                         crate::typechecker::infer_type_in(&ctx.types, ctx.scope.as_deref(), arg);
-                    if arg_type == crate::types::Type::Array {
+                    if arg_type.is_array() {
                         lower_expression(arg, function, ctx);
                         function.add_instruction(IRInstr::ArrayLen);
                         return;
@@ -726,9 +793,9 @@ fn lower_expression(expr: &Expr, function: &mut IRFunction, ctx: &mut LowerCtx) 
                 lower_expression(arg, function, ctx);
             }
 
-            // `print`/`println` reach the host as two different imports: a
-            // string is a (ptr, len) pair, an integer is a single value. Pick
-            // the import from the argument type so the operand stack matches
+            // `print`/`println` reach the host as two different imports: text is
+            // a pointer to NUL-terminated bytes, an integer is a single value.
+            // Pick the import from the argument type so the operand stack matches
             // the declared signature.
             if let Some(host) = print_host_import(name, args.first(), ctx) {
                 function.add_instruction(IRInstr::CallStd(host.to_string()));
@@ -965,8 +1032,39 @@ fn lower_expression(expr: &Expr, function: &mut IRFunction, ctx: &mut LowerCtx) 
                 match &arm.pattern.kind {
                     // A catch-all arm needs no condition and terminates the
                     // chain; any arms after it are unreachable.
-                    PatternKind::Wildcard | PatternKind::Variable(_) => {
+                    PatternKind::Wildcard => {
                         lower_arm_result(arm, function, ctx, result_slot);
+                        break;
+                    }
+                    // The same catch-all, and it also binds: the name is the
+                    // scrutinee, so the body's reads of it have somewhere to
+                    // read from.
+                    //
+                    // The binding was missing, which meant the type checker
+                    // registered the name (see the `Variable` arm in its
+                    // `check_expr`) and lowering never did. The body then
+                    // emitted a `local.get` for a slot that did not exist, so
+                    // `match 5 { n => n + 1 }` built successfully and failed
+                    // afterwards with "undefined local variable `$n`" - an
+                    // error naming a compiler-generated local, after a build
+                    // that had said the program was fine.
+                    //
+                    // A fresh slot, rather than the scrutinee's own: the
+                    // scrutinee stays in its temporary for the comparisons the
+                    // literal arms above made, and rebinding it would put a
+                    // name on a slot the compiler still calls `scrutinee`.
+                    //
+                    // The binding belongs to the arm alone, so it is put back
+                    // afterwards. Leaving it would rebind the name for every
+                    // statement after the match, which is how a pattern that
+                    // shadowed an outer `x` went on to make `println(x)` read
+                    // the pattern's slot.
+                    PatternKind::Variable(name) => {
+                        let (slot, prior) = ctx.shadow(name.clone());
+                        function.add_instruction(IRInstr::LoadLocal(scrutinee_slot));
+                        function.add_instruction(IRInstr::StoreLocal(slot));
+                        lower_arm_result(arm, function, ctx, result_slot);
+                        ctx.unshadow(name, prior);
                         break;
                     }
                     PatternKind::Literal(pattern_expr) => {

@@ -3,25 +3,36 @@ pub enum Type {
     Int,
     Float,
     Bool,
+    /// A string: one `i32` pointing at NUL-terminated bytes in linear memory.
+    ///
+    /// One representation, at rest, in a variable, in a parameter and in a return
+    /// value. That is the whole of RFC 0009, and it is why there is no second text
+    /// type here any more: a literal is materialised NUL-terminated in the data
+    /// section (`codegen/wasm.rs`), so its address is a complete string and a host
+    /// builtin returning a pointer to a NUL-terminated buffer produces the same
+    /// shape. The two used to be `String` and `HostString` — a `(ptr, len)` pair and
+    /// a lone pointer — and the pair could not be stored anywhere, so every value
+    /// typed `String` that was not a literal supplied one value where the type
+    /// claimed two.
+    ///
+    /// `(ptr, len)` still exists, but as a lowering detail: the host builtins that
+    /// want a length are handed one, materialised on the stack and never stored.
     String,
-    /// A string that already lives in the host's linear memory, referenced by a
-    /// single pointer to a NUL-terminated byte sequence.
+    /// An array of one element type, referenced by the address of its header.
     ///
-    /// `String` and this are both "text" to a reader, but they are not
-    /// interchangeable at the machine level. A `String` literal is materialised
-    /// by the compiler as a `(ptr, len)` pair, so it is passed to the host as
-    /// two `i32`s. A host function such as `ai.generate` returns one `i32`
-    /// address and nothing else, so passing that value to a `(ptr, len)` import
-    /// would leave the operand stack one value short and produce a module that
-    /// fails WebAssembly validation. Keeping them apart lets lowering choose an
-    /// import that matches the representation.
-    HostString,
-    /// An array of integers, referenced by the address of its header.
+    /// The element type is carried rather than assumed, which is RFC 0010: an
+    /// index reads out the element type, so `println(a[0])` picks the host import
+    /// that matches what was stored instead of always picking the integer one.
+    /// `Int` and `String` are what a literal may contain, and both are one `i32`
+    /// in a slot — a pointer is an integer wide, so the representation never
+    /// changed; only what the checker knows about it did.
     ///
-    /// Integers only, and that is a limit of the language rather than a choice:
-    /// a string is compiled to a `(ptr, len)` pair, and a local or an element
-    /// holds one slot, so there is no representation for text in an array yet.
-    Array,
+    /// `Unknown` as the element type means *this array's elements are not pinned
+    /// by anything*: a literal with nothing in it, which is the only way to get
+    /// one — an `array` annotation is an array of `Int`. Reading such an array is
+    /// a compile error rather than a guess — see `typechecker.rs`, the
+    /// `ExprKind::Index` arm.
+    Array(Box<Type>),
     /// A declared record, referenced by the address of its first field.
     ///
     /// Carrying the name makes this nominal: two declarations with identical
@@ -30,18 +41,46 @@ pub enum Type {
     ///
     /// One slot however many fields it has, which is what lets a record cross a
     /// function boundary, be stored in a local, and be an array element without
-    /// any change to the calling convention. Its *fields* are still one slot
-    /// each, so a field cannot hold text - a `(ptr, len)` pair is two values and
-    /// a field is one. See RFC 0004.
+    /// any change to the calling convention — and what lets a field hold text:
+    /// a field is one slot and RFC 0009 made a string one pointer. The refusal
+    /// that said otherwise cited a `(ptr, len)` pair, which RFC 0009 deleted;
+    /// RFC 0010 removed the line that outlived it. See RFC 0004 for the record
+    /// and RFC 0009 for the representation.
     Record(String),
     Void,
     Unknown,
 }
 
 impl Type {
-    /// Whether this is a string type in any of the two representations.
+    /// Whether this is a text type.
+    ///
+    /// One case rather than two since RFC 0009. It was `matches!(self, Type::String
+    /// | Type::HostString)` for as long as both existed, and every caller had to
+    /// know which of the two it had before it could pick an import.
     pub fn is_text(&self) -> bool {
-        matches!(self, Type::String | Type::HostString)
+        matches!(self, Type::String)
+    }
+
+    /// Whether this is an array, whatever its elements are.
+    ///
+    /// Every "is this an array?" question asks here rather than comparing with
+    /// `Type::Array`, which now carries an element type and so compares unequal
+    /// to any array with a different one. An `array` annotation is an array of
+    /// `Int` and still answers true.
+    pub fn is_array(&self) -> bool {
+        matches!(self, Type::Array(_))
+    }
+
+    /// The element type of an array, or `None` if this is not an array.
+    ///
+    /// The element type itself may be `Unknown` — that is an array whose
+    /// elements nothing has pinned, and the caller decides what to do about it
+    /// (an index refuses; a pass-through accepts).
+    pub fn element(&self) -> Option<&Type> {
+        match self {
+            Type::Array(element) => Some(element),
+            _ => None,
+        }
     }
 
     /// The name this type is written with in source, or `None` for a type a
@@ -54,8 +93,8 @@ impl Type {
             Type::Int => Some("Int"),
             Type::Float => Some("Float"),
             Type::Bool => Some("Bool"),
-            Type::String | Type::HostString => Some("String"),
-            Type::Array => Some("Array"),
+            Type::String => Some("String"),
+            Type::Array(_) => Some("Array"),
             Type::Record(name) => Some(name),
             Type::Void => Some("Void"),
             Type::Unknown => None,
@@ -78,7 +117,14 @@ impl Type {
             "float" => Some(Type::Float),
             "bool" => Some(Type::Bool),
             "string" => Some(Type::String),
-            "array" => Some(Type::Array),
+            // An array of integers. That is what every array in this language
+            // was for as long as the annotation has existed, so `array` means
+            // what it has always meant rather than becoming a type nothing can
+            // index. A text array is passed to a parameter left unannotated,
+            // where the call sites say what arrives — and passing one where
+            // `array` is written is a type error naming both element types,
+            // rather than a body that prints a pointer as a number.
+            "array" => Some(Type::Array(Box::new(Type::Int))),
             _ => None,
         }
     }

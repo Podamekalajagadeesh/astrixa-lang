@@ -94,31 +94,47 @@ async function run() {
         return new Uint8Array(memory.buffer);
     }
 
-    function readText(ptr, len) {
-        return new TextDecoder().decode(requireMemory().subarray(ptr, ptr + len));
-    }
-
-    // Where the next host-written string goes, as a bump cursor past the end of
-    // the program's own data. A fixed offset would let a second builtin call
-    // overwrite the first call's result.
+    // Where the next host-written string goes. The module exports its own bump
+    // allocator as `__alloc`, and that export is the single authority over the
+    // heap: the host used to keep a second cursor starting at the end of
+    // linear memory while the module's allocator started after the static data
+    // and grew upward through the same memory, so after enough array or record
+    // allocations the module heap walked into the host's region and overwrote
+    // live host strings - which then printed as empty text. Asking the module
+    // for the block removes the second cursor entirely. The cursor below
+    // survives only as a fallback for modules compiled before the export
+    // existed; it cannot be made safe against a module that allocates, but a
+    // pre-export module that never allocates still runs.
     let hostCursor = 0;
+    let moduleAlloc = null;
 
     // Hand a string back the way the AI and Web3 builtins do: one pointer to a
     // NUL-terminated buffer, and nothing else.
     function allocHostString(text) {
         const bytes = Buffer.from(text, 'utf-8');
         const needed = bytes.length + 1;
-        if (hostCursor === 0) {
-            hostCursor = requireMemory().length;
+        let ptr;
+        if (moduleAlloc) {
+            // Call first, take the view after: `__alloc` may grow memory, and
+            // growth detaches every view of the old buffer.
+            ptr = moduleAlloc(needed);
+            if (ptr + needed > memory.buffer.byteLength) {
+                throw new Error('__alloc returned an out-of-bounds pointer: ' + ptr);
+            }
+        } else {
+            if (hostCursor === 0) {
+                hostCursor = requireMemory().length;
+            }
+            if (hostCursor + needed > memory.buffer.byteLength) {
+                const shortfall = hostCursor + needed - memory.buffer.byteLength;
+                memory.grow(Math.ceil(shortfall / 65536));
+            }
+            ptr = hostCursor;
+            hostCursor += needed;
         }
-        if (hostCursor + needed > memory.buffer.byteLength) {
-            const shortfall = hostCursor + needed - memory.buffer.byteLength;
-            memory.grow(Math.ceil(shortfall / 65536));
-        }
-        const ptr = hostCursor;
-        new Uint8Array(memory.buffer, ptr, needed).set(bytes);
-        new Uint8Array(memory.buffer, ptr + bytes.length, 1)[0] = 0;
-        hostCursor += needed;
+        const view = new Uint8Array(memory.buffer, ptr, needed);
+        view.set(bytes);
+        view[bytes.length] = 0;
         return ptr;
     }
 
@@ -135,17 +151,47 @@ async function run() {
 
     const imports = {
         env: {
-            print_str: (ptr, len) => process.stdout.write(readText(ptr, len)),
-            println_str: (ptr, len) => console.log(readText(ptr, len)),
+            // Every text builtin below takes one pointer to NUL-terminated
+            // bytes, which is what the compiler emits since RFC 0009. The
+            // `(ptr, len)` pair these replaced is gone from codegen, so a host
+            // that still declared it had no matching import to satisfy.
+            print_text: (ptr) => process.stdout.write(readCString(ptr)),
+            println_text: (ptr) => console.log(readCString(ptr)),
             print_int: (value) => process.stdout.write(String(value)),
             println_int: (value) => console.log(String(value)),
-            print_cstr: (ptr) => process.stdout.write(readCString(ptr)),
-            println_cstr: (ptr) => console.log(readCString(ptr)),
-            len: (ptr) => readCString(ptr).length,
-            string_eq: (aPtr, aLen, bPtr, bLen) =>
-                readText(aPtr, aLen) === readText(bPtr, bLen) ? 1 : 0,
-            panic: (ptr, len) => {
-                throw new Error('Panic: ' + readText(ptr, len));
+
+            // Bytes to the terminator, not the length of the decoded string:
+            // a UTF-8 string reaches the module as bytes, and
+            // `readCString(ptr).length` counts UTF-16 code units, so "é" came
+            // out as 1 instead of 2. `runtime/run.js` scans for the same
+            // reason, and the two have to agree.
+            len: (ptr) => {
+                const bytes = requireMemory();
+                if (ptr < 0 || ptr >= bytes.length) {
+                    return 0;
+                }
+                let end = ptr;
+                while (end < bytes.length && bytes[end] !== 0) {
+                    end += 1;
+                }
+                return end - ptr;
+            },
+            string_eq: (aPtr, bPtr) =>
+                readCString(aPtr) === readCString(bPtr) ? 1 : 0,
+            panic: (ptr) => {
+                throw new Error('Panic: ' + readCString(ptr));
+            },
+
+            // RFC 0011 §5.1 added `exit` to the portable CORE surface. The
+            // same behaviour as `runtime/run.js`: the code the program asked
+            // for becomes the process's exit code, and the process ends, so
+            // nothing the module placed after the call runs. Before this
+            // import existed a program that called `exit` died at
+            // instantiation with a LinkError naming an import the compiler
+            // accepts and this runner did not provide.
+            exit: (code) => {
+                console.log(`\n🔚 Program exited with code: ${code}`);
+                process.exit(code);
             },
 
             // The AI builtins. These are the local, deterministic answers, and
@@ -154,15 +200,17 @@ async function run() {
             // match the runtimes in `runtime/run.js` so the same program behaves
             // the same way under either. `node runtime/run.js` is the one to use
             // when the answer should come from a real provider.
-            ai_generate: (ptr, len) => allocHostString(
-                '[AI Generated] Response to: ' + readText(ptr, len)),
-            ai_classify: (ptr, len) => {
-                const text = readText(ptr, len);
+            //
+            // One pointer each, as every other text builtin takes.
+            ai_generate: (ptr) => allocHostString(
+                '[AI Generated] Response to: ' + readCString(ptr)),
+            ai_classify: (ptr) => {
+                const text = readCString(ptr);
                 console.log('[AI Classify] ' + text + ' -> positive');
                 return allocHostString('positive');
             },
-            ai_embed: (ptr, len) => {
-                console.log('[AI Embed] ' + readText(ptr, len));
+            ai_embed: (ptr) => {
+                console.log('[AI Embed] ' + readCString(ptr));
                 return allocHostString('[0.1, 0.2, 0.3, ...]');
             },
         },
@@ -176,6 +224,15 @@ async function run() {
 
         const instantiated = await WebAssembly.instantiate(buffer, imports);
         memory = instantiated.instance.exports.memory;
+
+        // The module's own allocator, if it exports one (every module compiled
+        // since the shared-heap fix does). Host strings are allocated through
+        // it, so they land in the same bump sequence as arrays and records
+        // rather than in a second region the module heap can grow into.
+        moduleAlloc =
+            typeof instantiated.instance.exports.__alloc === 'function'
+                ? instantiated.instance.exports.__alloc
+                : null;
 
         const main = instantiated.instance.exports.main;
         if (typeof main !== 'function') {

@@ -162,7 +162,37 @@
   - Security restrictions
   - Forbidden operations
   - Deterministic execution
-  - Implemented: v0.5.0
+  - **Not implemented.** There is no contract language: `contract`, `state`,
+    `msg.sender`, `U256` and `Address` are all absent, and nothing emits EVM
+    bytecode. Accepted as a direction, not as a description of the compiler
+
+- **[rfcs/0004-records-and-field-access.md](rfcs/0004-records-and-field-access.md)** - `struct` and `p.x` (Implemented)
+  - Nominal records with reference semantics
+  - A field is one slot; RFC 0009 made a string one pointer, and RFC 0010 put it
+    in a field and in an array element
+
+- **[rfcs/0005-missing-operators.md](rfcs/0005-missing-operators.md)** - Unary minus, `==` on booleans (Implemented)
+  - `abs(-42)` and `flag == false` were both rejected
+
+- **[rfcs/0006-source-spans.md](rfcs/0006-source-spans.md)** - A span on every node (Implemented)
+  - Every type error reports a line and a column; they all reported 0 before
+
+- **[rfcs/0007-editor-delegates.md](rfcs/0007-editor-delegates.md)** - The LSP calls the compiler (Implemented)
+  - `lsp/` depends on `astrixa`; diagnostics are the compiler's verdict
+
+- **[rfcs/0008-return-type-annotations.md](rfcs/0008-return-type-annotations.md)** - `-> type` on a function (Implemented)
+  - One grammar production, and the body is checked against the annotation
+  - The 12 functions that silently returned zero before are now refused
+
+- **[rfcs/0009-one-text-representation.md](rfcs/0009-one-text-representation.md)** - One representation for text (Implemented)
+  - NUL-terminate literals so a string is one pointer everywhere
+  - Supersedes the store check in `compiler/tests/string_locals.rs`
+  - Six programs that emitted an invalid module and reported success
+
+- **[rfcs/0010-text-in-a-slot.md](rfcs/0010-text-in-a-slot.md)** - Text in a field or an array element (Implemented)
+  - The one-slot limit RFC 0009 left behind: a `string` field and an array of text
+  - An index is typed by the element type, so `println(a[0])` picks the right import
+  - `array` means an array of integers; an unpinned array cannot be indexed
 
 ### Community Standards
 - **[CONTRIBUTING.md](CONTRIBUTING.md)** - Contribution guide (NEW - 500 lines)

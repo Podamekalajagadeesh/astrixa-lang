@@ -11,16 +11,37 @@
 //! because a one-field record cannot tell a correct offset from offset 0.
 //!
 //! The harness is smaller than the one in `execution.rs` on purpose. Nothing here
-//! needs a host string, a mock AI, or a capability - a record field is an integer
-//! and `println_int` is enough - so duplicating that file's host would be
-//! duplication with nothing to show for it.
+//! needs a mock AI or a capability, so duplicating that file's host would be
+//! duplication with nothing to show for it. It grew one import when RFC 0010 let
+//! a field hold text: `println_text`, because a record whose fields can be
+//! integers *or* strings has to be printable either way, and which of the two
+//! imports a field read chooses is exactly what the type checker decides.
 
-use wasmi::{Caller, Engine, Linker, Module, Store};
+use wasmi::{Caller, Engine, Extern, Linker, Module, Store};
 
 /// What the host collects: everything the program printed.
 #[derive(Default)]
 struct HostState {
     output: String,
+}
+
+/// Read a NUL-terminated string out of the module's memory.
+///
+/// A field of text holds one pointer, and this is what it points at: the bytes
+/// up to the terminator, which is how every literal is stored since RFC 0009.
+fn c_string(caller: &Caller<'_, HostState>, ptr: i32) -> String {
+    let memory = match caller.get_export("memory") {
+        Some(Extern::Memory(memory)) => memory,
+        _ => panic!("module did not export its memory"),
+    };
+    let bytes = memory.data(caller);
+    let start = ptr as usize;
+    let end = bytes[start..]
+        .iter()
+        .position(|&b| b == 0)
+        .map(|offset| start + offset)
+        .unwrap_or(bytes.len());
+    String::from_utf8_lossy(&bytes[start..end]).into_owned()
 }
 
 /// Compile, instantiate and run `main`, returning everything printed.
@@ -45,6 +66,20 @@ fn run(source: &str) -> String {
             },
         )
         .expect("println_int should register");
+    // A field is one slot whatever it holds, so the same record can print an
+    // integer and a string — and which import is used comes from the field's
+    // declared type, which is the thing RFC 0010 had to get right.
+    linker
+        .func_wrap(
+            "env",
+            "println_text",
+            |mut caller: Caller<'_, HostState>, ptr: i32| {
+                let text = c_string(&caller, ptr);
+                caller.data_mut().output.push_str(&text);
+                caller.data_mut().output.push('\n');
+            },
+        )
+        .expect("println_text should register");
 
     let instance = linker
         .instantiate_and_start(&mut store, &module)
@@ -262,14 +297,11 @@ fn a_field_of_one_record_is_not_a_field_of_another() {
 
 #[test]
 fn an_array_of_records_is_refused_rather_than_mis_handled() {
-    // Arrays hold integers, which is a limit of the language rather than a choice
-    // - and it now has a consequence that did not exist before. `Expr::Index` is
-    // typed `Int` unconditionally, so `ps[0]` would claim to be a number and
-    // `.x` on it would be reading a field of an integer.
-    //
-    // Asserted as a refusal because that is what happens. An implementation that
-    // accepted it would produce a module where a pointer was read as an integer
-    // and its bytes used as a field offset.
+    // An array holds integers or text (RFC 0010), and a record is neither. The
+    // message names what it found, which matters more now that an index reads
+    // out the element type: accepting this would type `ps[0]` as `P` and let
+    // `.x` proceed, while the element's address is a value the array was never
+    // checked to hold.
     let msg = error_for(
         r#"
         struct P { x: int, y: int }
@@ -280,7 +312,7 @@ fn an_array_of_records_is_refused_rather_than_mis_handled() {
         "#,
     );
     assert!(
-        msg.contains("array elements must be integers"),
+        msg.contains("array elements must be integers or text, found P"),
         "unexpected message: {msg}"
     );
 }
@@ -500,22 +532,59 @@ fn a_field_type_must_be_annotated() {
 }
 
 #[test]
-fn a_field_cannot_hold_text() {
-    // A field is one slot and a string is a `(ptr, len)` pair. Refusing it is the
-    // honest answer, and the same limit an array element has.
-    let msg = error_for(
-        r#"
+fn a_field_can_hold_text() {
+    // The refusal this file used to carry argued from a `(ptr, len)` pair, which
+    // RFC 0009 deleted. A field is one slot and a string is one pointer, so what
+    // is left to *show* is that the field prints the text it was given rather
+    // than a number: the wrong import would print a pointer as an integer from a
+    // module that validates, which is the failure a type check has to prevent.
+    //
+    // The integer field is in the same record for the same reason it is in every
+    // test here — one field cannot tell a correct offset from offset 0.
+    let output = run(r#"
+        struct Token { text: string, id: int }
+        fn main {
+            let t = Token { text: "hi", id: 7 }
+            println(t.text)
+            println(t.id)
+        }
+        "#);
+
+    assert_eq!(output, "hi\n7\n");
+}
+
+#[test]
+fn a_text_field_can_be_reassigned() {
+    let output = run(r#"
         struct Token { text: string }
         fn main {
-            let t = Token { text: "hi" }
+            let t = Token { text: "first" }
+            println(t.text)
+            t.text = "second"
             println(t.text)
         }
-        "#,
-    );
-    assert!(
-        msg.contains("cannot be of type String"),
-        "unexpected message: {msg}"
-    );
+        "#);
+
+    assert_eq!(output, "first\nsecond\n");
+}
+
+#[test]
+fn a_text_field_holds_its_own_value_across_two_records() {
+    // Two records, because one record's field reading back correctly says
+    // nothing about whether the two allocations overlapped: the second `text`
+    // would overwrite the first, and the print would still succeed.
+    let output = run(r#"
+        struct Token { text: string, id: int }
+        fn main {
+            let a = Token { text: "alpha", id: 1 }
+            let b = Token { text: "beta", id: 2 }
+            println(a.text)
+            println(b.text)
+            println(a.id + b.id)
+        }
+        "#);
+
+    assert_eq!(output, "alpha\nbeta\n3\n");
 }
 
 #[test]
@@ -598,12 +667,25 @@ fn an_unknown_primitive_is_still_an_unknown_type() {
 
 #[test]
 fn a_program_with_no_records_is_untouched() {
-    // The feature adds no import, no heap and no instruction to a module that
-    // declares nothing, so the shape of every existing program is preserved.
+    // The feature adds no import and no instruction to a module that declares
+    // nothing, so the behaviour of every existing program is preserved.
+    //
+    // The one shape change is deliberate, and it is later than records: every
+    // module carries the exported `__alloc` now, so a host that returns a
+    // string has one allocator to ask no matter what the program itself
+    // allocates. Two cursors over one memory region is how host strings used
+    // to be overwritten by the module heap (H1); a module that emitted no
+    // allocator forced the host onto its own end-of-memory cursor, which is
+    // exactly the uncoordinated placement. What must not appear either way is
+    // a *host* allocation import.
     let wat = astrixa::pipeline::compile_to_wat("fn main { println(42) }", None).expect("compiles");
     assert!(
-        !wat.contains("__alloc"),
-        "a module that allocates nothing should not carry the allocator:\n{wat}"
+        wat.contains("(func $__alloc (export \"__alloc\")"),
+        "every module should export the shared allocator, allocating or not:\n{wat}"
+    );
+    assert!(
+        !wat.contains("host_alloc"),
+        "allocation must not become a host import:\n{wat}"
     );
 }
 

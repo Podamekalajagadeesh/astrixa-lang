@@ -198,10 +198,17 @@ fn main {
   // tokens. And `-> int` left a function with no body, so every function written
   // that way compiled to `i32.const 0; return` - a library where add(2,3) was 0.
   //
-  // Both now fail, and the contract one says the contract language is absent
-  // rather than reporting a stray word. Asserting that here is the point: a
-  // playground that compiles a contract-shaped program is showing the user a
-  // success they cannot rely on.
+  // The contract one still fails, and it says the contract language is absent
+  // rather than reporting a stray word: a playground that compiles a
+  // contract-shaped program is showing the user a success they cannot rely on.
+  //
+  // `-> int` was repaired the other way round. RFC 0008 implemented the
+  // annotation and checks the body against it, so what it has to become here is
+  // the pair below: the annotation working when it is right, and refused when it
+  // is not. The second half is the one that matters. An annotation that parses
+  // and is never checked is the same false success this file exists to catch —
+  // it is what the first version of these checks was written against, when `-> int`
+  // was still a word the parser walked past.
   {
     const { output, status } = await runSource(
       'contract C {\n  fn transfer(to, amount) {\n    println(42)\n  }\n}\nfn main {\n  transfer(1, 2)\n}'
@@ -217,15 +224,27 @@ fn main {
     const { output, status } = await runSource(
       'fn add(a: int, b: int) -> int {\n  return a + b\n}\nfn main {\n  println(add(2, 3))\n}'
     );
-    check('a return type annotation is rejected', /^SyntaxError/.test(output), true);
-    check('the message names the return type', output.includes('return type'), true);
-    check('a return type annotation does not print 0', output.includes('\n0'), false);
-    check('a return type annotation fails to run', status, 'failed');
+    check('a correct return type annotation compiles', /^compiled and ran/.test(status), true);
+    check('the annotated function returns its value', output.trim().split('\n').pop(), '5');
+    // The bug RFC 0008 closed: every `-> int` function compiled to
+    // `i32.const 0; return`, so add(2,3) was 0 and the library looked usable.
+    check('it does not fall back to 0', output.includes('\n0'), false);
   }
 
-  // The counterpart to the two above, and the reason they are worth checking:
-  // the same program without the annotation must still work here. Otherwise the
-  // two rejections above would pass on a compiler that rejects everything.
+  {
+    const { output, status } = await runSource(
+      'fn add(a: int, b: int) -> int {\n  return "text"\n}\nfn main {\n  println(add(2, 3))\n}'
+    );
+    check('a mismatched return type is rejected', /^(Syntax|Type)Error/.test(output), true);
+    check('the message names both types', output.includes('Int') && output.includes('String'), true);
+    check('a mismatched return type does not claim success', output.includes('Compilation successful'), false);
+    check('a mismatched return type fails to run', status, 'failed');
+  }
+
+  // The counterpart to the annotations above, and the reason they are worth
+  // checking: the same program without an annotation must still work here.
+  // Otherwise the rejections above would pass on a compiler that rejects
+  // everything.
   {
     const { output, status } = await runSource(
       'fn add(a: int, b: int) {\n  return a + b\n}\nfn main {\n  println(add(2, 3))\n}'
@@ -235,9 +254,23 @@ fn main {
   }
 
   {
-    const { output } = await runSource('fn main {\n  let s = json.parse("{}")\n  println(s)\n}');
+    const { output, status } = await runSource('fn main {\n  let s = json.parse("{}")\n  println(s)\n}');
     check('an unimplemented stdlib call is rejected', /^TypeError/.test(output), true);
   }
+
+  // RFC 0011 §5.1 added `exit` to the CORE import set this page provides.
+  // Before it, the program below compiled and then died at instantiation with
+  // a LinkError naming `env.exit`. The browser cannot exit the way a Node
+  // process does, so the page stops the module and reports the code: the
+  // output must end at the exit line, and `after` must never appear.
+  {
+    const { output, status } = await runSource(
+      'fn main {\n  println("before")\n  exit(0)\n  println("after")\n}'
+    );
+    check('exit ends the program in the page', output, 'before\n🔚 Program exited with code: 0');
+    check('the exit code is reported', status, 'exited with code 0');
+  }
+
 
   console.log('the page has no uncaught errors');
   // Compared as a length, not by identity: two empty arrays are never `===`.

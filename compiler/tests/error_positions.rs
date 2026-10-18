@@ -46,9 +46,20 @@ fn only_error(source: &str) -> CompileError {
 #[test]
 fn a_type_error_reports_the_line_the_mistake_is_on() {
     // The mistake is `count + name` on line 6. Before RFC 0006 this reported 0.
+    //
+    // `name` is a bool rather than the string this fixture used to bind, because
+    // a string *literal* can no longer be stored in a local at all - it is a
+    // pointer and a length, and a local holds one value. That is a correct and
+    // separately tested rule, and keeping it here would have made this test fail
+    // for a reason its name does not mention. The subject of this file is where
+    // an error is *reported*, and an `Int`/`Bool` mismatch is the smallest
+    // disagreement between two operators' operand types that is not also the
+    // subject of some other rule. (A float binding used to serve here and no
+    // longer can: a float literal is itself refused as an initializer, which
+    // would make this fixture report two errors for one mistake.)
     let error = only_error(
-        "fn main {\n    let name = \"astrixa\"\n    let count = 42\n    \
-         let label = \"items\"\n    println(label)\n    let total = count + name\n}\n",
+        "fn main {\n    let name = true\n    let count = 42\n    \
+         let label = 7\n    println(label)\n    let total = count + name\n}\n",
     );
 
     assert_eq!(
@@ -73,8 +84,8 @@ fn the_column_is_where_the_expression_starts_not_where_the_operator_is() {
     // Written as a test because a reader checking the implementation would
     // reasonably expect 23, and would otherwise be looking for a bug.
     let error = only_error(
-        "fn main {\n    let name = \"astrixa\"\n    let count = 42\n    \
-         let label = \"items\"\n    println(label)\n    let total = count + name\n}\n",
+        "fn main {\n    let name = true\n    let count = 42\n    \
+         let label = 7\n    println(label)\n    let total = count + name\n}\n",
     );
 
     assert_eq!(
@@ -184,8 +195,13 @@ fn an_error_in_the_second_function_reports_the_second_function() {
     // Guards the offsets rather than the mechanism: a parser that accumulated
     // positions across functions, or reset them per file, would still pass every
     // single-error test above.
+    //
+    // `s` is a bool for the reason given in the first test: a string literal
+    // cannot be bound to a local, and a float binding is itself refused as an
+    // initializer. This fixture needs the *only* error to be the addition on
+    // line 8.
     let error = only_error(
-        "fn fine() {\n    println(1)\n}\n\nfn broken() {\n    let s = \"text\"\n    \
+        "fn fine() {\n    println(1)\n}\n\nfn broken() {\n    let s = true\n    \
          let n = 5\n    let bad = n + s\n}\n\nfn main {\n    fine()\n}\n",
     );
 

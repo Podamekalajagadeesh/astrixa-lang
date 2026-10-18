@@ -2,7 +2,7 @@
 
 - **Start Date:** 2026-09-29
 - **Author:** Jagadeesh
-- **Status:** Draft
+- **Status:** Implemented
 - **Tracking Issue:** none
 
 ## Summary
@@ -355,11 +355,14 @@ access that does not exist.
 
 ## Unresolved Questions
 
-- **How does a `string` field work?** A field is one slot and a string is a
-  `(ptr, len)` pair. Rejecting string-typed fields is the honest answer for now,
-  and it is a real limitation: `smart_contract_token.ax` wants a `name` field.
-  The options are a second slot per string field (fixed width, so it works), or
-  a heap-allocated pair behind one pointer. Both are a separate RFC.
+- **How does a `string` field work?** Resolved in two steps. RFC 0009 made a string
+  one pointer rather than a `(ptr, len)` pair — so a field's one slot is exactly
+  wide enough, and the second-slot option this question weighed is no longer on the
+  table — but the refusal in the type checker survived it, rejecting something
+  representable rather than something impossible. RFC 0010 removed that line, so
+  `struct Token { text: string }` constructs, reads, compares and prints. What is
+  left is `array<string>`: a field *declared* `array` is an array of integers, with
+  no annotation for an array of anything else.
 - **Are records ever freed?** Not without an allocator that can reuse memory.
 - **Can a record type cross a module boundary?** Today a module function's
   parameter types are inferred from its call sites, and a record is one slot, so

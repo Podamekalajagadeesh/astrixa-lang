@@ -317,6 +317,12 @@ impl Parser {
             };
             self.advance();
 
+            // `module.Struct` is the only way to name a record another module
+            // declares, so a dot after the type name is part of the type rather
+            // than a syntax error. The record is registered under that whole
+            // name by the loader, and the checker resolves it from there.
+            let type_name = self.finish_qualified_type_name(type_name)?;
+
             if fields.iter().any(|(existing, _)| *existing == field_name) {
                 return Err(CompileError::syntax_error(
                     &format!("'{}' declares field '{}' more than once", name, field_name),
@@ -442,6 +448,10 @@ impl Parser {
                 Token::Identifier(type_name) => {
                     let type_name = type_name.clone();
                     self.advance();
+                    // `-> module.Struct`, the same dotted form a parameter or a
+                    // `let` may take: the record is declared in another module
+                    // and is named by the module it came from.
+                    let type_name = self.finish_qualified_type_name(type_name)?;
                     Some(Type::parse_annotation(&type_name))
                 }
                 // `-> (string, string)`, as `stdlib/crypto.ax` is written. A
@@ -519,6 +529,58 @@ impl Parser {
             },
             self.span_from(stmt_start),
         ))
+    }
+
+    /// Whether `token` can begin an expression.
+    ///
+    /// Written as the complement — the tokens that provably cannot start one —
+    /// so that an expression head is never named here by accident. `return`
+    /// reads this to decide whether it has a value.
+    ///
+    /// Excluded on purpose: `Match`, which is an expression (`return match n {
+    /// ... }`), and `True`/`False`. Also every operator, since `return -1` and
+    /// `return !flag` are expressions and `Minus`/`Bang` lead them.
+    ///
+    /// Failing to list a token that cannot start an expression only restores
+    /// the behaviour this predicate replaced: `return <token>` is rejected by
+    /// `parse_expression` with the same message as before. Accepting a token
+    /// that cannot start one is the failure that would take a working program
+    /// away, and that direction is closed by writing the list from the tokens
+    /// that cannot appear.
+    fn starts_expression(token: &Token) -> bool {
+        !matches!(
+            token,
+            // Block and call delimiters, the optional statement terminator, and
+            // end of input: nothing follows a `return` here, so there is no
+            // value to parse. This is the `return }` and `return;` case.
+            Token::RBrace
+                | Token::RParen
+                | Token::RBracket
+                | Token::Semi
+                | Token::Eof
+                // Every keyword that introduces a statement or a declaration.
+                // The grammar has no `if` or `let` expressions, so none of them
+                // is an expression head — `return` before one of these is a
+                // bare return followed by that statement.
+                | Token::Let
+                | Token::Return
+                | Token::If
+                | Token::Else
+                | Token::While
+                | Token::For
+                | Token::Break
+                | Token::Continue
+                | Token::Panic
+                | Token::Try
+                | Token::Catch
+                | Token::Fn
+                | Token::Import
+                | Token::Export
+                | Token::Struct
+                // Punctuation that can only appear after something else.
+                | Token::Colon
+                | Token::Comma
+        )
     }
 
     fn parse_block(&mut self) -> Result<Vec<Stmt>, CompileError> {
@@ -626,29 +688,48 @@ impl Parser {
                 let else_body = if self.current == Token::Else {
                     self.advance();
 
-                    if self.current != Token::LBrace {
-                        return Err(CompileError::syntax_error(
-                            "Expected '{' after else",
-                            self.file.clone(),
-                            self.lexer.line,
-                            self.lexer.column,
-                        ));
+                    // `else if cond { ... }` — the chain form, written as the
+                    // nested `else { if cond { ... } }` the AST already models.
+                    //
+                    // Desugared here rather than added to the grammar so that
+                    // nothing downstream sees a shape it did not already answer
+                    // for: the return-path analysis, lowering, and codegen all
+                    // keep treating an `if` inside an `else` exactly as they
+                    // did, and the chain inherits their existing behaviour
+                    // instead of needing a second implementation of it. A chain
+                    // of any length recurses through this same branch.
+                    if self.current == Token::If {
+                        let nested = self.parse_statement()?;
+                        Some(vec![nested])
+                    } else {
+                        if self.current != Token::LBrace {
+                            return Err(CompileError::syntax_error(
+                                "Expected '{' or 'if' after else",
+                                self.file.clone(),
+                                self.lexer.line,
+                                self.lexer.column,
+                            )
+                            .help(
+                                "An else ends with a block, or continues the chain with \
+                                 another condition: `else { ... }` or `else if cond { ... }`",
+                            ));
+                        }
+                        self.advance();
+
+                        let body = self.parse_block()?;
+
+                        if self.current != Token::RBrace {
+                            return Err(CompileError::syntax_error(
+                                "Expected '}' after else body",
+                                self.file.clone(),
+                                self.lexer.line,
+                                self.lexer.column,
+                            ));
+                        }
+                        self.advance();
+
+                        Some(body)
                     }
-                    self.advance();
-
-                    let body = self.parse_block()?;
-
-                    if self.current != Token::RBrace {
-                        return Err(CompileError::syntax_error(
-                            "Expected '}' after else body",
-                            self.file.clone(),
-                            self.lexer.line,
-                            self.lexer.column,
-                        ));
-                    }
-                    self.advance();
-
-                    Some(body)
                 } else {
                     None
                 };
@@ -663,8 +744,40 @@ impl Parser {
                 ))
             }
             Token::Return => {
+                // Read before the advance: `token_start` is the start of the
+                // token produced last, which at this point is the `return`, and
+                // `advance` moves it to the one after it.
+                let return_line = self.lexer.token_start.line;
                 self.advance();
-                let expr = self.parse_expression()?;
+                // A `return` with no value: `fn f() { return }`, and the
+                // early-return form `if c { return }`. Decided by looking at
+                // what follows rather than by a new keyword, because there is
+                // nothing to distinguish a bare return from a valued one except
+                // whether a value is there.
+                //
+                // Two conditions, both required (RFC 0011 §1.2): the value must
+                // begin on the `return`'s own line, and it must be a token that
+                // can begin an expression. The second is the old test, so a
+                // valued return is unaffected — `return x`, `return -1`,
+                // `return f(1)` and `return match n { ... }` still parse the
+                // expression they always did. Only the first token's line is
+                // asked about, so a value that wraps keeps working:
+                // `return add(` with the arguments below it is still valued.
+                // A token missing from the list keeps the old behaviour exactly
+                // — `parse_expression` rejects it — which is the direction that
+                // cannot accept a program wrongly.
+                //
+                // The first condition is what stops a statement written after a
+                // bare `return` from being read as its value. Whitespace and
+                // comments are skipped before a token is produced, so a comment
+                // or a blank line between them leaves the next token on a later
+                // line and the `return` stays bare.
+                let same_line = self.lexer.token_start.line == return_line;
+                let expr = if same_line && Self::starts_expression(&self.current) {
+                    Some(self.parse_expression()?)
+                } else {
+                    None
+                };
                 Ok(Stmt::new(
                     StmtKind::Return(expr),
                     self.span_from(stmt_start),
@@ -1307,7 +1420,7 @@ impl Parser {
                         ExprKind::ModuleCall(base_name, after_dot, args),
                         self.span_from(call_start),
                     );
-                } else {
+                } else if !self.at_record_literal() {
                     // A field read. The parenthesis is what separates the two
                     // readings, and it is enough because the language has no
                     // function values, so a field can never be called. This form
@@ -1321,6 +1434,72 @@ impl Parser {
                             )),
                             after_dot,
                         ),
+                        self.span_from(call_start),
+                    );
+                } else {
+                    // A record built from another module: `shapes.Point { x: 1 }`.
+                    //
+                    // The brace is what tells the two readings apart, and it is
+                    // the same lookahead `at_record_literal` already uses for a
+                    // bare name: a `{` followed by `name:` is a record, and a `{`
+                    // followed by anything else is a block.
+                    self.advance(); // consume '{'
+                    let mut fields = Vec::new();
+
+                    while self.current != Token::RBrace && self.current != Token::Eof {
+                        let field_name = match &self.current {
+                            Token::Identifier(field) => field.clone(),
+                            _ => {
+                                return Err(CompileError::syntax_error(
+                                    &format!(
+                                        "Expected a field name in '{}.{} {{ ... }}'",
+                                        base_name, after_dot
+                                    ),
+                                    self.file.clone(),
+                                    self.lexer.line,
+                                    self.lexer.column,
+                                )
+                                .help("Every field is named: `shapes.Point { x: 1, y: 2 }`"));
+                            }
+                        };
+                        self.advance();
+
+                        if self.current != Token::Colon {
+                            return Err(CompileError::syntax_error(
+                                &format!("Expected ':' after field '{}'", field_name),
+                                self.file.clone(),
+                                self.lexer.line,
+                                self.lexer.column,
+                            ));
+                        }
+                        self.advance(); // consume ':'
+
+                        let value = self.parse_expression()?;
+                        fields.push((field_name, value));
+
+                        if self.current == Token::Comma {
+                            self.advance(); // consume ,
+                        }
+                    }
+
+                    if self.current != Token::RBrace {
+                        return Err(CompileError::syntax_error(
+                            &format!(
+                                "Expected '}}' to close '{}.{} {{ ... }}'",
+                                base_name, after_dot
+                            ),
+                            self.file.clone(),
+                            self.lexer.line,
+                            self.lexer.column,
+                        ));
+                    }
+                    self.advance(); // consume '}'
+
+                    // The loader registers an imported record under the joined
+                    // name, so the two halves are joined here rather than being
+                    // kept apart for a later pass to find each other in.
+                    expr = Expr::new(
+                        ExprKind::RecordLit(format!("{base_name}.{after_dot}"), fields),
                         self.span_from(call_start),
                     );
                 }
@@ -1529,8 +1708,10 @@ impl Parser {
 
     fn parse_pattern(&mut self) -> Result<Pattern, CompileError> {
         // A pattern carries a span for the same reason an expression does: a
-        // non-exhaustive match is reported against the arm, and the arm is where
-        // the pattern was written.
+        // pattern that cannot match, repeats an earlier one, or comes after an
+        // arm that matches everything is reported against the arm, and the arm
+        // is where the pattern was written. Non-exhaustiveness is about the
+        // `match` as a whole and is reported there.
         let start = self.lexer.token_start;
         match &self.current.clone() {
             Token::Identifier(id) if id == "_" => {
@@ -1558,8 +1739,12 @@ impl Parser {
                 let s = s.clone();
                 let start = self.lexer.token_start;
                 self.advance();
+                // The same NUL check an expression literal runs: a match arm
+                // comparing against `"a<NUL>b"` would otherwise match `"a"`,
+                // for the same truncation reason.
+                let kind = self.string_literal(s, start)?;
                 Ok(Pattern::new(
-                    PatternKind::Literal(Expr::new(ExprKind::String(s), self.span_from(start))),
+                    PatternKind::Literal(Expr::new(kind, self.span_from(start))),
                     self.span_from(start),
                 ))
             }
@@ -1612,9 +1797,79 @@ impl Parser {
         };
         self.advance();
 
+        // `module.Struct`, as in a field's annotation: the dot is part of the
+        // type, not a syntax error.
+        let type_name = self.finish_qualified_type_name(type_name)?;
+
         let ty = Type::parse_annotation(&type_name);
 
         Ok(Param { name, ty: Some(ty) })
+    }
+
+    /// Read the rest of a type name that may be written `module.Struct`.
+    ///
+    /// The first identifier is already consumed, so this only has to decide
+    /// whether a dot follows and, if so, take the name after it. The two are
+    /// joined with a dot because that is the form the loader registers an
+    /// imported record under, and because it is the only spelling a program
+    /// can write for a record it does not declare itself.
+    fn finish_qualified_type_name(&mut self, first: String) -> Result<String, CompileError> {
+        if self.current != Token::Dot {
+            return Ok(first);
+        }
+        self.advance(); // consume '.'
+        let rest = match &self.current {
+            Token::Identifier(t) => t.clone(),
+            _ => {
+                return Err(CompileError::syntax_error(
+                    &format!("Expected a name after '{}.'", first),
+                    self.file.clone(),
+                    self.lexer.line,
+                    self.lexer.column,
+                )
+                .help("A record from another module is written `module.Struct`"));
+            }
+        };
+        self.advance();
+        Ok(format!("{first}.{rest}"))
+    }
+
+    /// Build the expression for a source string literal, refusing one that
+    /// contains a NUL character.
+    ///
+    /// A string is one pointer to NUL-terminated bytes (RFC 0009), so a
+    /// literal containing a NUL is not the string it appears to be: `len` and
+    /// `string_eq` stop at the first terminator, and a literal written
+    /// `"a<NUL>b"` compared equal to `"a"` — a validation check could then
+    /// accept text the source did not write. There is no escape that produces
+    /// a NUL (`\0` in source is a backslash and a zero, two characters), so
+    /// the only way one gets into a literal is a raw NUL byte in the source
+    /// file, and that is refused here rather than silently truncated
+    /// downstream. Every source literal reaches one of the two callers of
+    /// this function — an expression or a match-pattern literal — so imported
+    /// modules and the playground's in-page compiler are covered by the same
+    /// check.
+    ///
+    /// This is about *source* literals only. A host builtin returns a pointer
+    /// to whatever bytes the host wrote, and nothing here claims to police
+    /// that: the host is trusted with its own buffers in a way source text is
+    /// not.
+    fn string_literal(&self, s: String, start: Pos) -> Result<ExprKind, CompileError> {
+        if s.contains('\0') {
+            return Err(CompileError::syntax_error(
+                "string literal contains a NUL character",
+                self.file.clone(),
+                start.line,
+                start.column,
+            )
+            .help(
+                "a string is NUL-terminated at runtime, so an embedded NUL truncates it: \
+                 this literal would be read as its bytes before the NUL by `len` and `==`. \
+                 There is no escape for NUL (`\\0` is a backslash and a zero); write the \
+                 literal without NUL bytes.",
+            ));
+        }
+        Ok(ExprKind::String(s))
     }
 
     fn parse_primary(&mut self) -> Result<Expr, CompileError> {
@@ -1644,7 +1899,7 @@ impl Parser {
             Token::String(s) => {
                 let s = s.clone();
                 self.advance();
-                ExprKind::String(s)
+                self.string_literal(s, start)?
             }
             Token::LBracket => {
                 self.advance();

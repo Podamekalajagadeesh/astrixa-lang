@@ -116,7 +116,11 @@ pub fn compile_to_wat_with_search_paths(
         loader.add_search_path(path.clone());
     }
     let imports = loader.resolve_imports(&ast).map_err(CompileError_::Parse)?;
-    let imported_files = loader.get_all_modules().keys().cloned().collect::<Vec<_>>();
+    // Sorted, not hash order: the loader keeps modules in a `HashMap`, and its
+    // key order is seeded per process, so two compilations of the same source
+    // would report the same modules in different orders.
+    let mut imported_files = loader.get_all_modules().keys().cloned().collect::<Vec<_>>();
+    imported_files.sort();
 
     // A call to an imported function is written without the module name, so it
     // is qualified here - after the imports are known and before anything reads

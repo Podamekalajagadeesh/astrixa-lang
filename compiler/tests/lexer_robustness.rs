@@ -87,5 +87,8 @@ fn real_source_with_brackets_in_comments_compiles() {
     // `examples/ai.ax` hung the compiler before block comments were supported.
     let source = "/*\n * [AI] demo\n */\nfn main { print(\"[AI] hi\") }";
     let wat = compile_to_wat(source, None).expect("should compile");
-    assert!(wat.contains("print_str"), "should emit the print import");
+    // `print_text` since RFC 0009, which is the only text import: a literal is
+    // stored NUL-terminated, so it reaches the host as one pointer like every
+    // other string.
+    assert!(wat.contains("print_text"), "should emit the print import");
 }

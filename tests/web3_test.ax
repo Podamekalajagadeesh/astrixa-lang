@@ -14,16 +14,14 @@ fn main {
     
     // Test 2: Keccak hash (Ethereum standard)
     println("Test 2: Keccak Hash")
-    let data = "Hello ASTRIXA"
-    let hash = web3.keccak(data)
+    let hash = web3.keccak("Hello ASTRIXA")
     print("Hash: ")
     println(hash)
     println("")
     
     // Test 3: Sign message
     println("Test 3: Sign Message")
-    let message = "ASTRIXA is Web3-native"
-    let sig = web3.sign(message)
+    let sig = web3.sign("ASTRIXA is Web3-native")
     print("Signature: ")
     println(sig)
     println("")

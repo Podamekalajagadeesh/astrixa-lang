@@ -13,6 +13,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 The first public release of ASTRIXA - a modern programming language for Web, Web3, and AI.
 
+> **Read this section as what was *announced*, not as what *shipped*.**
+>
+> It is kept verbatim — this is the record of the release as it was described,
+> and rewriting it would erase the gap this note exists to record. But several
+> entries describe an intended design that the repository never contained, and
+> anyone treating them as a feature list would be misled:
+>
+> * **No interpreter, no bytecode compiler, no stack VM, no gas model.** The
+>   compiler goes lexer → parser → type checker → IR → WebAssembly text. There
+>   is no tree-walking interpreter and no virtual machine anywhere in the tree.
+> * **No `Address`, no `U256`, no `Map`/Maps, no JSON.** All four are unknown
+>   type names or missing builtins; `stdlib/json.ax` describes an API that does
+>   not work. `net.*` and `io.read` likewise.
+> * **No contract language.** `contract`, `state`, `tx.sender` and EVM bytecode
+>   are absent.
+> * **The standard library and package manager are partial** — see the ⚠️ rows
+>   in STATUS_REFERENCE, where `add`/`remove`/`list` are local-only with no
+>   registry.
+>
+> **[STATUS_REFERENCE.md](STATUS_REFERENCE.md)** is the record of what actually
+> exists, and `compiler/tests/docs_claims.rs` plus `docs_builtins.rs` fail a file
+> that claims otherwise. Items that did land later — `-> type` return
+> annotations, `else if` chains, RFCs 0004-0008 — are listed under
+> `[Unreleased]`, not here, because they were not part of this release.
+
 ### Added
 
 #### Core Language
@@ -31,7 +56,8 @@ The first public release of ASTRIXA - a modern programming language for Web, Web
 - Type inference for variable declarations
 
 #### Control Flow
-- `if`/`else if`/`else` statements
+- `if`/`else` statements (`else if` chains were *not* part of v0.1.0; they were
+  advertised here in error and arrived in 0.2.0-dev — see `[Unreleased]`)
 - `while` loops
 - `for` loops with range syntax
 - `break` and `continue` statements
@@ -135,6 +161,50 @@ None (initial release)
 
 ### Fixed
 
+- **`if` and `while` diagnostics claimed only `Bool` was a valid condition.**
+  Both accept `Bool` *or* `Int` — the `for` desugar is a `while` over an
+  integer, and `if 1 { }` compiles — so the message *"if condition must be Bool,
+  got Float"* described a rule the reader's own next line disproved. Both now
+  say **"must be Bool or Int"**. The accepted types are unchanged.
+- **One unknown type name produced two errors.** `fn f() -> void {}` reported
+  `'f' is declared to return void but its body never returns a value` *and*
+  `unknown type 'void' in return type of 'f'`. `void` is not a name a program
+  may write, so the first was measuring the body against a type that does not
+  resolve — one mistake, two complaints, and only the second named anything
+  fixable. The body-vs-declaration comparison is now gated on the declared
+  record actually existing. A declared type that *is* real is still compared
+  exactly as before, pinned by a test that returns a `P` where a `struct P` was
+  asked for.
+- **A function's annotation did not reach its callers when the body was wrong.**
+  `effective_return` kept the declared type only when the body inferred
+  `Unknown` or `Void`, and handed callers the body's answer whenever it produced
+  a *wrong* one — which is the case the comment directly above it said it
+  prevented. So `fn f() -> int { return 1.5 }` reported its own mismatch and
+  then typed `f` as Float, and `println(f())` reported a second, unrelated
+  complaint about a call that was correct. The annotation is authoritative
+  whenever there is one; an unannotated function still infers from its body.
+- **The v0.1.0 changelog claimed `else if` shipped.** It did not — `else` demanded
+  `{`, so `else if cond { }` was a syntax error, and
+  `docs/STATUS_REFERENCE.md` correctly listed the sugar as missing while the
+  changelog listed it as added. Corrected in place with a note pointing at the
+  release where it actually landed; the rest of that section is left verbatim
+  and now carries a note distinguishing what was announced from what shipped.
+
+- **A function with a declared return type could return nothing on one path and
+  still compile.** RFC 0008 checks a body's *set* of return types against the
+  annotation, which catches a body with no `return` and a body whose `return`
+  disagrees — but not a body that returns from one arm of an `if` and from
+  nowhere else. That body satisfies both checks, then lowers to a function whose
+  last instruction is not a return, and lowering appends `i32.const 0; return`.
+  So `fn pick(c: int) -> int { if c { return 1 } }` compiled and handed its
+  caller a fabricated `0` whenever `c` was false. The checker now walks the body
+  and reports a function whose declared non-void return cannot be reached on
+  every path, at the construct that misses the return. A return inside a loop
+  does not count — a loop may run zero times — and neither does either arm of a
+  `try`/`catch`, because control transfer out of a `try` body is not implemented
+  and a `return` written in a catch block cannot be reached. Unannotated
+  functions are exempt: their return type is inferred, and a procedure that
+  returns from one branch and nowhere else is the same program it was.
 - **The language server reported an error on `fn main {`.** The rule fired on any
   `fn ` line without a `(`. A parameter list is optional — the parser reads
   `fn main {` as a function with no parameters — and that is the dominant way it
@@ -162,9 +232,153 @@ None (initial release)
   silent is the worst combination available — a person writing a contract gets no
   complaint, and the build is where they find out. It now says which name is
   missing, as a hint, since the compiler's verdict is the authoritative one.
+- **A builtin's arguments were not checked — only counted.** Arity has been its
+  own fix (`tests/builtin_arity.rs`); what the arguments *were* belonged to
+  `print`, `println` and `panic` alone, because those are the three whose import
+  is chosen from the argument's type. So `abs(typo_variable)` reported success
+  and emitted `local.get $typo_variable` — the one position where the promise
+  "an undeclared name never produces a module" did not hold — and `len(42)`
+  read memory at address 42 and printed a length, while `abs("x")`, `sha256(42)`
+  and `ai.generate(42)` were accepted without comment. The registry now records
+  what each builtin's arguments must be (`builtin_arg_kind`, beside
+  `builtin_arity`), and both call paths check it: the bare one, and the
+  qualified one that an imported call is rewritten to, which is the spelling
+  that would otherwise have let a number reach a model. One probe changed with
+  it — `tests/web3_provider.rs` asked for `web3.balance(0)`, an integer where an
+  address is text, and the runtime's pointer-0 sentinel meant "no address
+  given"; `web3.balance("")` says the same thing and the provider treats both
+  identically (`who || this.wallet()`). Eight tests in
+  `tests/builtin_arguments.rs` cover the refusals, the accepted calls, and the
+  module never being emitted for an unresolved argument.
+- **A `match` binding outlived its arm as far as the checker was concerned and not
+  as far as lowering was concerned.** A variable pattern binds the scrutinee to a
+  slot for that arm alone, and lowering takes the name back when the arm ends. The
+  type checker left the name standing — deliberately, because that same table is
+  what lowering reads later to choose between the integer and text import for a
+  call made *inside* the arm, and deleting the name is what once made
+  `match 5 { n => println(n) }` print an empty line. So past the `}`, the two
+  passes disagreed: a `v` bound by the pattern and read one line later type-checked,
+  reported success, and emitted `local.get $v` for a local nothing had declared —
+  which every WebAssembly assembler rejects with a message naming a
+  compiler-generated local rather than the line that wrote it. An *assignment* to
+  one was worse still: lowering found no entry in the table its own arm exit had
+  emptied and emitted no store at all, so it was accepted and then dropped, with
+  no error and no write. The name is now recorded as retired when its arm ends,
+  and a use after the `match` is refused on the line it was written —
+  *"'v' is bound by a match pattern on line 6 and is only in scope inside that
+  arm"*, with a `help` naming the `let` to write instead — for reads and for
+  assignments alike. What keeps working is what worked: a name that already
+  belonged to the function is restored when the arm ends, a later `let` of the
+  same name starts the binding over, a retirement never crosses a function
+  boundary (a later function just says the name is not declared), and a binding is
+  read freely inside its arm, including from a `match` nested within it. Nine tests
+  in `tests/match_arms.rs`, which goes from 17 to 26.
+- **A statement on the line after a `return` was parsed as the return's value.**
+  Newlines do not terminate statements, so `return` followed by an expression on
+  the next line read as `return <expression>`: in an unannotated `fn f()` whose
+  body was `return` and then `println("after")`, the call the author wrote as
+  dead code ran, and only an annotated function caught it — reporting *"declared
+  to return Int but returns Void"* about a `return` the programmer had already
+  made bare. RFC 0011 §1.2 settles it for this one keyword: `return` takes a
+  value only when its first token begins on the `return`'s own line *and* can
+  begin an expression, so the rule can only remove a parse. `return 42`,
+  `return x`, `return f(1)`, a value wrapping from `return add(`, and every
+  `}` / `;` / statement-keyword case are unchanged — the second condition is the
+  predicate that was already there, and the line is consulted for nothing else.
+  18 tests in `tests/bare_return_newline.rs`, one for every row of the RFC's
+  boundary table; nine of them fail against the parser before the change.
+- **A `try { } catch(e) { }` compiled even though nothing could ever transfer
+  control into the `catch`.** The syntax parsed, the try body ran as if the
+  wrapper were not there, and lowering emitted `br 1` after it — so the catch
+  body was dead on every path and a `panic` inside the try ended the program
+  with no handler to receive it. A program that compiles is a program a reader
+  believes works, and this one could not do the thing it was written to do. RFC
+  0011 §4.3 settles it by making the compiler say so: `try`/`catch` is now
+  rejected at type-check time with *"try/catch cannot be used: control transfer
+  into `catch` is unimplemented"* and a `help` line pointing at that section,
+  reported at the `try` itself. The parser keeps the syntax, so removing the
+  check later cannot silently turn `try` into an identifier, and no existing
+  program changes meaning — no `.ax` file in the repository has a `try`
+  statement. 9 tests in `tests/try_catch_rejection.rs` — one per spelling of
+  `catch`, each asserting the message, the `help` and the position, plus
+  `try`-still-a-keyword and the parser errors that must not move — and the six
+  tests that embedded the construct, rewritten to keep what each was written
+  for.
 
 ### Added
 
+- **Bare `return`** — `return` with no value. It was a syntax error, reported as
+  *"Unexpected token 'RBrace' in expression"* against the closing brace, so a
+  procedure had no early exit: `fn f() { println(1) return }` and
+  `fn f(c: int) { if c { return } println(1) }` both failed. `return` now looks
+  at what follows it and parses a value only when one can begin there, so
+  `return x`, `return -1` and `return match n { ... }` are untouched.
+
+  `StmtKind::Return` carries an `Option<Expr>` through the whole pipeline. The
+  checker records a bare return as a **Void** answer rather than skipping it,
+  which is what keeps `fn f() -> int { return }` an error: leaving it out of the
+  collected returns would empty the set, and the "never returns a value" rule
+  only fires when the body also fails the all-paths check — so the function
+  would have compiled and handed its caller the fabricated `0`. Against a
+  declared non-void type it reports `declared to return Int but returns Void`.
+  Lowering pads the return with the `i32` every generated `(result i32)` owes
+  the validator; that zero is padding nothing reads, not a result.
+
+  In an unannotated function it is the same kind of answer a `return` of a void
+  call always was, so mixing bare and valued returns is rejected as
+  inconsistent — exactly as `return g()` next to `return 7`, with `g` void,
+  already was.
+- **`else if` chains** — `if a { } else if b { } else { }`. Desugared in the
+  parser into the nested `else { if ... }` the AST already models, so nothing
+  downstream needed a second implementation: return-path analysis, lowering and
+  codegen answer for it as they always did for the nested form. The nested
+  spelling keeps working unchanged. An `else` followed by something that is
+  neither `{` nor `if` now says *"Expected '{' or 'if' after else"* instead of
+  naming only one of the two.
+- **`compiler/tests/bare_return.rs`, `else_if.rs` and `diagnostic_quality.rs`** —
+  37 tests covering both features and the three diagnostic fixes above, each
+  cascade pinned by its **error count** rather than only by its text, so the
+  right complaint cannot come back accompanied by the second one.
+- **Text is one pointer — in a local, in a parameter, and in a return value**
+  (RFC 0009). A string was a `(ptr, len)` pair and a slot holds one value, so
+  `let s = "hi"`, `fn f(m: string)` and `fn f() -> string` were each either a
+  compile error or a program that reported success and emitted a module which
+  failed WebAssembly validation. Six programs did the second, and a seventh
+  printed the wrong text.
+
+  There is one representation now: a literal is materialised NUL-terminated in the
+  data section, a host builtin returns a pointer to a terminated buffer, and
+  `Type::String`/`Type::HostString` collapsed to `String`. Sixteen host imports
+  changed arity across three runtimes, because `print_str`, `println_str` and the
+  four-argument `string_eq` took two values from a literal and one from a host.
+  The corpus is the gate: all 27 programs in `tests/` produce byte-identical
+  output.
+
+  **What it does not buy:** none of the five examples in `examples/wip/`, each
+  blocked on a map, an ambient value, a wider integer or a missing grammar
+  production rather than a representation; and not `+` on text, which needs an
+  allocation to concatenate into. Two of the eight uncompilable corpus programs
+  lost one reason each and stay on the list for their other reasons.
+- **Text in a slot: a `string` field, and an array of text** (RFC 0010). RFC 0009
+  made a string one pointer and left two refusals standing, each arguing from the
+  representation it had deleted: `struct T { label: string }` was *"a field holds
+  one value, and text is a (ptr, len) pair"*, and `let a = ["x"]` was *"array
+  elements must be integers"*. Both were lines in a type checker, and both are
+  gone.
+
+  The array half needed a type as well as a deletion. `Type::Array` carries an
+  element type, so `a[0]` reads back what was stored, and `println(a[0])` selects
+  `println_text` or `println_int` from that rather than from an assumption —
+  getting it wrong prints a pointer as a number from a module that validated.
+  `array` as a written type means an array of integers, which is what it has always
+  meant, so a text array goes to a parameter left unannotated where the call sites
+  say what arrives. A literal that mixes types, `[[1]]`, and an index of an empty
+  literal are all refused where they are written, naming both types when two arrays
+  disagree.
+
+  `compiler/tests/text_in_slot.rs` runs the programs rather than asserting they
+  assemble, and `corpus.rs`'s recorded reason for `stdlib_test.ax` — which built an
+  array of strings — had to be re-derived from the errors the file still produces.
 - **A unary minus, and `==` on two booleans** (RFC 0005). `abs(-42)` was a syntax
   error — "Unexpected token 'Minus' in expression" — and `flag == false` was a
   type error, so a language without a negative number and without a boolean
@@ -565,7 +779,8 @@ sensitive to the scope being right rather than merely present.
   and passing an array to a function. An array is an address in linear memory,
   allocated by a bump allocator written in WebAssembly, so no host function is
   involved and every runtime works unchanged. Memory grows but is never freed,
-  and indices are not bounds-checked.
+  and every access is bounds-checked: a negative index, or one at or past the
+  end, traps.
 - **Type annotations** on parameters and locals - `fn total(xs: Array, n: Int)`
   and `let t: Int = 0`. Names are `int`, `float`, `bool`, `string`, `array`, in
   any capitalisation. Where an annotation is absent, a parameter is still typed by
@@ -594,6 +809,57 @@ sensitive to the scope being right rather than merely present.
 - **`for` loops are half-open**, and no longer lower to `while i < end`.
 - **A `break` outside a loop** is a type error rather than a branch to a label
   that does not exist.
+- **Array accesses are bounds-checked.** `a[3]` on a three-element array used to
+  compute an address that was still inside the module's memory - the first word
+  of whatever the next allocation put there - so the read returned a plausible
+  number and the write corrupted a neighbour. Both now trap, before the address
+  is computed, using `unreachable` rather than a host import so that no runtime
+  had to grow a matching symbol.
+- **An imported call is qualified wherever an expression is walked, not only in
+  the shapes the pass happened to list.** The rewrite from `double(3)` to
+  `math.double(3)` descended into calls, arithmetic, logic, arrays and indexing
+  and then cloned everything else, so a call one layer deeper was left as
+  written: `println(double(3))` compiled and `if double(3) == 6` on the next
+  line failed with "no function named 'double' is declared" - a name the
+  program had demonstrably already called. Comparisons, `match` (the scrutinee
+  and every arm's body), prefix `-`, record literal values, field read bases and
+  the arguments of an explicitly qualified call are walked now; the qualified
+  callee itself is not touched, because it is written out. The fall-through arm
+  is gone rather than widened: every expression kind is named, so a new kind
+  fails to compile here instead of silently skipping its subexpressions, which
+  is how these eleven went missing. An ambiguous bare name in one of those
+  positions now reports the ambiguity naming both candidates, where before it
+  reached no resolver at all and was reported as a missing function.
+- **Three statements held expressions that were never qualified.** The same
+  rewrite walked statements by listing them too, and anything unlisted was
+  cloned: a field assignment, a `panic`, and a `try`/`catch`. So `p.x = 6`
+  compiled and `p.x = double(3)` on the next line failed with "no function
+  named 'double' is declared" - the value of an assignment being the most
+  ordinary expression there is, one layer inside a statement form. Both parts
+  of a field assignment that are expressions (the base and the value; the field
+  name is fixed by the record's declaration), the panic message, and both
+  statement lists of a `try`/`catch` are walked now, with the catch binding
+  carried across as written. The catch-all is gone for statements as it was for
+  expressions: the four remaining kinds hold no expression at all - `import`
+  names a file, `struct` declares fields, `break` and `continue` carry nothing -
+  so they are named, and a new statement kind fails to compile here rather than
+  quietly skipping its expressions.
+- **A `match` could be wrong in four ways and compile anyway.** The arms were
+  checked for one thing only - that they all produce the same type - and a `match`
+  lowers to an if/else chain, so what was left over when no arm matched was an
+  unwritten result slot, which is a zero. `match x { 1 => 10 }` printed 10 for 1
+  and 0 for everything else. A pattern of the wrong type (`true` against an
+  integer) was an arm that could never be taken and said nothing; the same
+  pattern twice was the same, one arm later; and an arm after `_` was code
+  emitted for nobody, because lowering stops at the first arm that matches
+  everything. All four are compile errors now. The pattern's type is checked
+  against the scrutinee's whenever the scrutinee's type is known - an unknown one
+  is left alone, because that arrives with an error of its own already on its way
+  - and exhaustiveness follows the type: a `Bool` is exhaustive with `true` and
+  `false` written out, and every other type needs a `_` or a name as the last
+  arm, since no list of integers or of strings is complete. There is no warning
+  mechanism in the compiler to report non-exhaustiveness softly, and a zero
+  arriving where a value was expected is not a soft problem.
 - The LSP handles stdio framing, `file://` URIs, and exits when its input closes.
 - The runtime reports which AI provider served an answer, and fails loudly rather
   than silently falling back to a mock.

@@ -160,10 +160,16 @@ fn assemble_wat(wat: &std::path::Path, wasm: &std::path::Path) {
 ///
 /// The same shape for every test, so the only thing that varies is what the stub
 /// says — which is what makes each assertion mean something.
+///
+/// The address is text, and an empty one is how "no address given" is spelled:
+/// `web3_provider.js` does `who || this.wallet()`, so an empty address asks for
+/// the node's own account. This probe used to write `web3.balance(0)`, relying
+/// on the runtime mapping pointer `0` to the empty address — an integer where
+/// the builtin takes an address, which the type checker now refuses.
 const PROBE: &str = r#"
 fn main {
   println(web3.wallet())
-  println(web3.balance(0))
+  println(web3.balance(""))
   println(web3.keccak("hello"))
   println(web3.send("transfer 1 ETH"))
 }
@@ -595,23 +601,27 @@ fn a_local_value_is_unchanged_by_the_stub_being_configurable() {
 
 #[test]
 fn verify_cannot_be_called_and_the_compiler_says_why() {
-    // `web3.verify` takes a message and a signature, both source-level strings,
-    // and the import is declared with four machine parameters — two `(ptr, len)`
-    // pairs. A literal pushes a pair; a string the host returned pushes one
-    // pointer. So the operand count depends on which the program passed, and
-    // neither combination matches a four-parameter import:
+    // `web3.verify` is refused, and **the reason it is refused is not the reason it
+    // used to be** — which this test asserts on, because a diagnostic that gives a
+    // reason that has stopped being true is worse than no diagnostic.
+    //
+    // It was refused for a calling-convention reason. A message and a signature are
+    // both strings, a string *literal* pushed a `(ptr, len)` pair and a host-returned
+    // string pushed one NUL-terminated pointer, and no import signature accepted
+    // both — so the operand count depended on which the program passed and neither
+    // combination matched:
     //
     //     type mismatch in call, expected [i32, i32, i32, i32] but got [i32, i32, i32]
     //
-    // There is no import signature that accepts both, and choosing one would
-    // decide which misuse to allow. It is refused at the type checker instead, so
-    // the mistake is reported where it can be fixed rather than by an assembler
-    // naming an operand count.
+    // RFC 0009 removed that. A literal is stored NUL-terminated, so both are one
+    // pointer, two parameters accept either, and the arguments would pass through
+    // fine. The refusal stands on a different ground: verifying a signature is
+    // secp256k1 `ecrecover`, JSON-RPC does not expose it, and there is no host call
+    // to make. `personal_sign` signs; nothing verifies.
     //
     // The secure runtime's version used to return 1 for *every* input, which told
-    // a program its signature was valid when nothing had been verified. That is
-    // the failure this whole change exists to remove, and it was reachable
-    // precisely because the call never assembled.
+    // a program its signature was valid when nothing had been verified. That is the
+    // failure this whole change exists to remove.
     let source =
         std::env::temp_dir().join(format!("astrixa_web3_verify_{}.ax", std::process::id()));
     fs::write(
@@ -645,7 +655,13 @@ fn main {
         "and the refusal has to name the function:\n{all}"
     );
     assert!(
-        all.contains("no single import signature accepts both"),
-        "and give the reason, which is a representation problem rather than a missing feature:\n{all}"
+        all.contains("ecrecover"),
+        "and give the real reason, which is a missing primitive rather than a calling \
+         convention. RFC 0009 made both arguments one pointer, so the old reason - no \
+         import signature accepts both - is no longer true and must not be quoted:\n{all}"
+    );
+    assert!(
+        !all.contains("no single import signature accepts both"),
+        "the stale representation reason must be gone from the message entirely:\n{all}"
     );
 }

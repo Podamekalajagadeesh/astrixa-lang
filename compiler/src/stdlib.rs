@@ -32,10 +32,10 @@ pub struct StdlibFunction {
     /// Arguments as written in source, which is not the number of machine
     /// parameters the import is declared with.
     ///
-    /// A string reaches the host as a `(ptr, len)` pair, so a builtin taking one
-    /// string is imported as `(param i32 i32)`. `web3.sign` is declared with two
-    /// machine parameters and is called with one argument. Counting the former
-    /// makes the arity check reject every correct call, so this is the source-level
+    /// A builtin's import can be declared with more parameters than the call
+    /// site has arguments: `web3.sign` is imported with two machine parameters
+    /// and called with one. Counting those would demand four arguments at the
+    /// call site and reject every correct call, so this is the source-level
     /// count and nothing else.
     pub param_count: usize,
     pub return_type: &'static str,
@@ -62,34 +62,117 @@ pub fn builtin_arity(name: &str) -> Option<usize> {
     get_stdlib_info(name).map(|f| f.param_count)
 }
 
+/// What a builtin accepts at one argument position.
+///
+/// `STDLIB_FUNCTIONS` records how many arguments a builtin takes and what it
+/// returns, and nothing about what it accepts — so this is the other half, for
+/// the positions where the answer is unambiguous. It sits beside
+/// [`is_string_param_builtin`] rather than inside it: those three walk `print`,
+/// `println` and `panic`, which accept a *choice* of types because lowering picks
+/// the host import from the argument's type, while these accept one kind.
+///
+/// A builtin whose argument type is genuinely open is absent rather than guessed
+/// at, because a guessed check is a way to reject correct programs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArgKind {
+    Int,
+    Text,
+    /// `len`: text is counted to its NUL terminator, an array is read at its
+    /// length word. Nothing else has a length this builtin can read.
+    TextOrArray,
+}
+
+impl ArgKind {
+    /// How this kind reads in a diagnostic.
+    pub fn describe(self) -> &'static str {
+        match self {
+            ArgKind::Int => "an integer",
+            ArgKind::Text => "text",
+            ArgKind::TextOrArray => "text or an array",
+        }
+    }
+
+    /// Whether a value of `ty` may be passed for this kind.
+    ///
+    /// `Type::Unknown` is not a disagreement here: it means a different error was
+    /// already reported for the expression, and a second one about its type would
+    /// say nothing about the builtin.
+    pub fn accepts(self, ty: &crate::types::Type) -> bool {
+        match self {
+            ArgKind::Int => *ty == crate::types::Type::Int,
+            ArgKind::Text => ty.is_text(),
+            ArgKind::TextOrArray => ty.is_text() || ty.is_array(),
+        }
+    }
+}
+
+/// What a builtin accepts at `index`, or `None` when nothing is declared.
+///
+/// Keyed by name and position rather than carried on [`StdlibFunction`] because
+/// only some positions of some builtins are pinned, and a field most entries
+/// would leave empty is a field the next entry forgets to fill in.
+///
+/// The names here were checked against the calls in this repository before they
+/// were written down — every `hash`, `sha256`, `ai.*`, `fs.*` and `web3.*` call
+/// in `tests/`, `examples/`, `stdlib/` and `docs/` passes what its row below
+/// expects — so the check refuses nothing that is currently written.
+pub fn builtin_arg_kind(name: &str, index: usize) -> Option<ArgKind> {
+    use ArgKind::*;
+    match (name, index) {
+        // Length: text to its terminator, or an array's length word.
+        ("len", 0) => Some(TextOrArray),
+        // Numbers, in the positions where the arithmetic or the exit status is.
+        ("abs", 0) | ("sqrt", 0) | ("sleep", 0) | ("rand", 0) | ("exit", 0) => Some(Int),
+        ("pow", 0 | 1) | ("min", 0 | 1) | ("max", 0 | 1) => Some(Int),
+        // Text, because it is hashed, read, written, sent, or handed to a model.
+        ("hash", 0) | ("keccak", 0) | ("sha256", 0) => Some(Text),
+        ("ai.generate", 0) | ("ai.embed", 0) | ("ai.classify", 0) => Some(Text),
+        ("fs.read", 0) | ("fs.delete", 0) | ("fs.write", 0 | 1) => Some(Text),
+        ("web3.sign", 0) | ("web3.keccak", 0) | ("web3.balance", 0) | ("web3.send", 0) => {
+            Some(Text)
+        }
+        // `print`/`println`/`panic` are walked by `is_string_param_builtin`,
+        // and `time`/`input`/`web3.wallet` take no arguments at all.
+        _ => None,
+    }
+}
+
 /// A builtin that is registered and callable-looking but cannot be called, and
 /// why.
 ///
-/// `web3.verify` is the case. It takes a message and a signature, and both would
-/// be source-level strings — but the import is declared with four machine
-/// parameters, two `(ptr, len)` pairs. A string *literal* does push a pair, and a
-/// string the host returned pushes a single NUL-terminated pointer. So
-/// `web3.verify("hello", sig)` pushes three values against a four-parameter
-/// import and `web3.verify(sig, sig)` pushes two, and neither module assembles:
-/// `type mismatch in call, expected [i32, i32, i32, i32] but got [i32, i32, i32]`.
+/// `web3.verify` is the case, and **the reason it is refused changed in RFC 0009
+/// while the message did not** — which is worth recording, because for a while
+/// this function told users something that had stopped being true.
 ///
-/// There is no import signature that covers both, because the language has one
-/// calling convention and two string representations. Declaring the import as
-/// `(param i32 i32 i32)` would accept a literal and a host string and reject two
-/// of either, so the choice would be which misuse to allow.
+/// It used to be refused for a calling-convention reason. A message and a
+/// signature are both strings, a string *literal* pushed a `(ptr, len)` pair and a
+/// host-returned string pushed a single NUL-terminated pointer, and no single
+/// import signature accepted both. `web3.verify("hello", sig)` pushed three values
+/// against a four-parameter import and `web3.verify(sig, sig)` pushed two, so
+/// neither module assembled. The registry records a `param_count` of 2 and
+/// something reads it, so the call passed the arity check and then failed at the
+/// assembler — a valid-looking program producing an unloadable module, which is
+/// the shape of failure this compiler has been removing one at a time. Refusing it
+/// at the type checker named the cause.
 ///
-/// It was always this way. What changed is that the registry records a
-/// `param_count` of 2 and something now reads it, so a call passes the arity
-/// check and then fails at the assembler — a valid-looking program producing an
-/// unloadable module, which is the shape of failure this compiler has been
-/// removing one at a time. Refusing it at the type checker names the cause.
+/// RFC 0009 removed that cause: a literal is stored NUL-terminated, so both are
+/// one pointer and two parameters accept either. The refusal stands, and it now has
+/// a different and better reason — **verifying a signature is secp256k1
+/// `ecrecover`, and JSON-RPC does not expose it.** `personal_sign` signs; nothing
+/// verifies. So there is no host call to make, and the honest message is that
+/// rather than a representation that no longer exists.
+///
+/// The compiler cannot know whether a future runtime grows the primitive, so the
+/// refusal is a decision about what exists now, and the message says so.
 pub fn uncallable_builtin(name: &str) -> Option<&'static str> {
     match name {
         "web3.verify" => Some(
-            "a message and a signature are both strings, but they do not have the same \
-             representation: a literal is a (ptr, len) pair and one the host returned is a \
-             single pointer, so no single import signature accepts both. Until a calling \
-             convention can pass either, 'web3.verify' cannot be called",
+            "verifying a signature is secp256k1 ecrecover, and JSON-RPC does not expose \
+             it: `personal_sign` signs a message and nothing verifies one. The two \
+             arguments would pass through fine - a string is one pointer on both sides \
+             since RFC 0009 - so the blocker is the missing primitive, not the calling \
+             convention. Until a runtime provides ecrecover, 'web3.verify' cannot be \
+             called",
         ),
         _ => None,
     }
@@ -100,14 +183,18 @@ pub fn is_stdlib(name: &str) -> bool {
     STDLIB_FUNCTIONS.iter().any(|f| f.name == name)
 }
 
-/// Builtins that take a string argument.
+/// Builtins whose argument may be text.
 ///
-/// Codegen represents a string as a `(ptr, len)` pair of `i32`, so these
-/// imports are declared `(param i32 i32)`. Passing an integer instead leaves the
-/// operand stack one value short and produces a module that fails
-/// WebAssembly validation. `STDLIB_FUNCTIONS` records arity but not parameter
-/// types, so the string-taking builtins are listed here for the type checker to
-/// reject the mismatch with a readable diagnostic.
+/// `print` and `println` reach the runtime as two imports — `print_text` for a
+/// pointer to NUL-terminated bytes, `print_int` for one number — and which is
+/// used follows from the argument's type, so a value that is neither has no
+/// import to go through. `panic` takes text only: a message read at an address
+/// that was not a pointer is a message about the wrong thing, so it is walked
+/// here and allowed text and nothing else.
+///
+/// `STDLIB_FUNCTIONS` records arity but not parameter types, so this and
+/// [`builtin_arg_kind`] are where the type checker finds out what a builtin
+/// accepts.
 pub fn is_string_param_builtin(name: &str) -> bool {
     matches!(name, "print" | "println" | "panic")
 }
@@ -117,17 +204,19 @@ pub fn is_fs_function(name: &str) -> bool {
     matches!(name, "fs.read" | "fs.write" | "fs.delete")
 }
 
-/// Whether a builtin hands back a string that already lives in host memory.
+/// Whether a builtin hands back a string.
 ///
-/// These return a single pointer to a NUL-terminated buffer, which is a
-/// different representation from a string literal: a literal is compiled to a
-/// `(ptr, len)` pair. The distinction decides which host import `print` lowers
-/// to, and getting it wrong prints a memory address instead of the text.
+/// This existed to distinguish a host string from a literal, because a host string
+/// was one pointer and a literal was a `(ptr, len)` pair, and the type checker had to
+/// know which it had before it could pick an import. RFC 0009 made a literal
+/// NUL-terminated, so both are one pointer and the question has no answer any more:
+/// every text value is `Type::String`.
 ///
-/// The answer is read from the registry's own `return_type` field rather than
-/// a second hand-maintained list, so the two cannot drift apart. A function that
-/// is not in the registry is a user function, and user functions never return a
-/// host string.
+/// It is kept as a function rather than deleted at the call sites because the
+/// registry's `return_type` field is still the single place that knows which
+/// builtins return text, and `builtin_return_type` reads the same field. Deleting
+/// this one would mean two of its callers asking the registry a slightly different
+/// question, which is how the two drifted apart the first time.
 pub fn returns_host_string(name: &str) -> bool {
     get_stdlib_info(name)
         .map(|f| f.return_type == "string")
@@ -138,20 +227,22 @@ pub fn returns_host_string(name: &str) -> bool {
 /// `returns_host_string` uses.
 ///
 /// Lowering needs this to choose a host import: `print` reaches the runtime as
-/// `print_int` with one value or as `print_str` with a `(ptr, len)` pair, so
-/// `print(abs(x))` is only correct if `abs` is known to return an int. Returning
-/// `Unknown` here used to make lowering fall back to the two-value import and
-/// emit a module that failed validation with a bare "type mismatch in call",
-/// which is a much worse way to learn that `print` was handed a number.
+/// `print_int` with one value or as `print_text` with a pointer to
+/// NUL-terminated bytes, so `print(abs(x))` is only correct if `abs` is known to
+/// return an int. Returning `Unknown` here used to make lowering fall back to
+/// the two-value import and emit a module that failed validation with a bare
+/// "type mismatch in call", which is a much worse way to learn that `print` was
+/// handed a number.
 ///
 /// A name that is not in the registry is a user function, and those are resolved
 /// from the function signatures instead; `Unknown` here means "not a builtin".
 pub fn builtin_return_type(name: &str) -> crate::types::Type {
     match get_stdlib_info(name).map(|f| f.return_type) {
         Some("int") => crate::types::Type::Int,
-        // Every builtin declared as returning a string returns host memory, so
-        // this is `HostString` rather than a `(ptr, len)` literal pair.
-        Some("string") => crate::types::Type::HostString,
+        // Every builtin declared as returning a string returns host memory, and
+        // since RFC 0009 a literal is stored the same way, so there is one type
+        // for both.
+        Some("string") => crate::types::Type::String,
         // `void` builtins leave no value behind, and an unknown name is not a
         // builtin at all.
         _ => crate::types::Type::Unknown,
@@ -396,10 +487,10 @@ pub static STDLIB_FUNCTIONS: &[StdlibFunction] = &[
         name: "web3.verify",
         category: StdlibCategory::Web3,
         description: "Verify a signature (1 for valid, 0 for invalid)",
-        // Two arguments - a message and a signature - each a string, and each a
-        // (ptr, len) pair. The import is declared with four machine parameters,
-        // which is where the 4 came from; counting those would demand four
-        // arguments at the call site and reject every correct call.
+        // Two arguments - a message and a signature, each one pointer since RFC
+        // 0009. The import is declared with four machine parameters, which is
+        // where the 4 came from; counting those would demand four arguments at
+        // the call site and reject every correct call.
         param_count: 2,
         return_type: "int",
     },
@@ -568,21 +659,27 @@ mod tests {
     }
 
     #[test]
-    fn user_functions_are_never_host_strings() {
+    fn a_user_function_is_not_a_builtin_that_returns_text() {
         // The registry is the only source here, so an unlisted name - which is
         // what every user-defined function looks like - must not match.
+        //
+        // The name changed when `Type::HostString` went away in RFC 0009. What is
+        // asserted did not: a user function returning text is a *user* function
+        // and is typed from its signature, not from this registry, and the two
+        // views have to stay distinguishable or lowering would ask the registry
+        // about a name it has never heard of.
         assert!(!returns_host_string("analyze_reason"));
         assert!(!returns_host_string("should_approve"));
         assert!(!returns_host_string(""));
     }
 
     #[test]
-    fn every_string_builtin_is_typed_as_a_host_string() {
-        // `builtin_return_type` is the view of the registry that lowering uses
-        // to choose a host import, and it maps every `return_type: "string"`
-        // entry to `HostString`. `returns_host_string` has to agree with it for
-        // every entry, or one of the two would be reasoning from a different
-        // idea of which builtins hand back a pointer.
+    fn every_string_builtin_is_typed_as_a_string() {
+        // `builtin_return_type` is the view of the registry that the type checker
+        // uses, and it maps every `return_type: "string"` entry to `Type::String`.
+        // `returns_host_string` has to agree with it for every entry, or one of the
+        // two would be reasoning from a different idea of which builtins return
+        // text.
         for f in STDLIB_FUNCTIONS {
             let declared = f.return_type == "string";
             assert_eq!(
@@ -592,7 +689,7 @@ mod tests {
                 f.name
             );
             assert_eq!(
-                builtin_return_type(f.name) == crate::types::Type::HostString,
+                builtin_return_type(f.name) == crate::types::Type::String,
                 declared,
                 "builtin_return_type disagrees with return_type for '{}'",
                 f.name
@@ -602,22 +699,19 @@ mod tests {
 
     #[test]
     fn int_builtins_are_typed_as_int_and_user_functions_as_unknown() {
-        // Lowering needs to tell `print(abs(x))` - one value, so the int import -
-        // apart from `print(s)` - a (ptr, len) pair, so the string import. An
-        // unknown name is a user function and is resolved from the signatures
-        // instead, so it must not be guessed at here.
+        // The type checker has to tell `print(abs(x))` - one number - apart from
+        // `print(s)` - one pointer - or it picks the wrong import. An unknown name
+        // is a user function and is resolved from its signature instead, so it must
+        // not be guessed at here.
         assert_eq!(builtin_return_type("abs"), crate::types::Type::Int);
         assert_eq!(builtin_return_type("len"), crate::types::Type::Int);
         assert_eq!(builtin_return_type("web3.balance"), crate::types::Type::Int);
         assert_eq!(builtin_return_type("web3.verify"), crate::types::Type::Int);
         assert_eq!(
             builtin_return_type("ai.generate"),
-            crate::types::Type::HostString
+            crate::types::Type::String
         );
-        assert_eq!(
-            builtin_return_type("fs.read"),
-            crate::types::Type::HostString
-        );
+        assert_eq!(builtin_return_type("fs.read"), crate::types::Type::String);
         assert_eq!(
             builtin_return_type("analyze_reason"),
             crate::types::Type::Unknown

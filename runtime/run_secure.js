@@ -198,26 +198,82 @@ function decodeCString(ptr) {
 }
 
 /**
+ * The bytes of a NUL-terminated string, excluding the terminator.
+ *
+ * The byte-level counterpart of `decodeCString`, and what the hashing builtins
+ * use: a digest is over exact bytes, and decoding to a JavaScript string and back
+ * would re-encode anything that is not valid UTF-8.
+ *
+ * The bounds check is the same one `decodeCString` makes, and it is load-bearing
+ * rather than defensive: a module can pass any `i32`, and before RFC 0009 the
+ * length argument was checked against the buffer here. A NUL scan is bounded by
+ * the buffer by construction, so the only thing left to reject is a pointer
+ * outside it.
+ */
+function cStringBytes(ptr) {
+  if (!memoryInstance) {
+    throw new SecurityError("Memory not initialized");
+  }
+  if (ptr < 0 || ptr > memoryInstance.buffer.byteLength) {
+    throw new SecurityError("Memory access out of bounds", "MEM_BOUNDS");
+  }
+  const bytes = new Uint8Array(memoryInstance.buffer);
+  let end = ptr;
+  while (end < bytes.length && bytes[end] !== 0) {
+    end++;
+  }
+  return bytes.subarray(ptr, end);
+}
+
+/**
  * Hand out a NUL-terminated region of the module's memory for the host to
  * return a string in, and return its address.
  *
- * The compiler's allocator owns the low addresses, so this starts at the end of
- * the first page and grows the memory as needed. A cursor rather than a fixed
- * offset per call site: the earlier approach gave every builtin a hardcoded
- * address, so a second call to the same builtin overwrote the first result.
+ * The module exports its own bump allocator as `__alloc`, and that export is
+ * the single authority over the heap. The host used to keep a second cursor
+ * starting at the end of linear memory while the module's allocator started
+ * after the static data and grew upward through the same memory - so after
+ * enough array or record allocations the module heap walked into the host's
+ * region and overwrote live host strings, which then printed as empty text.
+ * Asking the module for the block removes the second cursor entirely.
+ *
+ * Calling the export from inside a builtin is safe: WebAssembly allows a host
+ * function to call back into the instance, and the allocator's only state is
+ * its `$heap` global. `__alloc` traps rather than return an out-of-bounds
+ * pointer, so a failed allocation stops the program instead of corrupting it.
+ *
+ * The end-of-memory cursor survives only as a fallback for modules compiled
+ * before the export existed. It cannot be made safe against a module that
+ * allocates - that is the bug - but a pre-export module that never allocates
+ * still runs, which is strictly better than refusing it.
  */
-let hostAllocCursor = 65536;
+let hostAllocCursor = 0;
+let moduleAlloc = null;
 
 function allocHostString(bytes) {
   const needed = bytes.length + 1;
-  if (hostAllocCursor + needed > memoryInstance.buffer.byteLength) {
-    const shortfall = hostAllocCursor + needed - memoryInstance.buffer.byteLength;
-    memoryInstance.grow(Math.ceil(shortfall / 65536));
+  let ptr;
+  if (moduleAlloc) {
+    // Call first, take the view after: `__alloc` may grow memory, and growth
+    // detaches every view of the old buffer.
+    ptr = moduleAlloc(needed);
+    if (ptr + needed > memoryInstance.buffer.byteLength) {
+      throw new Error("__alloc returned an out-of-bounds pointer: " + ptr);
+    }
+  } else {
+    if (hostAllocCursor === 0) {
+      hostAllocCursor = memoryInstance.buffer.byteLength;
+    }
+    if (hostAllocCursor + needed > memoryInstance.buffer.byteLength) {
+      const shortfall = hostAllocCursor + needed - memoryInstance.buffer.byteLength;
+      memoryInstance.grow(Math.ceil(shortfall / 65536));
+    }
+    ptr = hostAllocCursor;
+    hostAllocCursor += needed;
   }
-  const ptr = hostAllocCursor;
-  new Uint8Array(memoryInstance.buffer, ptr, needed).set(bytes);
-  new Uint8Array(memoryInstance.buffer, ptr + bytes.length, 1)[0] = 0;
-  hostAllocCursor += needed;
+  const view = new Uint8Array(memoryInstance.buffer, ptr, needed);
+  view.set(bytes);
+  view[bytes.length] = 0;
   return ptr;
 }
 
@@ -231,42 +287,36 @@ const astrixaStdlib = {
     // CORE I/O FUNCTIONS
     // ==========================================
     
-    print_str: (ptr, len) => {
-      // Check capability
+    // Text reaches the host as one pointer to NUL-terminated bytes. The bounds
+    // check is the one the `(ptr, len)` form used to have, expressed against a
+    // scan: a module can pass any `i32`, and indexing past the end of a
+    // WebAssembly.Memory yields `undefined` rather than throwing.
+    print_text: (ptr) => {
       securityContext.require(Capabilities.IO_PRINT);
-      
+
       if (!memoryInstance) {
         throw new SecurityError("Memory not initialized");
       }
-      
-      if (ptr < 0 || len < 0 || ptr + len > memoryInstance.buffer.byteLength) {
+      if (ptr < 0 || ptr > memoryInstance.buffer.byteLength) {
         throw new SecurityError("Memory access out of bounds", "MEM_BOUNDS");
       }
-      
-      const bytes = new Uint8Array(memoryInstance.buffer, ptr, len);
-      const text = new TextDecoder("utf-8").decode(bytes);
-      process.stdout.write(text);
+      process.stdout.write(decodeCString(ptr));
     },
 
-    println_str: (ptr, len) => {
+    println_text: (ptr) => {
       securityContext.require(Capabilities.IO_PRINT);
-      
+
       if (!memoryInstance) {
         throw new SecurityError("Memory not initialized");
       }
-      
-      if (ptr < 0 || len < 0 || ptr + len > memoryInstance.buffer.byteLength) {
+      if (ptr < 0 || ptr > memoryInstance.buffer.byteLength) {
         throw new SecurityError("Memory access out of bounds", "MEM_BOUNDS");
       }
-      
-      const bytes = new Uint8Array(memoryInstance.buffer, ptr, len);
-      const text = new TextDecoder("utf-8").decode(bytes);
-      console.log(text);
+      console.log(decodeCString(ptr));
     },
 
-    // Integers reach the host as a single value rather than a (ptr, len) pair,
-    // because lowering picks the import from the argument's type. Without these
-    // the secure runtime cannot instantiate a module that prints an integer.
+    // Integers reach the host as a single value, and lowering picks this import
+    // from the argument's type.
     print_int: (value) => {
       securityContext.require(Capabilities.IO_PRINT);
       process.stdout.write(String(value | 0));
@@ -275,30 +325,6 @@ const astrixaStdlib = {
     println_int: (value) => {
       securityContext.require(Capabilities.IO_PRINT);
       process.stdout.write(String(value | 0) + "\n");
-    },
-
-    // A string the host itself produced (ai.generate, fs.read, web3.wallet, ...)
-    // arrives as one pointer to a NUL-terminated buffer. The bound is checked
-    // before each byte is read, because indexing past the end of a
-    // WebAssembly.Memory yields `undefined` rather than throwing.
-    print_cstr: (ptr) => {
-      securityContext.require(Capabilities.IO_PRINT);
-
-      if (!memoryInstance) {
-        throw new SecurityError("Memory not initialized");
-      }
-
-      process.stdout.write(decodeCString(ptr));
-    },
-
-    println_cstr: (ptr) => {
-      securityContext.require(Capabilities.IO_PRINT);
-
-      if (!memoryInstance) {
-        throw new SecurityError("Memory not initialized");
-      }
-
-      console.log(decodeCString(ptr));
     },
 
     input: () => {
@@ -322,23 +348,23 @@ const astrixaStdlib = {
     },
 
     /**
-     * string_eq(a_ptr, a_len, b_ptr, b_len) -> i32
-     * Compare two (ptr, len) pairs of text. Returns 1 if equal, 0 otherwise.
+     * string_eq(a_ptr, b_ptr) -> i32
+     * Compare two NUL-terminated strings. Returns 1 if equal, 0 otherwise.
+     *
+     * Four arguments became two in RFC 0009. The `aLen !== bLen` short-circuit
+     * went with them, and the bounds check is now against the scan rather than
+     * against a supplied length: a module can pass any `i32`, and before this
+     * change that length was what bounded the read. `cStringBytes` rejects a
+     * pointer outside the buffer, and the scan stops at the end of it, so a
+     * comparison still cannot be used to probe memory the module was not given.
      */
-    string_eq: (aPtr, aLen, bPtr, bLen) => {
-      if (aLen !== bLen) return 0;
+    string_eq: (aPtr, bPtr) => {
       if (!memoryInstance) return 1;
-      // Both ranges are checked before any byte is read, so a comparison cannot
-      // be used to probe memory outside what the module was given.
-      if (
-        aPtr < 0 || aLen < 0 || aPtr + aLen > memoryInstance.buffer.byteLength ||
-        bPtr < 0 || bLen < 0 || bPtr + bLen > memoryInstance.buffer.byteLength
-      ) {
-        throw new SecurityError("Memory access out of bounds", "MEM_BOUNDS");
-      }
-      const bytes = new Uint8Array(memoryInstance.buffer);
-      for (let i = 0; i < aLen; i++) {
-        if (bytes[aPtr + i] !== bytes[bPtr + i]) return 0;
+      const a = cStringBytes(aPtr);
+      const b = cStringBytes(bPtr);
+      if (a.length !== b.length) return 0;
+      for (let i = 0; i < a.length; i++) {
+        if (a[i] !== b[i]) return 0;
       }
       return 1;
     },
@@ -349,16 +375,16 @@ const astrixaStdlib = {
       process.exit(code);
     },
 
-    panic: (ptr, len) => {
+    panic: (ptr) => {
       if (!memoryInstance) {
         throw new SecurityError("Memory not initialized");
       }
       
-      if (ptr < 0 || len < 0 || ptr + len > memoryInstance.buffer.byteLength) {
+      if (ptr < 0 || ptr > memoryInstance.buffer.byteLength) {
         throw new SecurityError("Memory access out of bounds", "MEM_BOUNDS");
       }
       
-      const bytes = new Uint8Array(memoryInstance.buffer, ptr, len);
+      const bytes = cStringBytes(ptr);
       const message = new TextDecoder("utf-8").decode(bytes);
       console.error(`\n❌ ASTRIXA PANIC: ${message}`);
       process.exit(1);
@@ -372,7 +398,7 @@ const astrixaStdlib = {
      * fs.read(path_ptr, path_len) -> ptr to file contents
      * Requires: FS_READ capability
      */
-    fs_read: (pathPtr, pathLen) => {
+    fs_read: (pathPtr) => {
       // SECURITY: Require capability
       securityContext.require(Capabilities.FS_READ);
       
@@ -380,12 +406,12 @@ const astrixaStdlib = {
         throw new SecurityError("Memory not initialized");
       }
       
-      if (pathPtr < 0 || pathLen < 0 || pathPtr + pathLen > memoryInstance.buffer.byteLength) {
+      if (pathPtr < 0 || pathPtr > memoryInstance.buffer.byteLength) {
         throw new SecurityError("Memory access out of bounds", "MEM_BOUNDS");
       }
       
       // Read the path from memory
-      const pathBytes = new Uint8Array(memoryInstance.buffer, pathPtr, pathLen);
+      const pathBytes = cStringBytes(pathPtr);
       const filePath = new TextDecoder("utf-8").decode(pathBytes);
       
       try {
@@ -406,7 +432,7 @@ const astrixaStdlib = {
      * fs.write(path_ptr, path_len, data_ptr, data_len)
      * Requires: FS_WRITE capability
      */
-    fs_write: (pathPtr, pathLen, dataPtr, dataLen) => {
+    fs_write: (pathPtr, dataPtr) => {
       securityContext.require(Capabilities.FS_WRITE);
       
       if (!memoryInstance) {
@@ -414,15 +440,15 @@ const astrixaStdlib = {
       }
       
       // Validate memory bounds
-      if (pathPtr < 0 || pathLen < 0 || pathPtr + pathLen > memoryInstance.buffer.byteLength) {
+      if (pathPtr < 0 || pathPtr > memoryInstance.buffer.byteLength) {
         throw new SecurityError("Memory access out of bounds", "MEM_BOUNDS");
       }
-      if (dataPtr < 0 || dataLen < 0 || dataPtr + dataLen > memoryInstance.buffer.byteLength) {
+      if (pathPtr < 0 || pathPtr > memoryInstance.buffer.byteLength) {
         throw new SecurityError("Memory access out of bounds", "MEM_BOUNDS");
       }
       
-      const pathBytes = new Uint8Array(memoryInstance.buffer, pathPtr, pathLen);
-      const dataBytes = new Uint8Array(memoryInstance.buffer, dataPtr, dataLen);
+      const pathBytes = cStringBytes(pathPtr);
+      const dataBytes = cStringBytes(dataPtr);
       const filePath = new TextDecoder("utf-8").decode(pathBytes);
       const fileData = Buffer.from(dataBytes);
       
@@ -438,18 +464,18 @@ const astrixaStdlib = {
      * fs.delete(path_ptr, path_len)
      * Requires: FS_DELETE capability
      */
-    fs_delete: (pathPtr, pathLen) => {
+    fs_delete: (pathPtr) => {
       securityContext.require(Capabilities.FS_DELETE);
       
       if (!memoryInstance) {
         throw new SecurityError("Memory not initialized");
       }
       
-      if (pathPtr < 0 || pathLen < 0 || pathPtr + pathLen > memoryInstance.buffer.byteLength) {
+      if (pathPtr < 0 || pathPtr > memoryInstance.buffer.byteLength) {
         throw new SecurityError("Memory access out of bounds", "MEM_BOUNDS");
       }
       
-      const pathBytes = new Uint8Array(memoryInstance.buffer, pathPtr, pathLen);
+      const pathBytes = cStringBytes(pathPtr);
       const filePath = new TextDecoder("utf-8").decode(pathBytes);
       
       try {
@@ -469,17 +495,17 @@ const astrixaStdlib = {
      * Answers from the configured provider, or from this process's constants
      * when none is configured. A live provider needs `net.http`.
      */
-    ai_generate: (promptPtr, promptLen) => {
+    ai_generate: (promptPtr) => {
       if (!memoryInstance) {
         throw new SecurityError("Memory not initialized");
       }
       
-      if (promptPtr < 0 || promptLen < 0 || promptPtr + promptLen > memoryInstance.buffer.byteLength) {
+      if (promptPtr < 0 || promptPtr > memoryInstance.buffer.byteLength) {
         throw new SecurityError("Memory access out of bounds", "MEM_BOUNDS");
       }
       
       try {
-        const promptBytes = new Uint8Array(memoryInstance.buffer, promptPtr, promptLen);
+        const promptBytes = cStringBytes(promptPtr);
         const prompt = new TextDecoder("utf-8").decode(promptBytes);
         
         // Answers come from `ai_provider.js`, so this runtime and `run.js`
@@ -508,17 +534,17 @@ const astrixaStdlib = {
      * Answers from the configured provider, or from this process's constants
      * when none is configured. A live provider needs `net.http`.
      */
-    ai_embed: (textPtr, textLen) => {
+    ai_embed: (textPtr) => {
       if (!memoryInstance) {
         throw new SecurityError("Memory not initialized");
       }
       
-      if (textPtr < 0 || textLen < 0 || textPtr + textLen > memoryInstance.buffer.byteLength) {
+      if (textPtr < 0 || textPtr > memoryInstance.buffer.byteLength) {
         throw new SecurityError("Memory access out of bounds", "MEM_BOUNDS");
       }
       
       try {
-        const textBytes = new Uint8Array(memoryInstance.buffer, textPtr, textLen);
+        const textBytes = cStringBytes(textPtr);
         const text = new TextDecoder("utf-8").decode(textBytes);
         
         // The same provider, and so the same `net.http` requirement.
@@ -538,17 +564,17 @@ const astrixaStdlib = {
      * Answers from the configured provider, or from this process's constants
      * when none is configured. A live provider needs `net.http`.
      */
-    ai_classify: (textPtr, textLen) => {
+    ai_classify: (textPtr) => {
       if (!memoryInstance) {
         throw new SecurityError("Memory not initialized");
       }
       
-      if (textPtr < 0 || textLen < 0 || textPtr + textLen > memoryInstance.buffer.byteLength) {
+      if (textPtr < 0 || textPtr > memoryInstance.buffer.byteLength) {
         throw new SecurityError("Memory access out of bounds", "MEM_BOUNDS");
       }
       
       try {
-        const textBytes = new Uint8Array(memoryInstance.buffer, textPtr, textLen);
+        const textBytes = cStringBytes(textPtr);
         const text = new TextDecoder("utf-8").decode(textBytes);
         
         // A live classifier is asked for one of the configured labels, and an
@@ -579,6 +605,13 @@ const astrixaStdlib = {
     // TIME FUNCTIONS (ALWAYS SAFE)
     // ==========================================
     
+    // Not a Unix timestamp: ToInt32 of the millisecond clock, so a signed
+    // i32 holding its low 32 bits — negative once bit 31 is set, wrapping
+    // every 2^32 ms (~49.7 days), and not monotonic across the wrap. Same
+    // host function and same value as `runtime/run.js`; see the comment
+    // there for the full description. "ALWAYS SAFE" in the header above
+    // means it needs no capability, not that it is deterministic — `rand`
+    // on the line above is also always available and also nondeterministic.
     time: () => Date.now() | 0,
     sleep: (ms) => {
       // Sync sleep not supported
@@ -589,28 +622,28 @@ const astrixaStdlib = {
     // CRYPTO FUNCTIONS (WITH SECURITY)
     // ==========================================
     
-    hash: (ptr, len) => {
+    hash: (ptr) => {
       // Crypto operations should probably require explicit capability
       // For now, allow hashing as it's read-only
       if (!memoryInstance) return 0;
-      if (ptr < 0 || len < 0 || ptr + len > memoryInstance.buffer.byteLength) {
+      if (ptr < 0 || ptr > memoryInstance.buffer.byteLength) {
         throw new SecurityError("Memory access out of bounds", "MEM_BOUNDS");
       }
       
-      const bytes = new Uint8Array(memoryInstance.buffer, ptr, len);
+      const bytes = cStringBytes(ptr);
       const data = Buffer.from(bytes);
       const hash = crypto.createHash("sha256").update(data).digest("hex");
       console.log(`[hash] ${hash}`);
       return allocHostString(Buffer.from(hash, "utf-8"));
     },
 
-    keccak: (ptr, len) => {
+    keccak: (ptr) => {
       if (!memoryInstance) return 0;
-      if (ptr < 0 || len < 0 || ptr + len > memoryInstance.buffer.byteLength) {
+      if (ptr < 0 || ptr > memoryInstance.buffer.byteLength) {
         throw new SecurityError("Memory access out of bounds", "MEM_BOUNDS");
       }
       
-      const bytes = new Uint8Array(memoryInstance.buffer, ptr, len);
+      const bytes = cStringBytes(ptr);
       const data = Buffer.from(bytes);
       // Keccak would require an additional library; SHA-256 stands in, as it
       // does in `run.js`, so both runtimes report the same digest.
@@ -619,13 +652,13 @@ const astrixaStdlib = {
       return allocHostString(Buffer.from(hash, "utf-8"));
     },
 
-    sha256: (ptr, len) => {
+    sha256: (ptr) => {
       if (!memoryInstance) return 0;
-      if (ptr < 0 || len < 0 || ptr + len > memoryInstance.buffer.byteLength) {
+      if (ptr < 0 || ptr > memoryInstance.buffer.byteLength) {
         throw new SecurityError("Memory access out of bounds", "MEM_BOUNDS");
       }
       
-      const bytes = new Uint8Array(memoryInstance.buffer, ptr, len);
+      const bytes = cStringBytes(ptr);
       const data = Buffer.from(bytes);
       const hash = crypto.createHash("sha256").update(data).digest("hex");
       console.log(`[sha256] ${hash}`);
@@ -665,14 +698,14 @@ const astrixaStdlib = {
      * Local mode returns SHA-256 of the message, which is not a signature; live
      * mode asks the node for `personal_sign`, which is. The banner says which.
      */
-    web3_sign: (msgPtr, msgLen) => {
+    web3_sign: (msgPtr) => {
       securityContext.require(Capabilities.WEB3);
       if (!memoryInstance) return 0;
-      if (msgPtr < 0 || msgLen < 0 || msgPtr + msgLen > memoryInstance.buffer.byteLength) {
+      if (msgPtr < 0 || msgPtr > memoryInstance.buffer.byteLength) {
         throw new SecurityError("Memory access out of bounds", "MEM_BOUNDS");
       }
       const message = new TextDecoder("utf-8").decode(
-        new Uint8Array(memoryInstance.buffer, msgPtr, msgLen)
+        cStringBytes(msgPtr)
       );
       return allocHostString(Buffer.from(web3Provider.sign(message), "utf-8"));
     },
@@ -685,21 +718,17 @@ const astrixaStdlib = {
      * compares a SHA-256 of the message against the signature, which answers a
      * narrower question honestly, and the banner names it as local.
      */
-    web3_verify: (msgPtr, msgLen, sigPtr, sigLen) => {
+    web3_verify: (msgPtr, sigPtr) => {
       securityContext.require(Capabilities.WEB3);
       if (!memoryInstance) return 0;
       if (
-        msgPtr < 0 || msgLen < 0 || msgPtr + msgLen > memoryInstance.buffer.byteLength ||
-        sigPtr < 0 || sigLen < 0 || sigPtr + sigLen > memoryInstance.buffer.byteLength
+        msgPtr < 0 || msgPtr > memoryInstance.buffer.byteLength ||
+        sigPtr < 0 || sigPtr > memoryInstance.buffer.byteLength
       ) {
         throw new SecurityError("Memory access out of bounds", "MEM_BOUNDS");
       }
-      const message = new TextDecoder("utf-8").decode(
-        new Uint8Array(memoryInstance.buffer, msgPtr, msgLen)
-      );
-      const signature = new TextDecoder("utf-8").decode(
-        new Uint8Array(memoryInstance.buffer, sigPtr, sigLen)
-      );
+      const message = decodeCString(msgPtr);
+      const signature = decodeCString(sigPtr);
       return web3Provider.verify(message, signature);
     },
 
@@ -707,14 +736,14 @@ const astrixaStdlib = {
      * web3.keccak(data_ptr, data_len) -> i32
      * Real Keccak-256 in live mode, the SHA3-256 approximation locally.
      */
-    web3_keccak: (ptr, len) => {
+    web3_keccak: (ptr) => {
       securityContext.require(Capabilities.WEB3);
       if (!memoryInstance) return 0;
-      if (ptr < 0 || len < 0 || ptr + len > memoryInstance.buffer.byteLength) {
+      if (ptr < 0 || ptr > memoryInstance.buffer.byteLength) {
         throw new SecurityError("Memory access out of bounds", "MEM_BOUNDS");
       }
       const data = new TextDecoder("utf-8").decode(
-        new Uint8Array(memoryInstance.buffer, ptr, len)
+        cStringBytes(ptr)
       );
       const result = web3Provider.keccak(data);
       if (result.approximate) {
@@ -745,14 +774,14 @@ const astrixaStdlib = {
      * A real broadcast in live mode. Locally, a hash derived from the
      * transaction so it is at least traceable to what was asked for.
      */
-    web3_send: (txPtr, txLen) => {
+    web3_send: (txPtr) => {
       securityContext.require(Capabilities.WEB3);
       if (!memoryInstance) return 0;
-      if (txPtr < 0 || txLen < 0 || txPtr + txLen > memoryInstance.buffer.byteLength) {
+      if (txPtr < 0 || txPtr > memoryInstance.buffer.byteLength) {
         throw new SecurityError("Memory access out of bounds", "MEM_BOUNDS");
       }
       const txData = new TextDecoder("utf-8").decode(
-        new Uint8Array(memoryInstance.buffer, txPtr, txLen)
+        cStringBytes(txPtr)
       );
       return allocHostString(Buffer.from(web3Provider.send(txData), "utf-8"));
     },
@@ -800,6 +829,15 @@ async function runWasm(wasmPath, capabilities = DEFAULT_CAPABILITIES) {
     if (exports.memory) {
       memoryInstance = exports.memory;
     }
+
+    // The module's own allocator, if it exports one (every module compiled
+    // since the shared-heap fix does). Host strings are allocated through it,
+    // so they land in the same bump sequence as arrays and records rather than
+    // in a second region the module heap can grow into. This is the module's
+    // own linear memory either way - calling the export grants no capability
+    // this runtime gates.
+    moduleAlloc =
+      typeof exports.__alloc === "function" ? exports.__alloc : null;
 
     console.log("🚀 ASTRIXA Runtime - Executing WASM\n");
 

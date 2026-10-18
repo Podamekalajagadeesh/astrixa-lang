@@ -187,6 +187,8 @@ fn main {
 // that one. An earlier version of the CLI passed its own memory in as an import;
 // the module does not import memory, so every read returned zeroes.
 let memory = null;
+// Legacy fallback cursor for modules compiled before `__alloc` was exported;
+// see `allocHostString` below for why it is no longer the primary path.
 let hostCursor = 0;
 
 function bytes() {
@@ -194,10 +196,10 @@ function bytes() {
   return new Uint8Array(memory.buffer);
 }
 
-function readText(ptr, len) {
-  return new TextDecoder().decode(bytes().subarray(ptr, ptr + len));
-}
-
+// A string is one pointer to NUL-terminated bytes, since RFC 0009: a literal is
+// stored terminated in the data section, and a host builtin returns a pointer to
+// a terminated buffer. There were two shapes before - a (ptr, len) pair for a
+// literal and a bare pointer for a host string - and this page had to carry both.
 function readCString(ptr) {
   const view = bytes();
   let end = ptr;
@@ -205,19 +207,42 @@ function readCString(ptr) {
   return new TextDecoder().decode(view.subarray(ptr, end));
 }
 
-// A string the host produced is one pointer to a NUL-terminated buffer. Bump
-// past the program's own data so a second call cannot overwrite the first.
+// A string the host produced is one pointer to a NUL-terminated buffer. The
+// block comes from the module's own exported bump allocator (`__alloc`), which
+// is the single authority over the heap. The host used to keep a second cursor
+// starting at the end of linear memory while the module's allocator started
+// after the static data and grew upward through the same memory - so after
+// enough array or record allocations the module heap walked into the host's
+// region and overwrote live host strings, which then printed as empty text.
+// Asking the module for the block removes the second cursor entirely.
+//
+// The end-of-memory cursor survives only as a fallback for modules compiled
+// before the export existed; it cannot be made safe against a module that
+// allocates, but a pre-export module that never allocates still runs.
+let moduleAlloc = null;
+
 function allocHostString(text) {
   const payload = new TextEncoder().encode(text);
   const needed = payload.length + 1;
-  if (hostCursor === 0) hostCursor = bytes().length;
-  if (hostCursor + needed > memory.buffer.byteLength) {
-    memory.grow(Math.ceil((hostCursor + needed - memory.buffer.byteLength) / 65536));
+  let ptr;
+  if (moduleAlloc) {
+    // Call first, take the view after: `__alloc` may grow memory, and growth
+    // detaches every view of the old buffer.
+    ptr = moduleAlloc(needed);
+    if (ptr + needed > memory.buffer.byteLength) {
+      throw new Error('__alloc returned an out-of-bounds pointer: ' + ptr);
+    }
+  } else {
+    if (hostCursor === 0) hostCursor = bytes().length;
+    if (hostCursor + needed > memory.buffer.byteLength) {
+      memory.grow(Math.ceil((hostCursor + needed - memory.buffer.byteLength) / 65536));
+    }
+    ptr = hostCursor;
+    hostCursor += needed;
   }
-  const ptr = hostCursor;
-  new Uint8Array(memory.buffer, ptr, needed).set(payload);
-  new Uint8Array(memory.buffer, ptr + payload.length, 1)[0] = 0;
-  hostCursor += needed;
+  const view = new Uint8Array(memory.buffer, ptr, needed);
+  view.set(payload);
+  view[payload.length] = 0;
   return ptr;
 }
 
@@ -227,24 +252,37 @@ const line = (text) => log.push(text);
 function buildImports(classification) {
   return {
     env: {
-      print_str: (ptr, len) => line(readText(ptr, len)),
-      println_str: (ptr, len) => line(readText(ptr, len)),
+      print_text: (ptr) => line(readCString(ptr)),
+      println_text: (ptr) => line(readCString(ptr)),
       print_int: (value) => line(String(value)),
       println_int: (value) => line(String(value)),
-      print_cstr: (ptr) => line(readCString(ptr)),
-      println_cstr: (ptr) => line(readCString(ptr)),
       len: (ptr) => readCString(ptr).length,
-      string_eq: (aPtr, aLen, bPtr, bLen) =>
-        readText(aPtr, aLen) === readText(bPtr, bLen) ? 1 : 0,
-      panic: (ptr, len) => { throw new Error('Panic: ' + readText(ptr, len)); },
+      string_eq: (aPtr, bPtr) => (readCString(aPtr) === readCString(bPtr) ? 1 : 0),
+      panic: (ptr) => { throw new Error('Panic: ' + readCString(ptr)); },
+
+      // RFC 0011 §5.1 added `exit` to the portable CORE surface: a program
+      // that called it used to die at instantiation with a LinkError naming
+      // an import the compiler accepts and this page did not provide. A
+      // browser has no process to exit, so the page does what `panic` does —
+      // the host function throws, which stops the module, because without a
+      // throw (codegen emits no `unreachable` after the call) everything the
+      // program placed after `exit(...)` would run here and nowhere else. The
+      // error carries the code; the catch in `run` shows the transcript the
+      // program printed before leaving, and names the code.
+      exit: (code) => {
+        line('🔚 Program exited with code: ' + code);
+        const error = new Error('Program exited with code: ' + code);
+        error.astrixaExit = code;
+        throw error;
+      },
 
       // Local, deterministic answers. There is no provider in the browser, so
       // these are constants from this page - the same arrangement the Node
       // runtimes use when no key is set.
-      ai_generate: (ptr, len) =>
-        allocHostString('[AI Generated] Response to: ' + readText(ptr, len)),
-      ai_classify: (ptr, len) => {
-        line('[ai.classify] ' + readText(ptr, len) + ' -> ' + classification);
+      ai_generate: (ptr) =>
+        allocHostString('[AI Generated] Response to: ' + readCString(ptr)),
+      ai_classify: (ptr) => {
+        line('[ai.classify] ' + readCString(ptr) + ' -> ' + classification);
         return allocHostString(classification);
       },
       ai_embed: (ptr) => {
@@ -270,6 +308,7 @@ async function run() {
   log = [];
   memory = null;
   hostCursor = 0;
+  moduleAlloc = null;
 
   const started = performance.now();
 
@@ -282,6 +321,10 @@ async function run() {
     const module = await WebAssembly.instantiate(binary, buildImports($('verdict').value));
     memory = module.instance.exports.memory;
     if (!memory) throw new Error('the module did not export a memory');
+    moduleAlloc =
+      typeof module.instance.exports.__alloc === 'function'
+        ? module.instance.exports.__alloc
+        : null;
 
     const main = module.instance.exports.main;
     if (typeof main !== 'function') {
@@ -294,6 +337,20 @@ async function run() {
     show(log.length ? log.join('\n') : '(the program printed nothing)', 'ok');
   } catch (error) {
     const text = String(error && error.message ? error.message : error);
+
+    // The program ended itself through `exit`. Whatever it printed before
+    // that point, plus the exit line the host appended, is the whole output —
+    // the same transcript the Node runtimes show on their way out with that
+    // code. Zero is a clean end; anything else is reported as a failure, the
+    // way a non-zero process exit would be.
+    if (error && typeof error.astrixaExit === 'number') {
+      $('status').textContent = 'exited with code ' + error.astrixaExit;
+      show(
+        log.length ? log.join('\n') : '(the program printed nothing)',
+        error.astrixaExit === 0 ? 'ok' : 'err'
+      );
+      return;
+    }
 
     // A missing import names itself, which is more useful than a stack trace.
     const missing = /Import #\d+ "env" "([a-z_]+)"/.exec(text);

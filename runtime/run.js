@@ -58,43 +58,76 @@ function decodeCString(ptr) {
 }
 
 /**
- * Read `len` bytes at `ptr` as text.
+ * The bytes of a NUL-terminated string, excluding the terminator.
  *
- * The other shape a string arrives in. A string *literal* is a `(ptr, len)` pair
- * in the module's data section, while a string the host handed back is a bare
- * NUL-terminated pointer. Which one a builtin gets depends on what the program
- * passed, and reading it as the wrong shape yields the right length of the wrong
- * bytes.
+ * The byte-level counterpart of `decodeCString`, and what the hashing builtins
+ * use rather than the text one: a digest is over an exact byte sequence, and
+ * decoding to a JavaScript string and back would re-encode anything that is not
+ * valid UTF-8.
+ *
+ * Before RFC 0009 there were two shapes - a `(ptr, len)` pair for a literal and a
+ * bare pointer for a host string - and reading one as the other produced the right
+ * length of the wrong bytes. There is one shape now, and this is the whole of it.
  */
-function decodeString(ptr, len) {
-  if (!memoryInstance) return "";
-  const bytes = new Uint8Array(memoryInstance.buffer, ptr, len);
-  return new TextDecoder("utf-8").decode(bytes);
+function cStringBytes(ptr) {
+  if (!memoryInstance) return new Uint8Array(0);
+  const bytes = new Uint8Array(memoryInstance.buffer);
+  let end = ptr;
+  while (end < bytes.length && bytes[end] !== 0) {
+    end++;
+  }
+  return bytes.subarray(ptr, end);
 }
-
 /**
  * Hand out a NUL-terminated region of the module's memory for a builtin to
  * return a string in, and return its address.
  *
- * The compiler's allocator owns the low addresses, so this starts at the end of
- * the first page and grows the memory as needed. A cursor rather than a fixed
- * offset per builtin: with fixed offsets a second call to the same builtin
- * overwrote the first call's result, and a result too large for the page was
- * silently dropped while its address was still returned.
+ * The module exports its own bump allocator as `__alloc`, and that export is
+ * the single authority over the heap. The host used to keep a second cursor
+ * starting at the end of linear memory while the module's allocator started
+ * after the static data and grew upward through the same memory - so after
+ * enough array or record allocations the module heap walked into the host's
+ * region and overwrote live host strings, which then printed as empty text.
+ * Asking the module for the block removes the second cursor entirely.
+ *
+ * Calling the export from inside a builtin is safe: WebAssembly allows a host
+ * function to call back into the instance, and the allocator's only state is
+ * its `$heap` global. `__alloc` traps rather than return an out-of-bounds
+ * pointer, so a failed allocation stops the program instead of corrupting it.
+ *
+ * The end-of-memory cursor survives only as a fallback for modules compiled
+ * before the export existed. It cannot be made safe against a module that
+ * allocates - that is the bug - but a pre-export module that never allocates
+ * still runs, which is strictly better than refusing it.
  */
-let hostAllocCursor = 65536;
+let hostAllocCursor = 0;
+let moduleAlloc = null;
 
 function allocHostString(text) {
   const bytes = Buffer.from(text, "utf-8");
   const needed = bytes.length + 1;
-  if (hostAllocCursor + needed > memoryInstance.buffer.byteLength) {
-    const shortfall = hostAllocCursor + needed - memoryInstance.buffer.byteLength;
-    memoryInstance.grow(Math.ceil(shortfall / 65536));
+  let ptr;
+  if (moduleAlloc) {
+    // Call first, take the view after: `__alloc` may grow memory, and growth
+    // detaches every view of the old buffer.
+    ptr = moduleAlloc(needed);
+    if (ptr + needed > memoryInstance.buffer.byteLength) {
+      throw new Error("__alloc returned an out-of-bounds pointer: " + ptr);
+    }
+  } else {
+    if (hostAllocCursor === 0) {
+      hostAllocCursor = memoryInstance.buffer.byteLength;
+    }
+    if (hostAllocCursor + needed > memoryInstance.buffer.byteLength) {
+      const shortfall = hostAllocCursor + needed - memoryInstance.buffer.byteLength;
+      memoryInstance.grow(Math.ceil(shortfall / 65536));
+    }
+    ptr = hostAllocCursor;
+    hostAllocCursor += needed;
   }
-  const ptr = hostAllocCursor;
-  new Uint8Array(memoryInstance.buffer, ptr, needed).set(bytes);
-  new Uint8Array(memoryInstance.buffer, ptr + bytes.length, 1)[0] = 0;
-  hostAllocCursor += needed;
+  const view = new Uint8Array(memoryInstance.buffer, ptr, needed);
+  view.set(bytes);
+  view[bytes.length] = 0;
   return ptr;
 }
 
@@ -104,28 +137,29 @@ const astrixaStdlib = {
     // CORE I/O FUNCTIONS
     // ==========================================
     
-    // Print a string to console (no newline)
-    // Parameters: ptr (i32), len (i32)
-    print_str: (ptr, len) => {
+    // Print text to console, no newline.
+    // Parameters: ptr (i32) - a pointer to NUL-terminated bytes
+    //
+    // One argument, since RFC 0009. A literal in the data section is stored
+    // NUL-terminated and a builtin returns a pointer to a terminated buffer, so
+    // the two are the same shape and the separate `print_str`/`print_cstr` pair
+    // this replaces was one representation wearing two names.
+    print_text: (ptr) => {
       if (!memoryInstance) {
         console.error("Memory not initialized");
         return;
       }
-      const bytes = new Uint8Array(memoryInstance.buffer, ptr, len);
-      const text = new TextDecoder("utf-8").decode(bytes);
-      process.stdout.write(text);
+      process.stdout.write(decodeCString(ptr));
     },
 
-    // Print a string with newline
-    // Parameters: ptr (i32), len (i32)
-    println_str: (ptr, len) => {
+    // Print text with a newline.
+    // Parameters: ptr (i32) - a pointer to NUL-terminated bytes
+    println_text: (ptr) => {
       if (!memoryInstance) {
         console.error("Memory not initialized");
         return;
       }
-      const bytes = new Uint8Array(memoryInstance.buffer, ptr, len);
-      const text = new TextDecoder("utf-8").decode(bytes);
-      console.log(text);
+      process.stdout.write(decodeCString(ptr) + "\n");
     },
 
     // Print an integer (no newline)
@@ -142,29 +176,6 @@ const astrixaStdlib = {
     // Parameters: value (i32)
     println_int: (value) => {
       process.stdout.write(String(value | 0) + "\n");
-    },
-
-    // Print a string the host itself produced, given only a pointer.
-    // Parameters: ptr (i32)
-    //
-    // AI and Web3 builtins (`ai.generate`, `web3.wallet`, ...) write their
-    // result into linear memory and return its address; there is no length to
-    // go with it, so the buffer is NUL-terminated. This is the same
-    // convention `len` below already assumes when measuring a host string.
-    print_cstr: (ptr) => {
-      if (!memoryInstance) {
-        console.error("Memory not initialized");
-        return;
-      }
-      process.stdout.write(decodeCString(ptr));
-    },
-
-    println_cstr: (ptr) => {
-      if (!memoryInstance) {
-        console.error("Memory not initialized");
-        return;
-      }
-      process.stdout.write(decodeCString(ptr) + "\n");
     },
 
     // Read a line from stdin (returns ptr to string)
@@ -193,22 +204,26 @@ const astrixaStdlib = {
       return end - ptr;
     },
 
-    // Compare two (ptr, len) pairs of text.
-    // Parameters: a_ptr, a_len, b_ptr, b_len (i32 each)
+    // Compare two NUL-terminated strings.
+    // Parameters: a_ptr, b_ptr (i32 each)
     // Returns: i32 (1 if the bytes are equal, 0 otherwise)
-    string_eq: (aPtr, aLen, bPtr, bLen) => {
-      // Unequal lengths cannot be equal. This also keeps a long string from
-      // being scanned against a short one.
-      if (aLen !== bLen) return 0;
+    //
+    // Four arguments became two in RFC 0009. The `aLen !== bLen` short-circuit
+    // is gone with them, and it is worth saying why that is not a regression:
+    // the old form could reject on length alone because the lengths were
+    // supplied, whereas finding the end of each buffer is what the scan does
+    // anyway. The comparison still stops at the first difference, so a long
+    // string is never fully scanned against a short one.
+    string_eq: (aPtr, bPtr) => {
       if (!memoryInstance) return 1;
-      const bytes = new Uint8Array(memoryInstance.buffer);
-      // Compared as raw bytes rather than decoded text: a slice reaching past
-      // the end of memory would be an out-of-bounds view, and equality of text
-      // is equality of its bytes.
-      for (let i = 0; i < aLen; i++) {
-        const a = bytes[aPtr + i];
-        const b = bytes[bPtr + i];
-        if (a === undefined || b === undefined || a !== b) return 0;
+      const a = cStringBytes(aPtr);
+      const b = cStringBytes(bPtr);
+      // Compared as raw bytes rather than decoded text: equality of text is
+      // equality of its bytes, and decoding would quietly normalise a
+      // difference in invalid UTF-8 into no difference at all.
+      if (a.length !== b.length) return 0;
+      for (let i = 0; i < a.length; i++) {
+        if (a[i] !== b[i]) return 0;
       }
       return 1;
     },
@@ -222,12 +237,12 @@ const astrixaStdlib = {
 
     // STEP 48: Panic handler - abort with error message
     // Parameters: ptr (i32), len (i32)
-    panic: (ptr, len) => {
+    panic: (ptr) => {
       if (!memoryInstance) {
         console.error("⚠️  ASTRIXA PANIC: Memory not initialized");
         process.exit(1);
       }
-      const bytes = new Uint8Array(memoryInstance.buffer, ptr, len);
+      const bytes = cStringBytes(ptr);
       const message = new TextDecoder("utf-8").decode(bytes);
       console.error(`\n❌ ASTRIXA PANIC: ${message}`);
       console.error("Program terminated.\n");
@@ -260,7 +275,15 @@ const astrixaStdlib = {
     // TIME FUNCTIONS
     // ==========================================
     
-    // Current Unix timestamp in milliseconds
+    // Not a Unix timestamp. `Date.now() | 0` is ToInt32 of the millisecond
+    // clock, which keeps only its low 32 bits and reinterprets bit 31 as a
+    // sign: the result is a signed i32 that goes negative when that bit is
+    // set and repeats every 2^32 ms (~49.7 days). It is therefore not
+    // monotonic, not comparable across a wrap, and cannot be turned back
+    // into a wall-clock reading. It is nondeterministic, so it also breaks
+    // the compile-twice-same-bytes property (see STATUS_REFERENCE). Changing
+    // what this returns is a language-semantics change and needs an RFC; the
+    // comment describes the value the code actually produces today.
     time: () => Date.now() | 0,
     
     // Sleep for specified milliseconds
@@ -277,9 +300,9 @@ const astrixaStdlib = {
     // Generic hash (defaults to keccak256)
     // Parameters: ptr (i32), len (i32)
     // Returns: i32 (pointer to hash string)
-    hash: (ptr, len) => {
+    hash: (ptr) => {
       if (!memoryInstance) return 0;
-      const bytes = new Uint8Array(memoryInstance.buffer, ptr, len);
+      const bytes = cStringBytes(ptr);
       const data = Buffer.from(bytes);
       
       // Use keccak256 (requires ethereum-cryptography or similar)
@@ -296,9 +319,9 @@ const astrixaStdlib = {
     // Keccak-256 hash (Ethereum standard)
     // Parameters: ptr (i32), len (i32)
     // Returns: i32 (pointer to hash)
-    keccak: (ptr, len) => {
+    keccak: (ptr) => {
       if (!memoryInstance) return 0;
-      const bytes = new Uint8Array(memoryInstance.buffer, ptr, len);
+      const bytes = cStringBytes(ptr);
       const data = Buffer.from(bytes);
       
       // Requires keccak256 library
@@ -312,9 +335,9 @@ const astrixaStdlib = {
     // SHA-256 hash
     // Parameters: ptr (i32), len (i32)
     // Returns: i32 (pointer to hash)
-    sha256: (ptr, len) => {
+    sha256: (ptr) => {
       if (!memoryInstance) return 0;
-      const bytes = new Uint8Array(memoryInstance.buffer, ptr, len);
+      const bytes = cStringBytes(ptr);
       const data = Buffer.from(bytes);
       
       const hash = crypto.createHash("sha256").update(data).digest("hex");
@@ -344,13 +367,13 @@ const astrixaStdlib = {
     // AI text generation (takes prompt, returns generated text)
     // Parameters: ptr (i32), len (i32)
     // Returns: i32 (pointer to generated string)
-    ai_generate: (ptr, len) => {
+    ai_generate: (ptr) => {
       if (!memoryInstance) {
         console.error("Memory not initialized");
         return 0;
       }
       
-      const bytes = new Uint8Array(memoryInstance.buffer, ptr, len);
+      const bytes = cStringBytes(ptr);
       const prompt = new TextDecoder("utf-8").decode(bytes);
       
       // Answers come from `ai_provider.js`: a configured OpenAI-compatible
@@ -368,13 +391,13 @@ const astrixaStdlib = {
     // AI embedding generation
     // Parameters: ptr (i32), len (i32)
     // Returns: i32 (pointer to embedding vector)
-    ai_embed: (ptr, len) => {
+    ai_embed: (ptr) => {
       if (!memoryInstance) {
         console.error("Memory not initialized");
         return 0;
       }
       
-      const bytes = new Uint8Array(memoryInstance.buffer, ptr, len);
+      const bytes = cStringBytes(ptr);
       const text = new TextDecoder("utf-8").decode(bytes);
       
       // Real embeddings when a provider is configured, the vector-shaped
@@ -390,13 +413,13 @@ const astrixaStdlib = {
     // AI text classification
     // Parameters: ptr (i32), len (i32)
     // Returns: i32 (pointer to classification result)
-    ai_classify: (ptr, len) => {
+    ai_classify: (ptr) => {
       if (!memoryInstance) {
         console.error("Memory not initialized");
         return 0;
       }
       
-      const bytes = new Uint8Array(memoryInstance.buffer, ptr, len);
+      const bytes = cStringBytes(ptr);
       const text = new TextDecoder("utf-8").decode(bytes);
       
       // A live classifier is asked for one of the configured labels and the
@@ -437,12 +460,12 @@ const astrixaStdlib = {
     // Sign a message with the wallet
     // Parameters: ptr (i32), len (i32) - message to sign
     // Returns: i32 (pointer to signature string)
-    web3_sign: (ptr, len) => {
+    web3_sign: (ptr) => {
       if (!memoryInstance) {
         console.error("Memory not initialized");
         return 0;
       }
-      return allocHostString(web3Provider.sign(decodeString(ptr, len)));
+      return allocHostString(web3Provider.sign(decodeCString(ptr)));
     },
 
     // Verify a signature (1 valid, 0 invalid)
@@ -452,26 +475,26 @@ const astrixaStdlib = {
     // are local so a transcript says so itself.
     // Parameters: msgPtr (i32), msgLen (i32), sigPtr (i32), sigLen (i32)
     // Returns: i32
-    web3_verify: (msgPtr, msgLen, sigPtr, sigLen) => {
+    web3_verify: (msgPtr, sigPtr) => {
       if (!memoryInstance) {
         console.error("Memory not initialized");
         return 0;
       }
       return web3Provider.verify(
-        decodeString(msgPtr, msgLen),
-        decodeString(sigPtr, sigLen)
+        decodeCString(msgPtr),
+        decodeCString(sigPtr)
       );
     },
 
     // Keccak-256 hash
     // Parameters: ptr (i32), len (i32)
     // Returns: i32 (pointer to hash string)
-    web3_keccak: (ptr, len) => {
+    web3_keccak: (ptr) => {
       if (!memoryInstance) {
         console.error("Memory not initialized");
         return 0;
       }
-      const result = web3Provider.keccak(decodeString(ptr, len));
+      const result = web3Provider.keccak(decodeCString(ptr));
       if (result.approximate) {
         // SHA3-256 is not Keccak-256 - the padding differs - so a local answer
         // will not match what a chain computes. Saying so is the difference
@@ -500,12 +523,12 @@ const astrixaStdlib = {
     // Send a transaction
     // Parameters: txPtr (i32), txLen (i32) - transaction data
     // Returns: i32 (pointer to transaction hash)
-    web3_send: (txPtr, txLen) => {
+    web3_send: (txPtr) => {
       if (!memoryInstance) {
         console.error("Memory not initialized");
         return 0;
       }
-      return allocHostString(web3Provider.send(decodeString(txPtr, txLen)));
+      return allocHostString(web3Provider.send(decodeCString(txPtr)));
     },
   },
 };
@@ -528,6 +551,13 @@ async function runWasm(wasmPath) {
     if (exports.memory) {
       memoryInstance = exports.memory;
     }
+
+    // The module's own allocator, if it exports one (every module compiled
+    // since the shared-heap fix does). Host strings are allocated through it,
+    // so they land in the same bump sequence as arrays and records rather than
+    // in a second region the module heap can grow into.
+    moduleAlloc =
+      typeof exports.__alloc === "function" ? exports.__alloc : null;
 
     console.log("🚀 ASTRIXA Runtime - Executing WASM\n");
 

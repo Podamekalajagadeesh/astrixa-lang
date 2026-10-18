@@ -39,20 +39,22 @@ provides — only `runtime/test_simple.wat` still needs those.
 
 ---
 
-## Two string conventions, and why they matter
+## One string convention, and why it matters
 
-Codegen represents a string literal as a `(ptr, len)` pair of two `i32`s, so it
-is handed to the host as **two arguments**. A host function that returns text
-writes into linear memory and returns **one pointer** to a NUL-terminated
-buffer.
+A string is **one `i32`**: a pointer to bytes in linear memory, terminated by a
+NUL. A literal is placed in the data section with that terminator; a host
+function that returns text writes a buffer and hands back its pointer. The two
+are the same shape, so there is one way to pass text and one way to receive it
+(RFC 0009 replaced the older split, where a literal was a `(ptr, len)` pair and
+only host strings were single pointers).
 
-That is why there are three print functions per verb rather than one:
+That leaves two print functions per verb — chosen by the argument's type, not by
+where the string came from:
 
 | Import | Signature | Use it for |
 |---|---|---|
-| `print_str` / `println_str` | `(i32 i32) -> void` | a string literal |
+| `print_text` / `println_text` | `(i32) -> void` | text: a literal or a value the host returned |
 | `print_int` / `println_int` | `(i32) -> void` | an integer |
-| `print_cstr` / `println_cstr` | `(i32) -> void` | a string the host returned, e.g. `ai.generate` |
 
 Lowering picks between them from the argument's type. When it picks the wrong
 one, the program prints a raw memory address rather than the text — the runtime
@@ -63,19 +65,34 @@ repository reads `instance.exports.memory` after instantiation; an earlier
 version passed its own `WebAssembly.Memory` in as an import and every read
 returned zeroes, so programs printed spaces.
 
-`len` counts **bytes** to the NUL, not characters.
+The heap has **one allocator, inside the module**. The module exports its bump
+allocator as `__alloc`, and every host that writes a string into memory
+(`ai.generate`, `web3.wallet`, `fs.read`, …) asks that export for the block
+instead of keeping a cursor of its own. Two cursors over one region is how host
+strings used to be corrupted: the host placed them at the end of linear memory
+while the module's allocator grew up from the static data, and enough array
+allocations walked the heap into the host's region. `__alloc` traps — it never
+returns an out-of-bounds pointer — and hosts keep an end-of-memory fallback
+only for modules compiled before the export existed.
+
+`len` counts **bytes** to the NUL, not characters. That is the text case: for an
+array, lowering reads the array's own length word and the host import is not
+used at all.
 
 ---
 
 ## What `run.js` provides
 
-Thirty-three imports under `env`. The compiler's registry of builtins is
-`STDLIB_FUNCTIONS` in `compiler/src/stdlib.rs` — 29 entries, which the two
-runtimes implement between them.
+`run.js` provides 31 imports under `env`, and `run_secure.js` 32 — the secure one
+adds `fs_read`, `fs_write` and `fs_delete`, and drops the legacy numeric
+`print`/`println` shims, so there are 34 distinct names between them. The
+compiler's registry of builtins is `STDLIB_FUNCTIONS` in
+`compiler/src/stdlib.rs` — 29 entries, which the two runtimes implement between
+them.
 
-**Core** — `print_str`, `println_str`, `print_int`, `println_int`, `print_cstr`,
-`println_cstr`, `len`, `string_eq`, `panic`, `exit`, `input` (a stub that warns
-and returns 0), plus legacy `print`/`println`
+**Core** — `print_text`, `println_text`, `print_int`, `println_int`, `len`,
+`string_eq`, `panic`, `exit`, `input` (a stub that warns and returns 0);
+`run.js` also keeps the legacy numeric `print`/`println`
 
 **Math** — `abs`, `pow`, `sqrt`, `min`, `max`, `rand`
 
@@ -87,6 +104,8 @@ and returns 0), plus legacy `print`/`println`
 
 **Web3** — `web3_wallet`, `web3_sign`, `web3_verify`, `web3_keccak`,
 `web3_balance`, `web3_send`
+
+**Filesystem** (`run_secure.js` only) — `fs_read`, `fs_write`, `fs_delete`
 
 Things that do not do what their name says, worth knowing before trusting a
 result:
@@ -101,12 +120,14 @@ result:
   no `ASTRIXA_WEB3_RPC_URL` they are constants from this process, and the banner
   says so. See below.
 - **`web3.verify` cannot be called, and this is a compile error rather than a
-  runtime failure.** It is a message and a signature, both source-level strings; a
-  literal is a `(ptr, len)` pair and a host string is one pointer, and no single
-  import signature accepts both. Verifying a signature properly is secp256k1
-  `ecrecover`, which JSON-RPC does not expose anyway. The host function is still
-  here and is still wired up — it is simply not reachable from ASTRIXA, which is
-  why its always-1 implementation in the secure runtime could look harmless.
+  runtime failure.** Verifying a signature properly is secp256k1 `ecrecover`,
+  and JSON-RPC does not expose it: `personal_sign` signs a message and nothing
+  verifies one. This used to be refused for a calling-convention reason — a
+  literal was a `(ptr, len)` pair and a host string one pointer, so the two
+  arguments could not share an import — and RFC 0009 removed that reason while
+  the refusal stayed. The blocker now is the missing primitive alone. The host
+  function is still here and still wired up, which is why its always-1
+  implementation in the secure runtime could look harmless.
 - **A balance is truncated to 32 bits** because that is what the builtin returns
   and a balance is 256-bit wei. The runtime announces it when it happens.
 

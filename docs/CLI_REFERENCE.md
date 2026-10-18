@@ -70,11 +70,14 @@ Next steps:
   astrixa run
 ```
 
-**Only the `default` template compiles as written.** `lib`, `web3` and `ai` use
-typed parameters, `import`, string locals and arithmetic on an array — none of
-which the language supports yet — so they are useful to read but not to run.
-`scripts` that exercise this end to end overwrite `src/main.ax` before building
-for exactly that reason.
+**All four templates compile.** `templates::tests::every_template_a_user_can_choose_compiles`
+compiles every one, and it is the first test in the file because a project generator
+is cheapest to keep honest by building its output.
+
+That test is not decorative. `web3` bound a string literal to a variable, and
+`let` of a literal was a compile error until RFC 0009 — so a user who picked the
+`web3` template got a project that did not build. Before that it was worse: the same
+test reports that two of the four templates did not compile at all.
 
 ### `astrixa init`
 
@@ -147,9 +150,9 @@ Install it in this project:
 (Node resolves it from the project directory, so installing it globally is not enough.)
 ```
 
-The embedded runner provides the six print forms, `len`, `string_eq`, `panic`
-and the three `ai.*` functions, and nothing else — no math, time, crypto, web3,
-`fs` or `exit`. `ai.classify` always answers `positive` there, with no
+The embedded runner provides the six print forms, `len`, `string_eq`, `panic`,
+`exit` and the three `ai.*` functions, and nothing else — no math, time,
+crypto, web3 or `fs`. `ai.classify` always answers `positive` there, with no
 environment variable to change it. A program needing more fails with a message
 naming the missing import. For the full host, use `node runtime/run.js`.
 

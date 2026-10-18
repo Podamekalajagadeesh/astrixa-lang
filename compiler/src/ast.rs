@@ -274,8 +274,15 @@ pub enum StmtKind {
         condition: Expr,
         body: Vec<Stmt>,
     },
-    Return(Expr), // STEP 46: Return statement
-    Panic(Expr),  // STEP 48: Panic statement - explicit failure
+    /// `return`, with or without a value.
+    ///
+    /// `None` is a bare `return`: control leaves the function carrying
+    /// nothing. It is still a `return` on every path that reaches it, and it
+    /// still ends the path — what it does not do is contribute a value for
+    /// the declared-type comparison to measure. Written without an
+    /// expression because there is no expression to write.
+    Return(Option<Expr>), // STEP 46: Return statement
+    Panic(Expr), // STEP 48: Panic statement - explicit failure
     TryCatch {
         // try/catch error handling
         try_body: Vec<Stmt>,

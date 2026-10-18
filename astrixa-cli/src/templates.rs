@@ -101,8 +101,11 @@ fn web3_template() -> Template {
 fn main {
   print("🔐 ASTRIXA Web3 App")
 
-  let data = "Hello, Blockchain!"
-  let hash = keccak(data)
+  // The literal goes straight into `keccak` rather than into a `let`. A literal
+  // used to be a pointer and a length while a variable held one value, so
+  // binding one left the pointer on the stack for the next string operation to
+  // pick up - and this printed the hash of whatever had been bound before it.
+  let hash = keccak("Hello, Blockchain!")
 
   print("Data hash:")
   print(hash)
@@ -110,26 +113,26 @@ fn main {
 
 // Named `transaction_hash`, but nothing is signed: `keccak` is a hash. A real
 // signature is `web3.sign`, which needs a node with an unlocked account.
-export fn transaction_hash(tx_data) {
+//
+// The parameter is annotated because an unannotated one is `int`, and `keccak`
+// takes text: with no annotation this was a type error the moment the builtin
+// started checking what it is given.
+export fn transaction_hash(tx_data: string) {
   let hash = keccak(tx_data)
   return hash
 }
 
-// There is deliberately no `same_hash` here, and there used to be.
+// There is deliberately no `same_hash` here, and there used to be: it compared
+// two `keccak` results with `==`, which did not type-check, because a builtin
+// that returns host memory gave back one pointer while a literal was a
+// `(ptr, len)` pair and there was no way to write down which one you held.
+// RFC 0009 made text one representation, so that would compile today.
 //
-// It compared two `keccak` results with `==`, which does not type-check:
-//
-//     '==' requires two Int operands or two text operands,
-//     got Int and a string returned by the host
-//
-// A builtin that returns host memory gives back one bare pointer, while a string
-// literal is a (ptr, len) pair - so a comparison has to know which it is holding
-// and there is no way to write that down. `String` and `HostString` are kept
-// apart for exactly this reason.
-//
-// Comparing the *inputs* is the thing that can be written, and it is nearly
-// always what was meant.
-export fn same_transaction(a, b) {
+// `same_transaction` compares the inputs instead, which is nearly always what
+// was meant. Both parameters are annotated because an unannotated one is `int`:
+// without that, `a == b` compares two numbers, and for text that means
+// comparing addresses rather than characters.
+export fn same_transaction(a: string, b: string) {
   return a == b
 }
 "#,
@@ -191,7 +194,10 @@ fn ai_template() -> Template {
 /// A guard rather than a bare division, because there is no exception to throw
 /// and no `Option`: a caller passing an empty array would otherwise divide by
 /// zero, and the guard is the whole contract.
-export fn predict(data) {
+///
+/// The parameter is annotated because an unannotated one is `int`, and `len`
+/// takes text or an array — so `len(data)` without it is a type error.
+export fn predict(data: array) {
   let sum = 0
   let count = 0
 
@@ -210,7 +216,7 @@ export fn predict(data) {
 
 /// The mean of a smaller array, which is the honest way to ask the question the
 /// fixed-count loop above cannot.
-export fn average(data) {
+export fn average(data: array) {
   let n = len(data)
   if n == 0 {
     return 0
@@ -224,7 +230,7 @@ export fn average(data) {
   return total / n
 }
 
-export fn train_model(training_data) {
+export fn train_model(training_data: array) {
   print("Training model...")
   print(len(training_data))
   print("examples")

@@ -26,13 +26,13 @@ an `import`; the stdlib modules are: ai, web3, fs
 
 ## Two things to know before writing any of this
 
-**1. An AI result is a host string, not a value you can hold.** `ai.classify`
-returns one pointer to a NUL-terminated buffer in host memory, where a string
-*literal* in your program is a `(ptr, len)` pair. A local holds one slot, so
-storing one does not work. Pass it straight to `print`, or compare it against a
-literal where the compiler can ask the host for its length first.
+**1. An AI result is text, and it can be held.** `ai.classify` returns one
+pointer to a NUL-terminated buffer in host memory, and a string *literal* in your
+program is one pointer too — the same shape, since RFC 0009 — so an answer can be
+stored in a local, compared against a literal, passed to a function and printed.
+A local holds one slot, and a slot holds a pointer.
 
-That is why every example here compares the verdict inline:
+So a decision is written directly from the value:
 
 ```astrixa
 fn main {
@@ -102,8 +102,8 @@ template, so it is still useful for testing the plumbing.
 ## `ai.embed(text)`
 
 Returns a bracketed vector as text — `[0.1, 0.2, 0.3]`. It is text, not an array:
-there is no array of numbers to index, because a string is a `(ptr, len)` pair and
-an element holds one slot. A real provider returns a real vector, which this
+there is no array of numbers to index, because an array's elements are integers or
+text and a float is neither. A real provider returns a real vector, which this
 language still cannot hold.
 
 ---

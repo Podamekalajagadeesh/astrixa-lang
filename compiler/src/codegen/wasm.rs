@@ -20,7 +20,7 @@
 //! etc.
 
 use crate::ir::{IRInstr, IRModule};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 
 /// Memory allocator for strings (simple linear allocator)
 pub struct MemoryAllocator {
@@ -41,6 +41,17 @@ impl MemoryAllocator {
         }
     }
 
+    /// Lay a literal out in the data section and return `(ptr, len)`.
+    ///
+    /// The `+ 1` is the whole of RFC 0009: a literal is stored NUL-terminated, so
+    /// its *address* is a complete string and one `i32` can carry it. Without the
+    /// reserved byte the literals run together — `"one"` at 0 and `"two"` at 3 —
+    /// and nothing in memory says where either ends, which is the entire reason a
+    /// literal used to need its length carried beside it as a second value.
+    ///
+    /// Two equal literals share an address, so `==` could be a pointer comparison.
+    /// It is not done that way: `string_eq` still scans, because interning is an
+    /// allocator detail and a language should not let a reader depend on it.
     fn allocate_string(&mut self, s: &str) -> (usize, usize) {
         if let Some(&entry) = self.strings.get(s) {
             return entry;
@@ -50,7 +61,9 @@ impl MemoryAllocator {
         let len = s.len();
         self.strings.insert(s.to_string(), (ptr, len));
         self.order.push(s.to_string());
-        self.offset += len;
+        // One byte for the terminator `get_data_section` emits below. Reserving it
+        // here is what keeps the next literal from starting inside this one's text.
+        self.offset += len + 1;
         (ptr, len)
     }
 
@@ -61,34 +74,22 @@ impl MemoryAllocator {
             let Some(&(ptr, _len)) = self.strings.get(s) else {
                 continue;
             };
-            // Escape string for WAT data section
+            // Escape string for WAT data section, then terminate it. The terminator
+            // is what makes `ptr` alone readable as a string by the host and by
+            // `len`, and it is emitted unconditionally rather than only when the
+            // literal needs it, so the two agree about where every literal ends.
             let escaped = escape_wat_string(s);
-            data.push_str(&format!("  (data (i32.const {}) \"{}\")\n", ptr, escaped));
+            data.push_str(&format!(
+                "  (data (i32.const {}) \"{}\\00\")\n",
+                ptr, escaped
+            ));
         }
 
         data
     }
 }
 
-/// Whether the module uses any array instruction, and so needs the heap.
-fn uses_arrays(module: &IRModule) -> bool {
-    module.functions.iter().any(|f| {
-        f.instructions.iter().any(|i| {
-            matches!(
-                i,
-                IRInstr::NewArray
-                    | IRInstr::StoreElem
-                    | IRInstr::LoadElem
-                    | IRInstr::ArrayLen
-                    | IRInstr::NewRecord { .. }
-                    | IRInstr::LoadField { .. }
-                    | IRInstr::StoreField { .. }
-            )
-        })
-    })
-}
-
-/// The bump allocator, emitted only when a module actually allocates.
+/// The bump allocator - and the *only* allocator over the module's heap.
 ///
 /// It is written in WebAssembly rather than added as a host import on purpose:
 /// every runtime - the two Node ones, the playground, the CLI's generated
@@ -97,16 +98,48 @@ fn uses_arrays(module: &IRModule) -> bool {
 /// instantiate. `memory.grow` reaches the module's own memory, so nothing outside
 /// the module has to know.
 ///
+/// It is also *exported* as `__alloc`, and every host that writes a string into
+/// the module (`ai.generate`, `web3.wallet`, `fs.read`, ...) allocates through
+/// it. The host used to keep its own bump cursor starting at the end of
+/// linear memory while this one started after the static data and grew upward
+/// through the same memory: after enough array or record allocations the module
+/// heap walked into the host's region and overwrote live host strings, which then
+/// printed as empty or garbage text. One cursor, one authority: the host asks
+/// this function for a block the same way the module asks for one, so the two
+/// can never meet.
+///
+/// The module calls it reentrantly-safe: a host builtin may invoke the export
+/// while `main` is on the stack, and that is just a call into the instance -
+/// WebAssembly allows it, and the allocator's only state is the `$heap` global
+/// below. Calling it is preferable to duplicating allocation logic in each host,
+/// because a copy can drift and a drift is exactly the overlap this export
+/// removes.
+///
+/// Every failure mode is a trap, never a bad pointer: a request too large to
+/// round up in `i32`, a cursor that would wrap past 2^32, or a `memory.grow`
+/// the engine refuses. `unreachable` is a core instruction, so the checks cost
+/// every runtime nothing and a failed allocation stops the program where it
+/// happened rather than handing back an address into whatever follows.
+///
 /// There is no free. Memory is handed out and never returned, so a program that
 /// allocates in a loop runs out. That is a real limit rather than a detail: a
 /// full allocator needs regions and reuse, which is worth doing once arrays are
 /// used for something.
 fn emit_allocator(heap_start: usize) -> String {
     format!(
-        r#"  ;; Bump allocator. No free: see emit_allocator.
+        r#"  ;; Bump allocator, exported as `__alloc` for hosts. No free: see emit_allocator.
   (global $heap (mut i32) (i32.const {heap_start}))
-  (func $__alloc (param $n i32) (result i32)
+  (func $__alloc (export "__alloc") (param $n i32) (result i32)
     (local $ptr i32)
+    ;; Refuse a request whose 4-byte rounding would overflow i32. Without this
+    ;; the `+ 3` below wraps, the mask rounds the wreckage down to a small
+    ;; block, and the caller is handed a pointer into live data.
+    local.get $n
+    i32.const 2147483644
+    i32.gt_u
+    if
+      unreachable
+    end
     ;; Round the request up to a 4-byte boundary, so every element stays aligned.
     ;; The mask is -4, not 4: this is a bitwise AND against a mask of the low bits
     ;; to clear, not a rounding constant. With 4, every multiple-of-8 size - which
@@ -122,26 +155,43 @@ fn emit_allocator(heap_start: usize) -> String {
     local.get $n
     i32.add
     global.set $heap
+    ;; The cursor plus the size must not wrap past 2^32. It cannot with the
+    ;; rounding guard above and a cursor inside memory, but a guard that is
+    ;; merely *probably* unnecessary is how a silent overlap gets back in.
+    global.get $heap
+    local.get $ptr
+    i32.lt_u
+    if
+      unreachable
+    end
     ;; Grow memory when the new high-water mark is past the end. `memory.size` and
     ;; `memory.grow` operate on this module's own memory, which is why no import
-    ;; is involved.
+    ;; is involved. The page count is a ceiling division of the shortfall.
     global.get $heap
     memory.size
     i32.const 65536
     i32.mul
-    i32.gt_s
+    i32.gt_u
     if
       global.get $heap
       memory.size
       i32.const 65536
       i32.mul
       i32.sub
-      i32.const 65536
-      i32.add
       i32.const 65535
+      i32.add
+      i32.const 65536
       i32.div_u
       memory.grow
-      drop
+      ;; `memory.grow` hands back -1 when the engine refuses - the 4GiB ceiling,
+      ;; or an engine without enough to give. Dropping that and returning the
+      ;; pointer anyway is how a program writes into the void; the trap is the
+      ;; honest answer.
+      i32.const -1
+      i32.eq
+      if
+        unreachable
+      end
     end
     local.get $ptr)
 
@@ -178,8 +228,14 @@ pub fn generate_wasm_module(module: &IRModule) -> String {
         wasm.push('\n');
     }
 
-    // Export memory (1 page = 64KB, should be enough for now)
-    wasm.push_str("  (memory (export \"memory\") 1)\n\n");
+    // Export memory, sized to hold the data section the allocator laid out
+    // above. A data segment that runs past the declared minimum fails at
+    // instantiation, so the minimum follows the layout rather than staying at
+    // one page while the data grows beyond it.
+    let memory_pages = allocator.offset.div_ceil(65536).max(1);
+    wasm.push_str(&format!(
+        "  (memory (export \"memory\") {memory_pages})\n\n"
+    ));
 
     // Add data section if there are strings (comes after memory definition)
     let data_section = allocator.get_data_section();
@@ -188,11 +244,19 @@ pub fn generate_wasm_module(module: &IRModule) -> String {
         wasm.push('\n');
     }
 
-    // The heap starts where the static data ended, so an allocation can never
-    // land on top of a string literal.
-    if uses_arrays(module) {
-        wasm.push_str(&emit_allocator(allocator.offset));
-    }
+    // The heap starts where the static data ended, aligned up to the
+    // allocator's own 4-byte granularity, so an allocation can never land on
+    // top of a string literal and every handout stays aligned even when the
+    // data section ends mid-word.
+    //
+    // Emitted unconditionally, not only when the module itself allocates: a
+    // host builtin that returns text (`ai.generate` and friends) needs a block
+    // too, and a module without arrays is exactly the module whose host string
+    // used to be written at the end of memory with nothing coordinating. The
+    // cost is one global and one function; the benefit is that every module
+    // exports the same `__alloc` and every host has one code path.
+    let heap_start = allocator.offset.div_ceil(4) * 4;
+    wasm.push_str(&emit_allocator(heap_start));
 
     // Generate each function. Every function shares the module-level
     // allocator: the data section above was emitted from that one layout, so a
@@ -215,9 +279,17 @@ pub fn generate_wasm_module(module: &IRModule) -> String {
     wasm
 }
 
-/// Collect all stdlib function calls from the module
-fn collect_stdlib_imports(module: &IRModule) -> HashSet<String> {
-    let mut imports = HashSet::new();
+/// Collect all stdlib function calls from the module.
+///
+/// A `BTreeSet`, not a `HashSet`: this set *is* the import section, so its
+/// iteration order is emitted straight into the WAT. The default `HashSet`
+/// seeds per process, which made two compilations of one source disagree on
+/// the order of the `(import ...)` lines - and with them on the imported
+/// function indices in the binary - while the rest of the output stayed
+/// byte-identical. Sorted order keeps the module reproducible across runs
+/// without tying the imports to the traversal that discovered them.
+fn collect_stdlib_imports(module: &IRModule) -> BTreeSet<String> {
+    let mut imports = BTreeSet::new();
 
     for func in &module.functions {
         for instr in &func.instructions {
@@ -254,11 +326,14 @@ fn generate_import(func_name: &str) -> String {
     // Handle different stdlib functions with their signatures
     match func_name {
         // Core I/O
-        "print" => {
-            "  (import \"env\" \"print_str\" (func $print (param i32 i32)))\n".to_string()
+        // A pointer to NUL-terminated bytes. One value, because a literal is
+        // stored terminated (`MemoryAllocator`) and a host builtin returns a
+        // pointer to a terminated buffer - RFC 0009.
+        "print_text" => {
+            "  (import \"env\" \"print_text\" (func $print_text (param i32)))\n".to_string()
         }
-        "println" => {
-            "  (import \"env\" \"println_str\" (func $println (param i32 i32)))\n".to_string()
+        "println_text" => {
+            "  (import \"env\" \"println_text\" (func $println_text (param i32)))\n".to_string()
         }
         "print_int" => {
             "  (import \"env\" \"print_int\" (func $print_int (param i32)))\n".to_string()
@@ -266,83 +341,61 @@ fn generate_import(func_name: &str) -> String {
         "println_int" => {
             "  (import \"env\" \"println_int\" (func $println_int (param i32)))\n".to_string()
         }
-        // A string the host already wrote into linear memory arrives as a
-        // single pointer to a NUL-terminated buffer, so these take one value
-        // rather than the (ptr, len) pair the literal form needs.
-        "print_cstr" => {
-            "  (import \"env\" \"print_cstr\" (func $print_cstr (param i32)))\n".to_string()
-        }
-        "println_cstr" => {
-            "  (import \"env\" \"println_cstr\" (func $println_cstr (param i32)))\n".to_string()
-        }
-        "input" => {
-            "  (import \"env\" \"input\" (func $input (result i32)))\n".to_string()
-        }
-        "len" => {
-            "  (import \"env\" \"len\" (func $len (param i32) (result i32)))\n".to_string()
-        }
-        // Text equality takes two (ptr, len) pairs. Lowering materialises the
-        // length of a host string with `len` before calling this, so every
-        // operand arrives in the same shape.
+        "input" => "  (import \"env\" \"input\" (func $input (result i32)))\n".to_string(),
+        "len" => "  (import \"env\" \"len\" (func $len (param i32) (result i32)))\n".to_string(),
+        // Text equality takes two pointers, each to NUL-terminated bytes. It was
+        // four arguments, two (ptr, len) pairs, and lowering had to call `len` to
+        // recover the length of a host string before it could build one. Scanning
+        // to the terminator finds the end, so the lengths are redundant - and the
+        // `aLen !== bLen` short-circuit the runtime used to make goes with them.
         "string_eq" => {
-            "  (import \"env\" \"string_eq\" (func $string_eq (param i32 i32 i32 i32) (result i32)))\n".to_string()
+            "  (import \"env\" \"string_eq\" (func $string_eq (param i32 i32) (result i32)))\n"
+                .to_string()
         }
-        "exit" => {
-            "  (import \"env\" \"exit\" (func $exit (param i32)))\n".to_string()
-        }
+        "exit" => "  (import \"env\" \"exit\" (func $exit (param i32)))\n".to_string(),
         "panic" => {
-            // STEP 48: Panic import - takes ptr and len for error message
-            "  (import \"env\" \"panic\" (func $panic (param i32 i32)))\n".to_string()
+            // One pointer to a NUL-terminated message, as every other text import
+            // now takes. It was `(ptr, len)`.
+            "  (import \"env\" \"panic\" (func $panic (param i32)))\n".to_string()
         }
 
         // Math functions
-        "abs" => {
-            "  (import \"env\" \"abs\" (func $abs (param i32) (result i32)))\n".to_string()
-        }
+        "abs" => "  (import \"env\" \"abs\" (func $abs (param i32) (result i32)))\n".to_string(),
         "pow" => {
             "  (import \"env\" \"pow\" (func $pow (param i32 i32) (result i32)))\n".to_string()
         }
-        "sqrt" => {
-            "  (import \"env\" \"sqrt\" (func $sqrt (param i32) (result i32)))\n".to_string()
-        }
+        "sqrt" => "  (import \"env\" \"sqrt\" (func $sqrt (param i32) (result i32)))\n".to_string(),
         "min" => {
             "  (import \"env\" \"min\" (func $min (param i32 i32) (result i32)))\n".to_string()
         }
         "max" => {
             "  (import \"env\" \"max\" (func $max (param i32 i32) (result i32)))\n".to_string()
         }
-        "rand" => {
-            "  (import \"env\" \"rand\" (func $rand (param i32) (result i32)))\n".to_string()
-        }
+        "rand" => "  (import \"env\" \"rand\" (func $rand (param i32) (result i32)))\n".to_string(),
 
         // Time functions
-        "time" => {
-            "  (import \"env\" \"time\" (func $time (result i32)))\n".to_string()
-        }
-        "sleep" => {
-            "  (import \"env\" \"sleep\" (func $sleep (param i32)))\n".to_string()
-        }
+        "time" => "  (import \"env\" \"time\" (func $time (result i32)))\n".to_string(),
+        "sleep" => "  (import \"env\" \"sleep\" (func $sleep (param i32)))\n".to_string(),
 
         // Crypto functions
-        "hash" => {
-            "  (import \"env\" \"hash\" (func $hash (param i32 i32) (result i32)))\n".to_string()
-        }
+        "hash" => "  (import \"env\" \"hash\" (func $hash (param i32) (result i32)))\n".to_string(),
         "keccak" => {
-            "  (import \"env\" \"keccak\" (func $keccak (param i32 i32) (result i32)))\n".to_string()
+            "  (import \"env\" \"keccak\" (func $keccak (param i32) (result i32)))\n".to_string()
         }
         "sha256" => {
-            "  (import \"env\" \"sha256\" (func $sha256 (param i32 i32) (result i32)))\n".to_string()
+            "  (import \"env\" \"sha256\" (func $sha256 (param i32) (result i32)))\n".to_string()
         }
 
         // STEP 52: AI functions
         "ai.generate" => {
-            "  (import \"env\" \"ai_generate\" (func $ai_generate (param i32 i32) (result i32)))\n".to_string()
+            "  (import \"env\" \"ai_generate\" (func $ai_generate (param i32) (result i32)))\n"
+                .to_string()
         }
-        "ai.embed" => {
-            "  (import \"env\" \"ai_embed\" (func $ai_embed (param i32 i32) (result i32)))\n".to_string()
-        }
+        "ai.embed" => "  (import \"env\" \"ai_embed\" (func $ai_embed (param i32) (result i32)))\n"
+            .to_string(),
         "ai.classify" => {
-            "  (import \"env\" \"ai_classify\" (func $ai_classify (param i32 i32) (result i32)))\n".to_string()
+            "  (import \"env\" \"ai_classify\" (func $ai_classify (param i32) (result i32)))\n"
+                .to_string()
         }
 
         // STEP 53: Web3 functions
@@ -350,35 +403,45 @@ fn generate_import(func_name: &str) -> String {
             "  (import \"env\" \"web3_wallet\" (func $web3_wallet (result i32)))\n".to_string()
         }
         "web3.sign" => {
-            "  (import \"env\" \"web3_sign\" (func $web3_sign (param i32 i32) (result i32)))\n".to_string()
+            "  (import \"env\" \"web3_sign\" (func $web3_sign (param i32) (result i32)))\n"
+                .to_string()
         }
         "web3.verify" => {
-            "  (import \"env\" \"web3_verify\" (func $web3_verify (param i32 i32 i32 i32) (result i32)))\n".to_string()
+            "  (import \"env\" \"web3_verify\" (func $web3_verify (param i32 i32) (result i32)))\n"
+                .to_string()
         }
         "web3.keccak" => {
-            "  (import \"env\" \"web3_keccak\" (func $web3_keccak (param i32 i32) (result i32)))\n".to_string()
+            "  (import \"env\" \"web3_keccak\" (func $web3_keccak (param i32) (result i32)))\n"
+                .to_string()
         }
         "web3.balance" => {
-            "  (import \"env\" \"web3_balance\" (func $web3_balance (param i32) (result i32)))\n".to_string()
+            "  (import \"env\" \"web3_balance\" (func $web3_balance (param i32) (result i32)))\n"
+                .to_string()
         }
         "web3.send" => {
-            "  (import \"env\" \"web3_send\" (func $web3_send (param i32 i32) (result i32)))\n".to_string()
+            "  (import \"env\" \"web3_send\" (func $web3_send (param i32) (result i32)))\n"
+                .to_string()
         }
 
         // STEP 54: File system functions
         "fs.read" => {
-            "  (import \"env\" \"fs_read\" (func $fs_read (param i32 i32) (result i32)))\n".to_string()
+            "  (import \"env\" \"fs_read\" (func $fs_read (param i32) (result i32)))\n".to_string()
         }
         "fs.write" => {
-            "  (import \"env\" \"fs_write\" (func $fs_write (param i32 i32 i32 i32) (result i32)))\n".to_string()
+            "  (import \"env\" \"fs_write\" (func $fs_write (param i32 i32) (result i32)))\n"
+                .to_string()
         }
         "fs.delete" => {
-            "  (import \"env\" \"fs_delete\" (func $fs_delete (param i32 i32) (result i32)))\n".to_string()
+            "  (import \"env\" \"fs_delete\" (func $fs_delete (param i32) (result i32)))\n"
+                .to_string()
         }
 
         _ => {
             // Default: function with one i32 parameter
-            format!("  (import \"env\" \"{}\" (func ${} (param i32)))\n", func_name, func_name)
+            format!(
+                "  (import \"env\" \"{}\" (func ${} (param i32)))\n",
+                func_name, func_name
+            )
         }
     }
 }
@@ -441,6 +504,72 @@ pub fn generate_function(
     func_def
 }
 
+/// Push the bounds check an element access runs before it touches memory.
+///
+/// Both halves are checked, and both are checked before the element address is
+/// even computed, so a rejected index never reaches an `i32.load` or an
+/// `i32.store` - the trap is the whole of the failure.
+///
+/// The trap is `unreachable`, deliberately. A host import would need every
+/// runtime - the two Node ones, the playground, the CLI's runner, and the test
+/// harness - to provide a matching symbol, and a module that loaded without one
+/// would fail at instantiation rather than at the access. `unreachable` is a
+/// core instruction, so the check costs nothing outside the module and the
+/// program traps wherever it runs.
+///
+/// **Re-examined for Task 16, and left alone.** The question was whether an
+/// informative message is reachable without changing the host ABI, since
+/// `RuntimeError: unreachable` tells a reader nothing about which access
+/// failed. Two findings:
+///
+/// * A *fixed* message would not change the ABI - `env.panic (param i32)`
+///   already exists and all four hosts plus every test harness provide it
+///   unconditionally, so `call $panic; <msg>; unreachable` names an existing
+///   symbol and `host_abi.rs`'s `codegen_imports()` set is unchanged. What it
+///   would change is the coupling: `env.panic` stops being an import needed
+///   only by programs that call `panic()` and becomes one every program with an
+///   array access must have, at instantiation, everywhere. That is the failure
+///   mode this comment chose to avoid, and it is a change to the load surface
+///   rather than to a message.
+/// * A message that names the *index* or the *length* - the part with actual
+///   debugging value - cannot be had without either a new host import of a
+///   different signature (`env.bounds_error(index, len)`), which is an ABI
+///   change every host would have to match, or an in-module itoa: there is no
+///   integer-to-text routine anywhere in codegen, and writing one into a path
+///   every element access runs is a substantial mechanism, not a message swap.
+///
+/// So the informative version needs an ABI change or a new mechanism, and the
+/// ABI-safe version needs a coupling change across four hosts. Both are larger
+/// than "add a message" and neither is settled here.
+///
+/// `len` is the length word `NewArray` wrote at `base`, read here rather than
+/// carried alongside the pointer: the header is already on the path of every
+/// element address, so there is nothing to keep in sync.
+///
+/// The order of the two checks is load-bearing. The length comparison is
+/// signed, and a negative index signed-compares as *less* than any length - so
+/// without the first check `a[-1]` would sail past the second one and read the
+/// array's own header. The two are separate because they are separate mistakes:
+/// "negative" and "one past the end" should each be refused in their own line,
+/// where a reader can see which one fired.
+fn push_bounds_check(body: &mut String, base: usize, index: usize) {
+    body.push_str("    ;; bounds check: a negative index is never in range\n");
+    body.push_str(&format!("    local.get {index}\n"));
+    body.push_str("    i32.const 0\n");
+    body.push_str("    i32.lt_s\n");
+    body.push_str("    if\n");
+    body.push_str("      unreachable\n");
+    body.push_str("    end\n");
+    body.push_str("    ;; bounds check: index < len, so index == len is refused too\n");
+    body.push_str(&format!("    local.get {index}\n"));
+    body.push_str(&format!("    local.get {base}\n"));
+    body.push_str("    i32.load offset=0\n");
+    body.push_str("    i32.ge_s\n");
+    body.push_str("    if\n");
+    body.push_str("      unreachable\n");
+    body.push_str("    end\n");
+}
+
 /// Generate function body from IR instructions
 fn generate_body(instrs: &[IRInstr], allocator: &MemoryAllocator, scratch: usize) -> String {
     let (base, index, value, dup, len) =
@@ -461,21 +590,26 @@ fn generate_body(instrs: &[IRInstr], allocator: &MemoryAllocator, scratch: usize
                 body.push_str(&format!("    i32.const {}\n", value));
             }
             IRInstr::LoadConstString(s) => {
-                // Load string as (ptr, len) for print_str
-                if let Some(&(ptr, len)) = allocator.strings.get(s) {
+                // One value, not two. A literal is stored NUL-terminated, so the
+                // pointer alone is the whole string — see `MemoryAllocator`.
+                //
+                // It used to push the pointer and the length, and every place a
+                // literal was stored in a single slot therefore kept one half of it
+                // and left the other on the operand stack for the next operation to
+                // pick up. `Type::HostString` existed because a host-returned string
+                // is a lone pointer and a literal is a pair; there is no pair now.
+                if let Some(&(ptr, _len)) = allocator.strings.get(s) {
                     body.push_str(&format!(
-                        "    i32.const {}  ;; ptr to \"{}\"\n",
+                        "    i32.const {}  ;; ptr to \"{}\", NUL-terminated\n",
                         ptr,
                         escape_string(s)
                     ));
-                    body.push_str(&format!("    i32.const {}  ;; len\n", len));
                 } else {
                     // Fallback: string not in allocator (shouldn't happen)
                     body.push_str(&format!(
                         "    i32.const 0  ;; string not found: {}\n",
                         escape_string(s)
                     ));
-                    body.push_str("    i32.const 0\n");
                 }
             }
 
@@ -694,9 +828,15 @@ fn generate_body(instrs: &[IRInstr], allocator: &MemoryAllocator, scratch: usize
                 // to a stack slot, so the three values go through the scratch
                 // locals that lowering reserved at the end of this function -
                 // see the note on StoreElem in lowering.
+                //
+                // The check comes after the three are in their locals and before
+                // the address exists, which is the only order that proves a
+                // rejected index never wrote anything: there is no address yet
+                // for it to have written to.
                 body.push_str(&format!("    local.set {value}\n"));
                 body.push_str(&format!("    local.set {index}\n"));
                 body.push_str(&format!("    local.set {base}\n"));
+                push_bounds_check(&mut body, base, index);
                 body.push_str(&format!("    local.get {base}\n"));
                 body.push_str(&format!("    local.get {index}\n"));
                 body.push_str("    i32.const 4\n");
@@ -708,7 +848,20 @@ fn generate_body(instrs: &[IRInstr], allocator: &MemoryAllocator, scratch: usize
                 body.push_str("    i32.store offset=0\n");
             }
             IRInstr::LoadElem => {
-                // index, base -> value
+                // base, index -> value, index on top
+                //
+                // Same order as the store: the index and base go through the
+                // scratch locals so the check can read the length from `base`
+                // and the index beside it, and the address is computed only
+                // once both have passed. Lowering reserves those locals for a
+                // function that merely *reads* an element too - without that a
+                // read-only function had no scratch at all and these indices
+                // would have pointed at its own variables.
+                body.push_str(&format!("    local.set {index}\n"));
+                body.push_str(&format!("    local.set {base}\n"));
+                push_bounds_check(&mut body, base, index);
+                body.push_str(&format!("    local.get {base}\n"));
+                body.push_str(&format!("    local.get {index}\n"));
                 body.push_str("    i32.const 4\n");
                 body.push_str("    i32.mul\n");
                 body.push_str("    i32.add\n");
@@ -937,7 +1090,7 @@ mod tests {
 
         // print(42)
         func.add_instruction(IRInstr::LoadConstInt(42));
-        func.add_instruction(IRInstr::CallStd("print".to_string()));
+        func.add_instruction(IRInstr::CallStd("print_text".to_string()));
         func.add_instruction(IRInstr::LoadConstInt(0));
         func.add_instruction(IRInstr::Return);
 
@@ -945,9 +1098,8 @@ mod tests {
 
         let wasm = generate_wasm_module(&module);
 
-        // Should have import for print_str (not print anymore)
-        assert!(wasm.contains("(import \"env\" \"print_str\""));
-        assert!(wasm.contains("call $print"));
+        assert!(wasm.contains("(import \"env\" \"print_text\" (func $print_text (param i32))"));
+        assert!(wasm.contains("call $print_text"));
         assert!(wasm.contains("(memory (export \"memory\")"));
     }
 
@@ -960,7 +1112,7 @@ mod tests {
 
         // print("Hello ASTRIXA")
         func.add_instruction(IRInstr::LoadConstString("Hello ASTRIXA".to_string()));
-        func.add_instruction(IRInstr::CallStd("print".to_string()));
+        func.add_instruction(IRInstr::CallStd("print_text".to_string()));
         func.add_instruction(IRInstr::LoadConstInt(0));
         func.add_instruction(IRInstr::Return);
 
@@ -973,8 +1125,39 @@ mod tests {
         assert!(wasm.contains("Hello ASTRIXA"));
         // Should have memory export
         assert!(wasm.contains("(memory (export \"memory\")"));
-        // Should have print_str import
-        assert!(wasm.contains("(import \"env\" \"print_str\""));
+        assert!(wasm.contains("(import \"env\" \"print_text\""));
+    }
+
+    #[test]
+    fn memory_is_sized_to_hold_the_data_section() {
+        use crate::ir::{IRFunction, IRModule};
+
+        // A data segment past the declared minimum fails instantiation, so the
+        // minimum has to follow the layout the allocator produced: one page is
+        // 65536 bytes, and `allocate_string` counts one of those for the
+        // terminator, so 65535 text bytes is exactly one page and one byte more
+        // needs two.
+        let wat_for = |text_len: usize| {
+            let mut module = IRModule::new();
+            let mut func = IRFunction::new("main".to_string());
+            func.add_instruction(IRInstr::LoadConstString("x".repeat(text_len)));
+            func.add_instruction(IRInstr::Return);
+            module.add_function(func);
+            generate_wasm_module(&module)
+        };
+
+        assert!(
+            wat_for(0).contains("(memory (export \"memory\") 1)"),
+            "no text at all still declares the one-page minimum"
+        );
+        assert!(
+            wat_for(65535).contains("(memory (export \"memory\") 1)"),
+            "65535 bytes plus the terminator is exactly one page"
+        );
+        assert!(
+            wat_for(65536).contains("(memory (export \"memory\") 2)"),
+            "one byte past a page declares a second page"
+        );
     }
 
     #[test]
@@ -986,9 +1169,9 @@ mod tests {
 
         // print("Hello") print("World")
         func.add_instruction(IRInstr::LoadConstString("Hello".to_string()));
-        func.add_instruction(IRInstr::CallStd("print".to_string()));
+        func.add_instruction(IRInstr::CallStd("print_text".to_string()));
         func.add_instruction(IRInstr::LoadConstString("World".to_string()));
-        func.add_instruction(IRInstr::CallStd("print".to_string()));
+        func.add_instruction(IRInstr::CallStd("print_text".to_string()));
         func.add_instruction(IRInstr::LoadConstInt(0));
         func.add_instruction(IRInstr::Return);
 
@@ -996,11 +1179,81 @@ mod tests {
 
         let wasm = generate_wasm_module(&module);
 
-        // Should have imports for print_str
-        assert!(wasm.contains("(import \"env\" \"print_str\""));
+        assert!(wasm.contains("(import \"env\" \"print_text\""));
         // Should have data for both strings
         assert!(wasm.contains("Hello"));
         assert!(wasm.contains("World"));
+    }
+
+    /// The invariant RFC 0009 rests on: a literal's address alone is a complete
+    /// string.
+    ///
+    /// Everything else in the change follows from these two properties — the data
+    /// segment terminates each literal, and `LoadConstString` leaves one value on
+    /// the stack. If either regressed, text would silently go back to being two
+    /// values in a one-slot world, and the failure would be a wrong answer rather
+    /// than an error.
+    #[test]
+    fn a_literal_is_stored_nul_terminated() {
+        use crate::ir::{IRFunction, IRModule};
+
+        let mut module = IRModule::new();
+        let mut func = IRFunction::new("main".to_string());
+        func.add_instruction(IRInstr::LoadConstString("one".to_string()));
+        func.add_instruction(IRInstr::CallStd("print_text".to_string()));
+        func.add_instruction(IRInstr::LoadConstString("two".to_string()));
+        func.add_instruction(IRInstr::CallStd("print_text".to_string()));
+        func.add_instruction(IRInstr::LoadConstInt(0));
+        func.add_instruction(IRInstr::Return);
+        module.add_function(func);
+
+        let wasm = generate_wasm_module(&module);
+
+        // Two literals, and the second starts past the first one's terminator. The
+        // addresses 0 and 4 are the check: before RFC 0009 they were 0 and 3, with
+        // nothing between them, so a pointer did not say where its text ended.
+        assert!(
+            wasm.contains("(data (i32.const 0) \"one\\00\")"),
+            "the first literal should be terminated:\n{wasm}"
+        );
+        assert!(
+            wasm.contains("(data (i32.const 4) \"two\\00\")"),
+            "the second literal should start after the first one's terminator:\n{wasm}"
+        );
+    }
+
+    #[test]
+    fn a_literal_leaves_one_value_on_the_stack() {
+        use crate::ir::{IRFunction, IRModule};
+
+        let mut module = IRModule::new();
+        let mut func = IRFunction::new("main".to_string());
+        func.add_instruction(IRInstr::LoadConstString("hello".to_string()));
+        func.add_instruction(IRInstr::Return);
+        module.add_function(func);
+
+        let wasm = generate_wasm_module(&module);
+
+        // Counted inside the function body only. `i32.const` also appears in the
+        // data segment, and counting the whole module would measure the literals
+        // rather than what the body pushes.
+        let body = wasm
+            .split("(func $main")
+            .nth(1)
+            .expect("the module should have a $main")
+            .split("(export")
+            .next()
+            .expect("the body should end before the export");
+
+        assert_eq!(
+            body.matches("i32.const").count(),
+            1,
+            "a literal should push exactly one value:\n{body}"
+        );
+        assert!(
+            !body.contains(";; len"),
+            "a literal should not push a length any more:\n{body}"
+        );
     }
 
     #[test]

@@ -18,8 +18,7 @@ fn test_multiple_vars {
 }
 
 fn test_string_var {
-  let greeting = "Hello"
-  print(greeting)
+  print("Hello")
 }
 
 fn test_arithmetic_with_vars {

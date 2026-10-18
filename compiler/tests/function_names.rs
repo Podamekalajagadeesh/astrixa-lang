@@ -98,7 +98,12 @@ fn a_local_may_shadow_a_function() {
     // function by comparing types rejected the local — which is how the first
     // version of this fix was wrong.
     accepts("fn f { return 1 }\nfn main {\n  let f = 42\n  println(f)\n}\n");
-    accepts("fn f { return 1 }\nfn main {\n  let f = \"a\"\n  println(f)\n}\n");
+    // The non-Int case, and the reason the check cannot be "reject anything that
+    // is not an integer". This used to bind a string *literal*, which is no longer
+    // possible: a literal is a pointer and a length and a local holds one value.
+    // A value the host returned is one pointer, so it is both non-Int and
+    // storable, which is exactly what this test needs to be about.
+    accepts("fn f { return 1 }\nfn main {\n  let f = ai.classify(\"a\")\n  println(f)\n}\n");
     accepts("fn f { return 1 }\nfn main {\n  let f = 42\n  let g = f + 1\n  println(g)\n}\n");
 }
 

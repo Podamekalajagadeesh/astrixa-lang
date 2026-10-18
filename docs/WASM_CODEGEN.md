@@ -65,25 +65,30 @@ WebAssembly Text Format (.wat)
 - **Exports**: Public functions available to the caller
 
 ### Example Generated WASM
+
+The output of `fn main { println("Hello") }`, verbatim:
+
 ```wasm
 (module
-  (import "env" "print_str" (func $print (param i32 i32)))
-  
+  (import "env" "println_text" (func $println_text (param i32)))
+
   (memory (export "memory") 1)
-  
-  (data (i32.const 0) "Hello")
-  
+
+  (data (i32.const 0) "Hello\00")
+
   (func $main (result i32)
-    i32.const 0      ;; string pointer
-    i32.const 5      ;; string length
-    call $print
-    i32.const 0      ;; return 0
+    i32.const 0  ;; ptr to "Hello", NUL-terminated
+    call $println_text
+    i32.const 0
     return
   )
-  
   (export "main" (func $main))
+
 )
 ```
+
+A string is one pointer to NUL-terminated bytes (RFC 0009), so the import takes
+one `i32` and the data section carries the terminator.
 
 ## Features
 

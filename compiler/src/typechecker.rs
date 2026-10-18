@@ -1,7 +1,7 @@
-use crate::ast::{Expr, ExprKind, PatternKind, Span, Stmt, StmtKind};
+use crate::ast::{Expr, ExprKind, MatchArm, PatternKind, Span, Stmt, StmtKind};
 use crate::error::CompileError;
 pub use crate::types::Type;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 // STEP 46: Function signature for type checking
 #[derive(Debug, Clone)]
@@ -81,6 +81,57 @@ pub struct TypeChecker {
     /// Set while walking an imported function so a call to one of its own
     /// private helpers is allowed here and nowhere else.
     current_module: Option<String>,
+    /// The declared return type of the function whose body is being checked,
+    /// or `None` when it is unannotated.
+    ///
+    /// `return` is checked while the body walks, but the declared type is
+    /// compared against the collected returns afterwards — so a value the
+    /// backend cannot represent, which is refused on sight, has to know here
+    /// whether that later comparison will report the same mistake. Without it,
+    /// `-> int { return println(1) }` would produce two diagnostics for one
+    /// error: this rule and the declaration mismatch.
+    current_declared_return: Option<Type>,
+    /// Every `return` the body walk of the function currently being checked
+    /// has passed, as the type the expression checked to and the statement's
+    /// span.
+    ///
+    /// The walk *is* the collection: `StmtKind::Return` records its answer
+    /// where it checks the expression, and the function arm takes the list
+    /// after the body has been walked. A second, separate walk over the same
+    /// body — what this used to be — saw every `return` expression a second
+    /// time (so every error inside one was reported twice) and walked a
+    /// *narrower* set of statements than `check_stmt` does (so a `return` the
+    /// `for` desugaring buried in a `Block` was invisible to return-type
+    /// inference and to the declared return check). One walk, one answer,
+    /// one diagnostic.
+    pending_returns: Vec<(Type, Span)>,
+    /// Names bound by a `match` pattern whose arm has already ended, mapped to
+    /// the pattern that bound them.
+    ///
+    /// A pattern binding is the one binding in the language whose scope is not
+    /// the whole function. Lowering gives it a slot for the arm alone and takes
+    /// the name back when the arm ends (`LowerCtx::shadow` / `unshadow`), while
+    /// `symbols` keeps the name because lowering reads this table later to pick a
+    /// host import for a call *inside* the arm. The two therefore disagree once
+    /// the arm is over, and a use after the `match` is resolved by this table as
+    /// a live local and by lowering as a name with no slot — which reaches
+    /// codegen as `local.get $name` and is rejected by every assembler with
+    /// "undefined local variable", after the compiler reported success.
+    ///
+    /// So the name stays in `symbols` for lowering's benefit and is recorded
+    /// here instead, and a use of one is refused at the line it was written.
+    ///
+    /// Only names the *function* did not already own are recorded: one that
+    /// shadows a `let`, a parameter or a loop variable is restored to what it
+    /// shadowed when the arm ends and reads correctly afterwards, which is the
+    /// behaviour `p_shadow` and the comment on the `Variable` arm exist to keep.
+    /// A later `let` of the same name removes the entry, because that is the
+    /// name becoming a real local again.
+    ///
+    /// Per function, saved and restored with `symbols` and `locals`, so a name
+    /// retired in one function is not reported as out of scope in another —
+    /// there it is simply not declared, which is the more useful answer.
+    pattern_retired: HashMap<String, Span>,
 }
 
 impl TypeChecker {
@@ -93,11 +144,14 @@ impl TypeChecker {
             file,
             private_imports: HashMap::new(),
             current_module: None,
+            current_declared_return: None,
             loop_depth: 0,
             scopes: HashMap::new(),
             records: HashMap::new(),
             pending_record_refs: Vec::new(),
             locals: std::collections::HashSet::new(),
+            pending_returns: Vec::new(),
+            pattern_retired: HashMap::new(),
         }
     }
 
@@ -133,6 +187,12 @@ impl TypeChecker {
         // a record declared later in the file and a literal may name a record
         // declared before the function that builds it.
         self.collect_records(stmts);
+
+        // Function declarations are a fact about the module in the same way a
+        // record is, so they are collected before any body is checked and a
+        // program with two of one name is refused before the second body is
+        // walked.
+        self.check_function_declarations(stmts);
 
         for stmt in stmts {
             self.check_stmt(stmt);
@@ -185,6 +245,62 @@ impl TypeChecker {
                 }
                 StmtKind::While { body, .. } => self.collect_records(body),
                 _ => {}
+            }
+        }
+    }
+
+    /// Report a top-level function name used more than once, and one that
+    /// collides with a builtin the program actually calls.
+    ///
+    /// A declaration is a fact about the module rather than about a function, so
+    /// this runs over the whole program before checking, the way `collect_records`
+    /// does. Only the top level is walked: the parser accepts `fn` nowhere else,
+    /// and a nested one never reaches here.
+    fn check_function_declarations(&mut self, stmts: &[Stmt]) {
+        let mut first: HashMap<String, Span> = HashMap::new();
+        for stmt in stmts {
+            let StmtKind::Function { name, .. } = &stmt.kind else {
+                continue;
+            };
+            if first.contains_key(name) {
+                let previous = first[name];
+                self.errors.push(
+                    CompileError::type_error(
+                        &format!("function '{name}' is declared more than once"),
+                        self.file.clone(),
+                        stmt.span.start.line,
+                        stmt.span.start.column,
+                    )
+                    .help(&format!(
+                        "the first declaration is on line {}",
+                        previous.start.line
+                    )),
+                );
+            } else {
+                first.insert(name.clone(), stmt.span);
+            }
+        }
+
+        if first.is_empty() {
+            return;
+        }
+
+        let mut called: HashSet<&str> = HashSet::new();
+        collect_called_names(stmts, &mut called);
+
+        for (name, span) in &first {
+            if called.contains(name.as_str()) && crate::stdlib::is_stdlib(name) {
+                self.errors.push(
+                    CompileError::type_error(
+                        &format!("'{name}' collides with a builtin of the same name"),
+                        self.file.clone(),
+                        span.start.line,
+                        span.start.column,
+                    )
+                    .help(&format!(
+                        "a call to '{name}' is always lowered to the builtin, so this declaration is dead code - and, for most builtins, a module that does not assemble. Rename the function"
+                    )),
+                );
             }
         }
     }
@@ -260,14 +376,28 @@ impl TypeChecker {
             for body in &bodies {
                 // Locals are resolved from the body's own `let` bindings, in
                 // source order, because the symbol table the checker will build
-                // later does not exist yet.
-                let mut locals: HashMap<String, bool> = HashMap::new();
-                for (name, arg_is_array) in collect_let_bindings(body) {
-                    let is_array = match arg_is_array {
-                        LetBinding::Literal(v) => v,
-                        LetBinding::Name(n) => locals.get(&n).copied().unwrap_or(false),
+                // later does not exist yet. A name is present only when it is
+                // known to be an array, and the value is that array's element
+                // type - `Unknown` for a literal with nothing in it. Absence
+                // means "not an array", which is what a non-array `let` binds.
+                let mut locals: HashMap<String, Type> = HashMap::new();
+                for (name, binding) in collect_let_bindings(body) {
+                    let bound = match binding {
+                        LetBinding::ArrayLiteral(items) => {
+                            Some(Type::Array(Box::new(literal_element_type(&items, &locals))))
+                        }
+                        LetBinding::Literal(ty) => Some(ty),
+                        LetBinding::Name(other) => locals.get(&other).cloned(),
+                        LetBinding::Other => None,
                     };
-                    locals.insert(name, is_array);
+                    match bound {
+                        Some(ty) => {
+                            locals.insert(name, ty);
+                        }
+                        None => {
+                            locals.remove(&name);
+                        }
+                    }
                 }
 
                 let calls = collect_calls(body);
@@ -276,11 +406,27 @@ impl TypeChecker {
                         continue;
                     };
                     for (i, arg) in args.iter().enumerate() {
-                        if i < callee.len()
-                            && callee[i] == Type::Int
-                            && is_array_expression(arg, &locals)
-                        {
-                            callee[i] = Type::Array;
+                        if i >= callee.len() {
+                            continue;
+                        }
+                        let Some(element) = array_element_of(arg, &locals) else {
+                            continue;
+                        };
+                        // Widen an unpinned parameter. `Int` is the starting
+                        // guess for every parameter, and `Array(Unknown)` is an
+                        // array nothing has described yet - a later call that
+                        // carries a real element type is the more informative
+                        // one, so it replaces the placeholder rather than
+                        // disagreeing with it.
+                        let widen = match &callee[i] {
+                            Type::Int => true,
+                            Type::Array(existing) => {
+                                **existing == Type::Unknown && element != Type::Unknown
+                            }
+                            _ => false,
+                        };
+                        if widen {
+                            callee[i] = Type::Array(Box::new(element));
                             changed = true;
                         }
                     }
@@ -338,23 +484,14 @@ impl TypeChecker {
                             span,
                         ));
                     }
-                    if ty.is_text() {
-                        // A field is one slot. A string is a `(ptr, len)` pair, so
-                        // there is no representation for text in a field - the
-                        // same limit an array element has, for the same reason.
-                        self.errors.push(CompileError::type_error(
-                            &format!(
-                                "field '{}.{}' cannot be of type {}: a field holds one value, and text is a (ptr, len) pair",
-                                name,
-                                field,
-                                Self::type_to_readable_name(ty)
-                            ),
-                            self.file.clone(),
-                            span.start.line,
-                            span.start.column,
-                        ));
-                    }
                 }
+                // A `string` field used to be refused here, with the reason that
+                // a field holds one value and text was a `(ptr, len)` pair. RFC
+                // 0009 made text one pointer, so the reason went and RFC 0010
+                // removed the line that outlived it. Nothing else in this arm
+                // needs to know: the field's type is in `collect_records`' table,
+                // and a read of `t.payee` goes through `ExprKind::Field`, which
+                // returns whatever the declaration says.
             }
             StmtKind::Function {
                 name,
@@ -414,6 +551,9 @@ impl TypeChecker {
                 // declaration survives and only the body does not.
                 let enclosing_symbols = self.symbols.clone();
                 let enclosing_locals = self.locals.clone();
+                // Pattern bindings retired inside this body are this body's
+                // own; the enclosing function's are restored below.
+                let enclosing_pattern_retired = std::mem::take(&mut self.pattern_retired);
 
                 // Register parameters as local variables, using the type
                 // inferred from the calls rather than assuming `Int`, so that a
@@ -440,6 +580,21 @@ impl TypeChecker {
                     self.symbols.insert(param.name.clone(), param_type);
                 }
 
+                // The same deferred check for a declared return type: a record
+                // may be declared later in the file, so the name is queued here
+                // and `resolve_record_refs` decides, once every declaration is
+                // known. Without this the annotation was unchecked — the body's
+                // returns were compared against the written type by name, and an
+                // unknown name just compared unequal and was reported as a return
+                // mismatch rather than as the unknown type it was.
+                if let Some(Type::Record(target)) = &return_type {
+                    self.pending_record_refs.push((
+                        format!("return type of '{name}'"),
+                        target.clone(),
+                        span,
+                    ));
+                }
+
                 // Check function body. A function whose name is qualified
                 // belongs to a module, so its own private helpers are callable
                 // here - and only here. The previous module is restored after,
@@ -452,35 +607,63 @@ impl TypeChecker {
                 let previous_module = self.current_module.clone();
                 self.current_module = name.split_once('.').map(|(m, _)| m.to_string());
 
+                // Visible to every `return` in the body, so one that carries a
+                // value the backend cannot represent can tell whether the
+                // declared-type comparison below will say so instead. `None`
+                // means unannotated: no such comparison exists.
+                let previous_declared_return =
+                    std::mem::replace(&mut self.current_declared_return, return_type.clone());
+
+                // Anything an enclosing body has collected so far is set aside
+                // for that body: `pending_returns` is one stack for the whole
+                // walk, and this arm — which the AST allows at a nesting the
+                // surface syntax does not — must not take its enclosing
+                // function's returns for its own.
+                let enclosing_returns = std::mem::take(&mut self.pending_returns);
+
+                // The body walk *is* the return collection: each `return`
+                // checks its expression once, here — while `current_module`
+                // and `current_declared_return` still name this function,
+                // which is the context a private helper call inside a `return`
+                // needs — and records the answer for the inference below.
                 for inner_stmt in body {
                     self.check_stmt(inner_stmt);
                 }
 
-                // Infer function return type from return statements.
-                //
-                // This runs *before* the module context is restored. It calls
-                // `check_expr` on every `return` expression, so restoring first
-                // meant a module function's own call to a private helper was
-                // checked a second time with no module context, and rejected.
-                let returns = self.collect_return_types_in_body(body);
+                let returns = std::mem::replace(&mut self.pending_returns, enclosing_returns);
                 self.current_module = previous_module;
+                self.current_declared_return = previous_declared_return;
                 self.loop_depth = caller_loop_depth;
                 let return_types: Vec<Type> = returns.iter().map(|(t, _)| t.clone()).collect();
+                // The first return whose type is *known*, which is what every
+                // other return is measured against. Taking `return_types[0]`
+                // instead made the answer depend on which `return` happened to
+                // be written first: a broken one — `Unknown`, already reported
+                // for its own sake — at the head made every later, correct
+                // return look inconsistent with it, and a program whose one
+                // mistake was a typo was then reported as having two.
+                let reference = return_types.iter().find(|t| **t != Type::Unknown).cloned();
+                let consistent = match &reference {
+                    Some(reference) => return_types
+                        .iter()
+                        .all(|t| *t == Type::Unknown || types_agree(t, reference)),
+                    // Every return was already reported and none of them has a
+                    // type to disagree about — there is nothing to say here.
+                    None => true,
+                };
                 let inferred_return = if return_types.is_empty() {
                     Type::Void
+                } else if consistent {
+                    // `None` here means every return was broken; each one has
+                    // its own diagnostic and the function's type is unknowable.
+                    reference.unwrap_or(Type::Unknown)
                 } else {
-                    // Ensure all return types are consistent
-                    let first = return_types[0].clone();
-                    let mut consistent = true;
-                    for t in &return_types {
-                        if *t != first && *t != Type::Unknown {
-                            consistent = false;
-                            break;
-                        }
-                    }
-                    if consistent {
-                        first
-                    } else {
+                    // **An unannotated function only.** With an annotation the
+                    // declaration below describes this mistake better than the
+                    // set can — it names the type that was promised and the
+                    // `return` that broke the promise — so reporting both would
+                    // be one mistake twice.
+                    if return_type.is_none() {
                         self.errors.push(CompileError::type_error(
                             &format!(
                                 "inconsistent return types in function '{}' (found {:?})",
@@ -490,8 +673,8 @@ impl TypeChecker {
                             span.start.line,
                             span.start.column,
                         ));
-                        Type::Unknown
                     }
+                    Type::Unknown
                 };
 
                 // **Check a declared return type against the body.** RFC 0008.
@@ -503,17 +686,58 @@ impl TypeChecker {
                 // error about it is the cascade the checker avoids everywhere
                 // else.
                 if let Some(declared) = return_type.as_ref() {
+                    // **A declared type that names a record nobody declared.**
+                    //
+                    // `resolve_record_refs` reports that name once, at the end of
+                    // the walk, as `unknown type 'void' in return type of 'f'`.
+                    // Comparing the body against a name that cannot resolve
+                    // invents a second complaint out of the first: `fn f() ->
+                    // void {}` said both "unknown type 'void'" and "'f' is
+                    // declared to return void but its body never returns a
+                    // value" — one mistake, two errors, and only the second one
+                    // pointed at anything the reader could fix.
+                    //
+                    // `collect_records` has run by the time any body is walked,
+                    // so "not in the table" here means "never will be" rather
+                    // than "not yet". A record that does exist is compared by
+                    // name exactly as before.
+                    let declared_resolves = match declared {
+                        Type::Record(target) => self.records.contains_key(target),
+                        _ => true,
+                    };
+
                     // The offending `return`, so the error lands where the reader
                     // is looking. A function with one wrong return out of six is a
                     // different problem from one where all six are wrong, and the
-                    // line is the only thing that tells them apart.
-                    let offending = returns
-                        .iter()
-                        .find(|(t, _)| t != declared && *t != Type::Unknown)
-                        .map(|(_, at)| *at)
-                        .unwrap_or(span);
+                    // line is the only thing that tells them apart. Its *type*
+                    // travels with it so the message names what was actually
+                    // returned — the fold above gives up and answers `Unknown`
+                    // when the returns disagree, and "returns Unknown" would put
+                    // an internal name in front of a reader who wrote a String
+                    // where an Int was promised. Nothing to compare against when
+                    // the declared name does not resolve, so no offender to name.
+                    let offending = if declared_resolves {
+                        returns
+                            .iter()
+                            .find(|(t, _)| *t != Type::Unknown && !types_agree(t, declared))
+                    } else {
+                        None
+                    };
 
-                    if returns.is_empty() {
+                    // No `return` at all — and no other guarantee either. A
+                    // body with no returns that still cannot fall off its end
+                    // is a body of `panic` statements (each one ends in
+                    // `unreachable`; see `statement_returns`), and "never
+                    // returns a value" would be the wrong thing to say about a
+                    // function that never returns at all. Such a body passes
+                    // through both branches below without an error, and the
+                    // declared type is what its callers are told.
+                    //
+                    // `declared_resolves` gates the whole chain: a name that is
+                    // itself the mistake is not a rule to measure the body
+                    // against, and the two branches that read `declared` directly
+                    // would otherwise both report it a second time.
+                    if declared_resolves && returns.is_empty() && !Self::statements_return(body) {
                         self.errors.push(CompileError::type_error(
                             &format!(
                                 "'{}' is declared to return {} but its body never returns a value",
@@ -524,41 +748,96 @@ impl TypeChecker {
                             span.start.line,
                             span.start.column,
                         ));
-                    } else if offending != span {
+                    } else if let Some((offending_type, at)) = offending {
                         self.errors.push(CompileError::type_error(
                             &format!(
                                 "'{}' is declared to return {} but returns {}",
                                 name,
                                 Self::type_to_readable_name(declared),
-                                Self::type_to_readable_name(&inferred_return)
+                                Self::type_to_readable_name(offending_type)
                             ),
                             self.file.clone(),
-                            offending.start.line,
-                            offending.start.column,
+                            at.start.line,
+                            at.start.column,
+                        ));
+                    } else if declared_resolves
+                        && *declared != Type::Void
+                        && !Self::statements_return(body)
+                    {
+                        // **The body contains a `return` but cannot reach one on
+                        // every path.** RFC 0008's other half, and the case the
+                        // two checks above cannot see: a body with no `return` at
+                        // all is caught by `returns.is_empty()`, and a body whose
+                        // `return` disagrees with the declaration is caught by
+                        // `offending`, but a body that returns from one arm of an
+                        // `if` and falls out of the other satisfies both — and
+                        // then compiles to a function that hands its caller a
+                        // fabricated `0` on the path that missed the `return`,
+                        // because lowering appends `i32.const 0; return` to any
+                        // function whose last instruction is not a return.
+                        //
+                        // That default is right for a procedure, which is why an
+                        // unannotated function is exempt from this branch
+                        // entirely — `-> int` is a promise and the `0` is not
+                        // one it keeps. The `Void` carve-out is the same
+                        // reasoning: a declared `-> void` promises nothing.
+                        //
+                        // Reported at the construct that misses the `return`,
+                        // which is where the reader is looking. The declaration
+                        // is the fallback for a body with no statement to blame.
+                        let at = Self::first_fall_through(body)
+                            .map(|s| s.span)
+                            .unwrap_or(span);
+                        self.errors.push(CompileError::type_error(
+                            &format!(
+                                "'{}' is declared to return {} but not every path through its \
+                                 body returns: a path that falls off the end is given a 0, which \
+                                 is not what this declares",
+                                name,
+                                Self::type_to_readable_name(declared)
+                            ),
+                            self.file.clone(),
+                            at.start.line,
+                            at.start.column,
                         ));
                     }
                 }
 
-                // Update function signature and symbol with inferred type
+                // Update function signature and symbol with the type callers see
                 //
                 // With an annotation, the *declared* type is what callers see, so
                 // a mismatch above is the caller's problem too and not something
                 // to paper over by re-registering the body's own idea. A function
                 // declared `-> int` that returns a string should not be callable
                 // as if it returned a string.
-                let effective_return = match return_type.as_ref() {
-                    Some(declared) if inferred_return == Type::Unknown => declared.clone(),
-                    _ => inferred_return.clone(),
-                };
+                //
+                // The guard used to read `Some(declared) if inferred is Unknown
+                // or Void`, which kept the declaration only when the body
+                // produced no answer at all and handed callers the body's answer
+                // whenever it produced a wrong one — the exact case the comment
+                // above describes. `fn f() -> int { return 1.5 }` reported its
+                // own mismatch and then typed `f` Float, so `println(f())`
+                // reported a second, different complaint about a call the reader
+                // had written correctly. The annotation is authoritative
+                // whenever there is one; the body's inference is what an
+                // *unannotated* function has to go on.
+                let effective_return = return_type
+                    .clone()
+                    .unwrap_or_else(|| inferred_return.clone());
 
                 if let Some(sig) = self.functions.get_mut(name) {
                     sig.return_type = effective_return.clone();
                 }
 
                 // Leave the table as it was found, then re-register this function
-                // with the type its body implied. Assigning the clone rather than
-                // deleting the body's names individually means a binding the
-                // checker learns about in a path added later is contained too.
+                // in the enclosing scope under the same type its signature now
+                // carries. Assigning the clone rather than deleting the body's
+                // names individually means a binding the checker learns about in
+                // a path added later is contained too. Registering the annotation
+                // rather than the body's inference keeps the two tables from
+                // disagreeing about one function: `functions` has held
+                // `effective_return` since above, and an entry here that said
+                // something else would type a bare `f` differently from `f()`.
                 //
                 // The table as it stands here is the function's own scope — its
                 // name, its parameters and every binding its body made — and
@@ -567,7 +846,8 @@ impl TypeChecker {
                 self.scopes.insert(name.clone(), self.symbols.clone());
                 self.symbols = enclosing_symbols;
                 self.locals = enclosing_locals;
-                self.symbols.insert(name.clone(), inferred_return);
+                self.pattern_retired = enclosing_pattern_retired;
+                self.symbols.insert(name.clone(), effective_return);
             }
             StmtKind::Expression(expr) => {
                 // The value is discarded, but the expression still has to
@@ -593,7 +873,7 @@ impl TypeChecker {
                         ));
                     }
 
-                    if value_type != Type::Unknown && value_type != declared {
+                    if value_type != Type::Unknown && !types_agree(&value_type, &declared) {
                         self.errors.push(CompileError::type_error(
                             &format!(
                                 "'{}' is declared {} but is given {}",
@@ -605,12 +885,28 @@ impl TypeChecker {
                             span.start.line,
                             span.start.column,
                         ));
+                    } else {
+                        // The annotation agrees (or the value's type is not
+                        // known), so nothing else will complain: a value the
+                        // backend cannot store has to be refused here, or it
+                        // reaches codegen as an invalid module.
+                        self.require_value(&value_type, value, "a variable initializer");
                     }
                     self.locals.insert(name.clone());
                     self.symbols.insert(name.clone(), declared);
+                    // The name is a real local again from here. A `let` after
+                    // a `match` that bound the same name (`match a { v => v }`
+                    // then `let v = 7`) has to reach its reads as the new
+                    // binding, not be refused for the arm that used to own it.
+                    self.pattern_retired.remove(name);
                 } else {
+                    // No annotation, so no mismatch rule to defer to.
+                    self.require_value(&value_type, value, "a variable initializer");
                     self.locals.insert(name.clone());
                     self.symbols.insert(name.clone(), value_type);
+                    // As above: a `let` ends any earlier pattern binding of
+                    // the same name.
+                    self.pattern_retired.remove(name);
                 }
             }
             StmtKind::If {
@@ -618,12 +914,18 @@ impl TypeChecker {
                 then_body,
                 else_body,
             } => {
-                // Check condition expression must be Bool or Int
+                // Check condition expression must be Bool or Int.
+                //
+                // The message has to name both. `Int` is accepted here and only
+                // here — `if 1` compiles, while `let b: bool = 1` and `b + 1`
+                // are refused — so a diagnostic that claims only `Bool` is valid
+                // describes a rule the next line of the reader's own program
+                // disproves.
                 let cond_type = self.check_expr(condition);
                 if cond_type != Type::Int && cond_type != Type::Bool && cond_type != Type::Unknown {
                     self.errors.push(CompileError::type_error(
                         &format!(
-                            "if condition must be Bool, got {}",
+                            "if condition must be Bool or Int, got {}",
                             Self::type_to_readable_name(&cond_type)
                         ),
                         self.file.clone(),
@@ -646,10 +948,13 @@ impl TypeChecker {
             }
             StmtKind::IndexAssign { base, index, value } => {
                 // `a[i] = v` needs `a` to be an array, `i` an integer, and `v` an
-                // integer. Assigning through an index is the one write path into
-                // array storage, so it gets the same checks as a read.
+                // element of whatever the array holds. Assigning through an index
+                // is the one write path into array storage, so it gets the same
+                // checks as a read — including the one RFC 0010 added: the value
+                // has to agree with the element type, or `xs[0] = "x"` would put
+                // text where an array of integers is read back from.
                 let base_type = self.check_expr(base);
-                if base_type != Type::Array && base_type != Type::Unknown {
+                if !base_type.is_array() && base_type != Type::Unknown {
                     self.errors.push(CompileError::type_error(
                         &format!(
                             "cannot assign into a value of type {}",
@@ -670,13 +975,21 @@ impl TypeChecker {
                     ));
                 }
                 let value_type = self.check_expr(value);
-                if value_type != Type::Int && value_type != Type::Unknown {
-                    self.errors.push(CompileError::type_error(
-                        "array elements must be integers",
-                        self.file.clone(),
-                        span.start.line,
-                        span.start.column,
-                    ));
+                if base_type.is_array() {
+                    if let Some(element) = self.pinned_element(&base_type, span) {
+                        if value_type != Type::Unknown && !types_agree(&value_type, &element) {
+                            self.errors.push(CompileError::type_error(
+                                &format!(
+                                    "array elements are {}, given {}",
+                                    Self::type_to_readable_name(&element),
+                                    Self::type_to_readable_name(&value_type)
+                                ),
+                                self.file.clone(),
+                                span.start.line,
+                                span.start.column,
+                            ));
+                        }
+                    }
                 }
             }
 
@@ -736,14 +1049,52 @@ impl TypeChecker {
                         span.start.line,
                         span.start.column,
                     ));
+                } else if value_type != Type::Unknown && declared != Type::Unknown {
+                    // The declared mismatch above does not fire, so the two
+                    // types agree — and that is not enough for the backend. A
+                    // float literal reaches the store as `f32.const` into an
+                    // `i32` slot, and a void builtin leaves nothing to store
+                    // at all; both are refused by the same `require_value`
+                    // every other value position already applies. Without this
+                    // branch, `r.x = 1.5` into an `x: int` field type-checked
+                    // and emitted a module that failed wasm validation.
+                    self.require_value(
+                        &value_type,
+                        value,
+                        &format!("an assignment to field '{record_name}.{field}'"),
+                    );
                 }
             }
 
             StmtKind::Assign { name, value } => {
-                // Check that variable is already defined
-                if !self.symbols.contains_key(name) {
+                // Check that variable is already defined.
+                //
+                // A name a `match` pattern bound in an arm that is already over
+                // is in `symbols` — it has to be, lowering reads it — so the
+                // check below would have passed and lowering would have emitted
+                // no store at all, because it looks the name up in a table the
+                // arm's exit had already taken it out of. The assignment was
+                // accepted and then dropped: no error, no write.
+                if let Some(bound_at) = self.pattern_retired.get(name) {
+                    let bound_line = bound_at.start.line;
+                    self.errors.push(
+                        CompileError::type_error(
+                            &format!(
+                                "'{name}' is bound by a match pattern on line {bound_line} \
+                                 and is only in scope inside that arm"
+                            ),
+                            self.file.clone(),
+                            span.start.line,
+                            span.start.column,
+                        )
+                        .help(
+                            "a pattern binding does not outlive its arm; bind the value with \
+                             `let` after the match if it has to",
+                        ),
+                    );
+                } else if !self.symbols.contains_key(name) {
                     self.errors.push(CompileError::type_error(
-                        &format!("variable '{}' not defined", name),
+                        &format!("variable '{name}' not defined"),
                         self.file.clone(),
                         span.start.line,
                         span.start.column,
@@ -756,7 +1107,7 @@ impl TypeChecker {
 
                 if var_type != Type::Unknown
                     && value_type != Type::Unknown
-                    && var_type != value_type
+                    && !types_agree(&value_type, &var_type)
                 {
                     self.errors.push(CompileError::type_error(
                         &format!(
@@ -768,15 +1119,22 @@ impl TypeChecker {
                         span.start.line,
                         span.start.column,
                     ));
+                } else {
+                    // The types agree, so the mismatch above will not report
+                    // it: a float literal stored into an `i32` slot, or a void
+                    // call whose value the store never receives, is refused
+                    // here rather than at validation time.
+                    self.require_value(&value_type, value, "an assignment");
                 }
             }
             StmtKind::While { condition, body } => {
-                // Check condition expression must be Bool or Int
+                // Check condition expression must be Bool or Int — and name both
+                // in the message, for the reason given at the `if` above.
                 let cond_type = self.check_expr(condition);
                 if cond_type != Type::Int && cond_type != Type::Bool && cond_type != Type::Unknown {
                     self.errors.push(CompileError::type_error(
                         &format!(
-                            "while condition must be Bool, got {}",
+                            "while condition must be Bool or Int, got {}",
                             Self::type_to_readable_name(&cond_type)
                         ),
                         self.file.clone(),
@@ -794,8 +1152,54 @@ impl TypeChecker {
             }
             StmtKind::Return(expr) => {
                 // STEP 46: Check return expression type
-                let _return_type = self.check_expr(expr);
-                // Function-level inference happens in the function arm
+                //
+                // A bare `return` has no expression to check. It is still
+                // collected, as `Void`, and for a reason that is not tidiness:
+                // leaving it out of `pending_returns` would leave `returns`
+                // empty for a function whose only return is bare, and the
+                // "never returns a value" branch only fires when the body also
+                // fails the all-paths check — so `fn f() -> int { return }`
+                // would pass both tests and compile to a fabricated 0. Recorded
+                // as Void it answers the question directly: this path leaves
+                // without the value the annotation promised, and the
+                // declared-type comparison below names it.
+                let value_type = match expr {
+                    None => Type::Void,
+                    Some(expr) => {
+                        let value_type = self.check_expr(expr);
+
+                        // A float literal written here reaches the store as
+                        // `f32.const` into an `i32`, so it is refused — unless the
+                        // declared return type already disagrees (`-> int` saying so
+                        // once, below, rather than twice). An unannotated function
+                        // has no such rule, so this is the only one that can fire.
+                        //
+                        // A void expression is *not* refused here. `fn f() { return h() }`
+                        // where `h` is void compiles to valid wasm — the function is
+                        // inferred void and its result is discarded, the same as a bare
+                        // `h()` statement — and where the declaration disagrees
+                        // (`-> int`) the collected returns already say so. The same
+                        // holds for a void builtin: lowering pads its `return` with the
+                        // zero a void function hands back anyway (see `lower_statement`),
+                        // so `return println(1)` is the same module as `println(1)` plus
+                        // a return nothing reads.
+                        if matches!(expr.kind, ExprKind::Float(_)) {
+                            let covered_by_declaration = self
+                                .current_declared_return
+                                .as_ref()
+                                .is_some_and(|declared| !types_agree(&Type::Float, declared));
+                            if !covered_by_declaration {
+                                self.require_value(&Type::Float, expr, "a return statement");
+                            }
+                        }
+                        value_type
+                    }
+                };
+                // The answer goes to the function arm, which collects exactly
+                // what this walk checked: one check per `return`, and no second
+                // tree walk that would either re-report every error inside one
+                // or miss the returns the `for` desugaring nests in a `Block`.
+                self.pending_returns.push((value_type, span));
             }
             StmtKind::Panic(expr) => {
                 // STEP 48: Check panic expression must be a string
@@ -817,6 +1221,32 @@ impl TypeChecker {
                 catch_var,
                 catch_body,
             } => {
+                // RFC 0011 §4.3, Option A: the construct parses — the parser
+                // keeps `try`/`catch` in its grammar, which is what makes
+                // removing this check later a change that cannot silently turn
+                // `try` into an identifier — but nothing transfers control
+                // into the catch body, so a program that compiles is a program
+                // a reader believes works. Rejected here, before lowering
+                // emits a body nothing branches to.
+                //
+                // The message and the help are settled wording: §4.3 states
+                // both verbatim, and the position is the statement's own span,
+                // which begins at the `try`.
+                //
+                // The bodies are still walked after this, so an unrelated
+                // mistake inside them is still reported rather than hidden
+                // behind the refusal — the rejection is one error, not a
+                // reason to stop looking.
+                self.errors.push(
+                    CompileError::type_error(
+                        "try/catch cannot be used: control transfer into `catch` is unimplemented",
+                        self.file.clone(),
+                        span.start.line,
+                        span.start.column,
+                    )
+                    .help("the catch body is unreachable on every path; see RFC 0011, §4.3"),
+                );
+
                 // Check try body
                 for stmt in try_body {
                     self.check_stmt(stmt);
@@ -840,51 +1270,270 @@ impl TypeChecker {
         }
     }
 
-    // Collect return types from a sequence of statements (recursively)
-    /// Every `return` in a body, with the type it returns and where it is.
+    /// Whether control that reaches the end of this statement sequence is
+    /// guaranteed to leave the function through a `return` first.
     ///
-    /// The position is what lets a declared return type be reported at the
-    /// `return` that disagrees with it rather than at the declaration. A function
-    /// with six returns and one wrong one is a different problem from one where
-    /// all six are wrong, and the line is the only thing that tells them apart.
-    fn collect_return_types_in_body(&mut self, body: &[Stmt]) -> Vec<(Type, Span)> {
-        let mut returns = Vec::new();
-        for stmt in body {
-            match &stmt.kind {
-                StmtKind::Return(expr) => {
-                    returns.push((self.check_expr(expr), stmt.span));
-                }
-                StmtKind::If {
-                    then_body,
-                    else_body,
-                    ..
-                } => {
-                    returns.extend(self.collect_return_types_in_body(then_body));
-                    if let Some(else_b) = else_body {
-                        returns.extend(self.collect_return_types_in_body(else_b));
-                    }
-                }
-                StmtKind::While {
-                    body: loop_body, ..
-                } => {
-                    returns.extend(self.collect_return_types_in_body(loop_body));
-                }
-                StmtKind::TryCatch {
-                    try_body,
-                    catch_body,
-                    ..
-                } => {
-                    returns.extend(self.collect_return_types_in_body(try_body));
-                    returns.extend(self.collect_return_types_in_body(catch_body));
-                }
-                StmtKind::Function { body: inner, .. } => {
-                    // Nested function: do not consider its returns for outer function
-                    let _ = inner; // explicitly ignore
-                }
-                _ => {}
+    /// The question this answers is not "does this body contain a `return`"
+    /// — that is what the walk-time return collection (`pending_returns`)
+    /// establishes, and
+    /// a body containing one can still fall off its end. It is "can control
+    /// reach the end of the body without having returned", and the two are
+    /// different for exactly the constructs below. A function whose answer is
+    /// *no* is one the caller receives a fabricated `0` from, because lowering
+    /// appends `i32.const 0; return` to any function whose last instruction is
+    /// not a return (see `lower_function`). That default is correct for a
+    /// procedure, which is why an unannotated function is exempt from this
+    /// question entirely, and wrong for a declared non-void return type, which
+    /// is a promise the fabricated value does not keep.
+    ///
+    /// Every rule here is deliberately conservative: a construct is given
+    /// credit for returning only when the language's current semantics say
+    /// control cannot get past it. When a form's behaviour is uncertain or
+    /// unimplemented, it gets no credit, and the function is rejected rather
+    /// than compiled to a default return. The failure mode of a wrong `true`
+    /// is a silent `0` at runtime; the failure mode of a wrong `false` is a
+    /// compile error that names a function that may in fact be correct.
+    ///
+    /// A sequence guarantees a return when some statement in it guarantees
+    /// one. Statements after that point are unreachable — a `return` is the
+    /// last thing that happens on its path — so they are not examined, which
+    /// is what keeps a statement written after an unconditional `return` from
+    /// being mistaken for a reachable fall-through.
+    fn statements_return(body: &[Stmt]) -> bool {
+        body.iter().any(Self::statement_returns)
+    }
+
+    /// Whether this statement guarantees control leaves the function through a
+    /// `return`. See [`Self::statements_return`] for why the bar is set where
+    /// it is.
+    fn statement_returns(stmt: &Stmt) -> bool {
+        match &stmt.kind {
+            // A return is a return on every path that reaches it.
+            StmtKind::Return(_) => true,
+
+            StmtKind::If {
+                then_body,
+                // Both arms have to return: an `if` with no `else` is the
+                // condition being false and nothing else, which is a path to
+                // the end of the body. An empty `else` is not credit either —
+                // `statements_return` on an empty sequence is `false`, which
+                // is the same answer for the same reason.
+                else_body: Some(else_body),
+                ..
+            } => Self::statements_return(then_body) && Self::statements_return(else_body),
+
+            StmtKind::If { .. } => false,
+
+            // The block guarantees what its statements guarantee, and the
+            // `for` loop arrives here as one: the parser desugars `for` into a
+            // `Let`, a `while true` and a `Break`, wrapped in a `Block`. The
+            // `while` inside answers `false`, so the whole loop answers
+            // `false`, which is right for a `for` that may run zero times and
+            // is also right for the `while true` alone, because the `Break`
+            // that leaves it is found by this same rule when it is a statement
+            // the walk reaches.
+            StmtKind::Block(statements) => Self::statements_return(statements),
+
+            // A loop may run zero times, so a `return` in its body returns
+            // only on the paths that enter the body — not on the path that
+            // never does. This is not special-cased for `while true`: the
+            // `for` desugaring produces exactly that shape and is left by its
+            // `Break`, and proving a loop infinite would mean also proving it
+            // unbreakable, which is a claim this analysis does not make.
+            StmtKind::While { .. } => false,
+
+            // The try body is emitted verbatim, and the catch body is reached
+            // only by falling out of the try body: lowering wraps the two in
+            // blocks and branches past the catch on normal completion, and a
+            // panic inside the try body traps (`call $panic; unreachable`) with
+            // no handler to transfer to, because control transfer into `catch`
+            // is not implemented. So when the try body itself returns on every
+            // path, control cannot get past the construct — the same guarantee
+            // the statements provide outside a try, from the same emitted
+            // instructions. The *catch* body gets no credit of its own: it is
+            // unreachable code today, and crediting it would invent a return
+            // that exists only in the source.
+            StmtKind::TryCatch { try_body, .. } => Self::statements_return(try_body),
+
+            // A nested function's returns are its own. Its body does not run
+            // when the outer function is called, so it cannot return for the
+            // outer function, and crediting it would make every declared
+            // closure whose inner function returns look exhaustive.
+            StmtKind::Function { .. } => false,
+
+            // `panic` is the one statement that is not a transfer and still
+            // cannot be followed by anything: codegen emits the call and then
+            // `unreachable`, so whatever the host's `panic` does — print and
+            // abort, or return — the trap fires and control leaves the
+            // function. This is not extended to `exit`, whose host import has
+            // no `unreachable` after it: at the Wasm level the call returns
+            // normally and the fabricated `0` is reachable, so `exit` earns no
+            // credit.
+            StmtKind::Panic(_) => true,
+
+            // `break` and `continue` leave a loop, not the function, and the
+            // `if`/`while` forms above answer for the paths past them. Every
+            // other statement — a `let`, an assignment, an expression, an
+            // `import` — completes and lets control continue to the next one,
+            // so none of them guarantees a return by itself.
+            _ => false,
+        }
+    }
+
+    /// The first statement in a body that does not return, when no statement
+    /// after it returns either — the place a path falls out of the function.
+    ///
+    /// This exists so the "not every path returns" diagnostic can point at the
+    /// construct that misses a `return` instead of at the declaration, the way
+    /// a wrong return type already points at the `return` that is wrong. The
+    /// sequence is only walked when [`Self::statements_return`] has already
+    /// said the body does not return on all paths, so a statement that returns
+    /// is never the answer: it would end the search before reaching a gap, and
+    /// its own suffix trivially "returns", so the pair of conditions below can
+    /// only match a statement that does *not* return.
+    ///
+    /// Branching and looping statements are preferred over plain ones, because
+    /// in `let i = 0` followed by a `while` that returns, the loop is the
+    /// construct missing the guarantee and the `let` is only where the walk
+    /// happened to start. A body of plain statements alone — nothing to branch
+    /// on, so nothing that could have returned — points at its first statement.
+    fn first_fall_through(body: &[Stmt]) -> Option<&Stmt> {
+        let is_plain = |stmt: &Stmt| {
+            matches!(
+                stmt.kind,
+                StmtKind::Let { .. }
+                    | StmtKind::Assign { .. }
+                    | StmtKind::Expression(_)
+                    | StmtKind::Import(_)
+                    | StmtKind::Break
+                    | StmtKind::Continue
+            )
+        };
+        let gap = |stmt: &Stmt, rest: &[Stmt]| {
+            !Self::statement_returns(stmt) && !Self::statements_return(rest)
+        };
+
+        for (i, stmt) in body.iter().enumerate() {
+            if !is_plain(stmt) && gap(stmt, &body[i + 1..]) {
+                return Some(stmt);
             }
         }
-        returns
+        for (i, stmt) in body.iter().enumerate() {
+            if gap(stmt, &body[i + 1..]) {
+                return Some(stmt);
+            }
+        }
+        // Only an empty body reaches this, and it has no statement to point
+        // at. The caller falls back to the declaration's own span.
+        None
+    }
+
+    /// Walk a call's arguments and check each against the callee's parameter.
+    ///
+    /// Shared by both spellings of a call to a registered function: `f(1)` and
+    /// `mod.f(1)` resolve to the same entry, and until this was factored out
+    /// only the bare spelling compared types — the qualified arm walked the
+    /// arguments for their side effects and returned, so an imported module
+    /// function accepted whatever it was given while its own bare name refused
+    /// it, with only the spelling differing.
+    ///
+    /// `callee` is the name the entry is registered under, which is also the
+    /// name the message reads, so an error looks like the program that caused it.
+    fn check_arguments_against_signature(&mut self, callee: &str, args: &[Expr], span: &Span) {
+        for (i, arg) in args.iter().enumerate() {
+            let arg_type = self.check_expr(arg);
+            let expected = match self.functions.get(callee).and_then(|sig| sig.params.get(i)) {
+                Some(expected) => expected.clone(),
+                None => continue,
+            };
+
+            // Parameters have no annotation to read, so their type is
+            // provisional: they start as `Int` and widen to `Array` - now
+            // `Array` *of the argument's elements* - when a call passes one.
+            // That is how an array can cross a function boundary at all, since a
+            // WebAssembly local is untyped and the pointer arrives intact either
+            // way. The cost is that a parameter's real type depends on the calls
+            // that reach it, which is the gap type annotations are for.
+            if expected == Type::Int && arg_type.is_array() {
+                if let Some(entry) = self.functions.get_mut(callee) {
+                    if i < entry.params.len() {
+                        entry.params[i] = arg_type.clone();
+                    }
+                }
+            }
+
+            if arg_type != Type::Unknown && !types_agree(&arg_type, &expected) {
+                self.errors.push(CompileError::type_error(
+                    &format!(
+                        "argument {} of function '{}' expects {}, got {}",
+                        i,
+                        callee,
+                        Self::type_to_readable_name(&expected),
+                        Self::type_to_readable_name(&arg_type)
+                    ),
+                    self.file.clone(),
+                    span.start.line,
+                    span.start.column,
+                ));
+            } else {
+                // The signature accepts this type — which for an annotated
+                // `float` parameter means a float literal would flow into an
+                // `i32` argument slot, an invalid module. Refused here rather
+                // than by the assembler.
+                self.require_value(
+                    &arg_type,
+                    arg,
+                    &format!("argument {i} of function '{callee}'"),
+                );
+            }
+        }
+    }
+
+    /// Refuse a value the backend cannot represent, in a position that
+    /// requires one.
+    ///
+    /// Both cases are the same shape: whatever fills this position must leave
+    /// an `i32` on the operand stack, and neither of these does.
+    ///
+    /// A `Void` call leaves *nothing* behind, so the store or argument push
+    /// that consumes it fails WebAssembly validation — `let x = println(1)`
+    /// used to compile to a module no assembler would load, with
+    /// `expected i32 but nothing on stack` reported by the runtime instead of
+    /// by Astrixa.
+    ///
+    /// A float literal is `f32.const`, and every slot, parameter, field,
+    /// argument and result in a module is an `i32`: there is no
+    /// floating-point place to put it, which is why `let x = 1.5` produced the
+    /// same invalid module. Floats are refused as *literals* rather than by
+    /// type — a float-shaped value that is already an `i32` (a parameter's
+    /// bits) moves through a slot without invalidating anything, and refusing
+    /// that would reject code the assembler accepts for no safety gain.
+    /// Floating-point *operations* are their own operand rules; this covers
+    /// the literal with no operation around it, which those rules never saw.
+    ///
+    /// `context` is a noun phrase for the position — "a variable initializer",
+    /// "a return statement". A position that already has a mismatch rule (a
+    /// declared type that disagrees, a field of the wrong type) calls this
+    /// only when the types *agree*, so one mistake stays one diagnostic.
+    fn require_value(&mut self, value_type: &Type, value: &Expr, context: &str) {
+        if *value_type == Type::Void {
+            self.errors.push(CompileError::type_error(
+                &format!("{context} needs a value, but this expression returns nothing"),
+                self.file.clone(),
+                value.span.start.line,
+                value.span.start.column,
+            ));
+        } else if matches!(value.kind, ExprKind::Float(_)) {
+            self.errors.push(CompileError::type_error(
+                &format!(
+                    "floating-point values are not implemented: {context} cannot take a \
+                     float literal, because every value the module stores is an i32"
+                ),
+                self.file.clone(),
+                value.span.start.line,
+                value.span.start.column,
+            ));
+        }
     }
 
     fn check_expr(&mut self, expr: &Expr) -> Type {
@@ -897,26 +1546,57 @@ impl TypeChecker {
         match &expr.kind {
             ExprKind::Number(_) => Type::Int,
             ExprKind::Array(items) => {
-                // Integers only. The element type is checked rather than assumed
-                // so that `[1, "two"]` is reported where it is written.
+                // Every item has the same type, and that type is `Int` or
+                // `String`. The two rules are separate because they are
+                // separate mistakes: `[1, "two"]` mixes what an array holds, and
+                // `[P { x: 1 }]` asks for something an array element can be that
+                // this language has not built — an array of records, or of
+                // arrays, or of floats. Both are reported where the literal is
+                // written, once, rather than once per item.
+                let mut element: Option<Type> = None;
+                let mut mixed = false;
                 for item in items {
                     let ty = self.check_expr(item);
-                    if ty != Type::Int && ty != Type::Unknown {
+                    if ty == Type::Unknown {
+                        continue;
+                    }
+                    if !matches!(ty, Type::Int | Type::String) {
                         self.errors.push(CompileError::type_error(
-                            "array elements must be integers",
+                            &format!(
+                                "array elements must be integers or text, found {}",
+                                Self::type_to_readable_name(&ty)
+                            ),
                             self.file.clone(),
                             span.start.line,
                             span.start.column,
                         ));
+                        continue;
+                    }
+                    match &element {
+                        None => element = Some(ty),
+                        Some(existing) if *existing != ty && !mixed => {
+                            mixed = true;
+                            self.errors.push(CompileError::type_error(
+                                &format!(
+                                    "array elements must all be the same type: expected {}, found {}",
+                                    Self::type_to_readable_name(existing),
+                                    Self::type_to_readable_name(&ty)
+                                ),
+                                self.file.clone(),
+                                span.start.line,
+                                span.start.column,
+                            ));
+                        }
+                        Some(_) => {}
                     }
                 }
-                Type::Array
+                Type::Array(Box::new(element.unwrap_or(Type::Unknown)))
             }
             ExprKind::Index(base, index) => {
                 let base_type = self.check_expr(base);
                 let index_type = self.check_expr(index);
 
-                if base_type != Type::Array && base_type != Type::Unknown {
+                if !base_type.is_array() && base_type != Type::Unknown {
                     self.errors.push(CompileError::type_error(
                         &format!(
                             "cannot index a value of type {}",
@@ -936,7 +1616,18 @@ impl TypeChecker {
                     ));
                 }
 
-                Type::Int
+                // What comes back is what the array holds, which is the whole
+                // point of giving it an element type: `println(a[0])` picks its
+                // host import from this answer, so an array of text printed as
+                // an integer would be a wrong answer from a program that
+                // compiled. An array whose elements nothing has pinned is
+                // refused rather than guessed at — see `pinned_element`.
+                if base_type.is_array() {
+                    self.pinned_element(&base_type, span)
+                        .unwrap_or(Type::Unknown)
+                } else {
+                    Type::Unknown
+                }
             }
             ExprKind::RecordLit(name, fields) => {
                 // A record is built by naming every field. A field the record does
@@ -997,6 +1688,12 @@ impl TypeChecker {
                             span.start.line,
                             span.start.column,
                         ));
+                    } else {
+                        // The declared field type accepts this value, so a
+                        // float literal would be stored straight into the
+                        // record's `i32` slot — refused here, not at
+                        // validation.
+                        self.require_value(&value_type, value, &format!("field '{name}.{field}'"));
                     }
                 }
 
@@ -1106,6 +1803,36 @@ impl TypeChecker {
                     return Type::Unknown;
                 }
 
+                // A `match` pattern binding, whose arm is already over. The
+                // name is in `symbols` on purpose — lowering reads it to type
+                // a call made *inside* the arm — but lowering gave it a slot
+                // for that arm alone and took the name back when the arm ended,
+                // so reading it here would resolve as a live local and be
+                // emitted as `local.get $v` for a local nothing declared.
+                // Checked against `symbols`, because that is what the lookup
+                // below would have accepted; after the function check, because
+                // a name a pattern took from a function was restored to the
+                // function when the arm ended and is a function again.
+                if let Some(bound_at) = self.pattern_retired.get(name) {
+                    let bound_line = bound_at.start.line;
+                    self.errors.push(
+                        CompileError::type_error(
+                            &format!(
+                                "'{name}' is bound by a match pattern on line {bound_line} \
+                                 and is only in scope inside that arm"
+                            ),
+                            self.file.clone(),
+                            span.start.line,
+                            span.start.column,
+                        )
+                        .help(
+                            "a pattern binding does not outlive its arm; bind the value with \
+                             `let` after the match if it has to",
+                        ),
+                    );
+                    return Type::Unknown;
+                }
+
                 if let Some(found) = self.symbols.get(name).cloned() {
                     return found;
                 }
@@ -1127,14 +1854,17 @@ impl TypeChecker {
                 // a `param_count` throughout and nothing read it.
                 //
                 // `print("a", 1)` pushed a pointer, a length and the `1`, and
-                // `print_str` is imported as `(param i32 i32)`. An extra operand
+                // `print_str` was imported as `(param i32 i32)`. An extra operand
                 // left the module invalid, so that shape was caught by any
                 // assembler - but only when the call did not happen to end in
                 // something that still type-checked. Given two integer arguments
                 // the call consumed the two most recent, leaving the string's own
                 // pointer and length shifted by one. That validates: `print("a",
                 // 1)` reported success, ran, and printed an empty line with the
-                // `1` discarded.
+                // `1` discarded. (RFC 0009 made a string one pointer and the
+                // imports `print_text`/`print_int`, each `(param i32)`; the
+                // mismatch is one operand instead of two, and the arity check
+                // reports it either way.)
                 //
                 // Nothing caught it, because `wat_validity.rs` validates the
                 // examples rather than the language and no example does it. A
@@ -1145,6 +1875,20 @@ impl TypeChecker {
                 // Reported without changing the return type: a builtin that
                 // returns a host string still has to be typed as one, so that the
                 // rest of this match is left as it was.
+                //
+                // Arguments are checked here too, once, for every builtin that
+                // has no signature — which is all of them. They were not: only
+                // `print`, `println` and `panic` walked their arguments, so
+                // `abs(typo)` compiled, reported success, and emitted
+                // `local.get $typo` for a local that does not exist (no
+                // assembler accepts it), while `abs("x")` and `len(42)`
+                // compiled and computed nonsense at run time. The arity check
+                // above this one was added for the same reason and had the same
+                // blind spot about what the arguments *were*.
+                //
+                // The types are kept because the three string-parameter builtins
+                // below need them and must not walk the arguments a second time.
+                let mut builtin_arg_types: Vec<Type> = Vec::new();
                 if sig.is_none() {
                     if let Some(reason) = crate::stdlib::uncallable_builtin(name) {
                         self.errors.push(CompileError::type_error(
@@ -1170,6 +1914,27 @@ impl TypeChecker {
                                 span.start.column,
                             ));
                         }
+                    }
+
+                    for (i, arg) in args.iter().enumerate() {
+                        let arg_type = self.check_expr(arg);
+                        if let Some(kind) = crate::stdlib::builtin_arg_kind(name, i) {
+                            if arg_type != Type::Unknown && !kind.accepts(&arg_type) {
+                                self.errors.push(CompileError::type_error(
+                                    &format!(
+                                        "'{}' expects {}, got {} (argument {})",
+                                        name,
+                                        kind.describe(),
+                                        Self::type_to_readable_name(&arg_type),
+                                        i
+                                    ),
+                                    self.file.clone(),
+                                    span.start.line,
+                                    span.start.column,
+                                ));
+                            }
+                        }
+                        builtin_arg_types.push(arg_type);
                     }
                 }
 
@@ -1208,68 +1973,34 @@ impl TypeChecker {
                     }
 
                     // Check argument types
-                    for (i, arg) in args.iter().enumerate() {
-                        let arg_type = self.check_expr(arg);
-                        if i < sig.params.len() {
-                            // Parameters have no annotation to read, so their
-                            // type is provisional: they start as `Int` and widen
-                            // to `Array` when a call passes one. That is how an
-                            // array can cross a function boundary at all, since
-                            // a WebAssembly local is untyped and the pointer
-                            // arrives intact either way. The cost is that a
-                            // parameter's real type depends on the calls that
-                            // reach it, which is the gap type annotations are
-                            // for.
-                            if sig.params[i] == Type::Int && arg_type == Type::Array {
-                                if let Some(entry) = self.functions.get_mut(name) {
-                                    if i < entry.params.len() {
-                                        entry.params[i] = Type::Array;
-                                    }
-                                }
-                            }
-
-                            let expected_type = &sig.params[i];
-                            if arg_type != *expected_type && arg_type != Type::Unknown {
-                                self.errors.push(CompileError::type_error(
-                                    &format!(
-                                        "argument {} of function '{}' expects {}, got {}",
-                                        i,
-                                        name,
-                                        Self::type_to_readable_name(expected_type),
-                                        Self::type_to_readable_name(&arg_type)
-                                    ),
-                                    self.file.clone(),
-                                    span.start.line,
-                                    span.start.column,
-                                ));
-                            }
-                        }
-                    }
+                    self.check_arguments_against_signature(name, args, &span);
 
                     sig.return_type.clone()
                 } else if crate::stdlib::is_string_param_builtin(name) {
-                    // A string reaches the host as a (ptr, len) pair, while an
-                    // integer reaches `print_int` as a single value; lowering
-                    // picks the import from the argument type. Reject only the
-                    // types neither import can represent, rather than letting
-                    // them produce a module that fails validation. A host string
-                    // is accepted here too: it is a pointer, so it goes out
-                    // through the single-value import.
-                    for (i, arg) in args.iter().enumerate() {
-                        let arg_type = self.check_expr(arg);
-                        // A `Bool` is one `i32` on the stack - the compiler emits
-                        // `i32.const 1` for `true` - so the integer import takes it.
-                        // It was rejected here, which left `flag == false` usable
-                        // only where the answer is discarded: two booleans could be
-                        // compared in a condition and nowhere else. See RFC 0005.
-                        if !arg_type.is_text()
-                            && !matches!(arg_type, Type::Int | Type::Bool | Type::Unknown)
+                    // The arguments were walked above, by the same code that
+                    // walks every other builtin's — so this is only the part
+                    // that is specific to `print` and `println`: which types
+                    // have an import to go out through.
+                    //
+                    // A `Bool` is one `i32` on the stack - the compiler emits
+                    // `i32.const 1` for `true` - so the integer import takes it.
+                    // It was rejected here, which left `flag == false` usable
+                    // only where the answer is discarded: two booleans could be
+                    // compared in a condition and nowhere else. See RFC 0005.
+                    //
+                    // `panic` is registered with these two, but it is a keyword
+                    // parsed only as a statement, so `panic(42)` is caught by
+                    // `StmtKind::Panic` and never reaches this arm.
+                    for (i, arg_type) in builtin_arg_types.iter().enumerate() {
+                        if *arg_type != Type::Unknown
+                            && !arg_type.is_text()
+                            && !matches!(arg_type, Type::Int | Type::Bool)
                         {
                             self.errors.push(CompileError::type_error(
                                 &format!(
                                     "'{}' expects a string or int argument, got {} (argument {})",
                                     name,
-                                    Self::type_to_readable_name(&arg_type),
+                                    Self::type_to_readable_name(arg_type),
                                     i
                                 ),
                                 self.file.clone(),
@@ -1278,13 +2009,17 @@ impl TypeChecker {
                             ));
                         }
                     }
-                    Type::Int
+                    // The registry says `void`, and the imports agree:
+                    // `println_text` and friends declare no result, so the
+                    // call leaves nothing on the operand stack. It used to be
+                    // typed `Int` here, which let `let x = println(1)` pass
+                    // every value check and then fail WebAssembly validation
+                    // at the store.
+                    Type::Void
                 } else if crate::stdlib::returns_host_string(name) {
-                    // `ai.generate` and friends return an address into host
-                    // memory, not a number and not a (ptr, len) pair. Typing
-                    // this as Int made `print(ai.generate(...))` print the
-                    // address.
-                    Type::HostString
+                    // `ai.generate` and friends return text, not a number. Typing
+                    // this as Int made `print(ai.generate(...))` print the address.
+                    Type::String
                 } else {
                     // A name that is neither a declared function nor a registered
                     // builtin cannot be called. This used to fall through to
@@ -1310,30 +2045,27 @@ impl TypeChecker {
                         ));
                     }
 
-                    // For stdlib or unknown functions, assume Int return type
-                    if name == "len" {
-                        for (i, arg) in args.iter().enumerate() {
-                            if self.check_expr(arg) == Type::String {
-                                // `len` takes one pointer and reads to the NUL
-                                // terminator, but a literal arrives as a
-                                // `(ptr, len)` pair, so the two do not line up
-                                // and the result was meaningless. A host string
-                                // is a single NUL-terminated pointer, so
-                                // `len(ai.generate(..))` is fine and stays
-                                // allowed.
-                                self.errors.push(CompileError::type_error(
-                                    &format!(
-                                        "'len' does not accept a string literal (argument {}): a literal is a (ptr, len) pair but 'len' takes a single pointer. The length is already known at compile time; use 'len' on a string returned by the host",
-                                        i
-                                    ),
-                                    self.file.clone(),
-                                    span.start.line,
-                                    span.start.column,
-                                ));
-                            }
-                        }
+                    // For stdlib or unknown functions, assume Int return type.
+                    //
+                    // `len` used to be special-cased here to refuse a string
+                    // *literal*, on the grounds that a literal was a `(ptr, len)`
+                    // pair and `len` takes one pointer — so the two did not line up
+                    // and the answer was meaningless. RFC 0009 stores a literal
+                    // NUL-terminated, so a literal and a host string are the same
+                    // one pointer and `len("abc")` is 3. The special case is gone
+                    // rather than relaxed, because there is no longer a difference
+                    // between the two arguments to branch on.
+                    //
+                    // Except where the registry says `void` — `exit` and `sleep`
+                    // declare no result in `generate_import`, and typing them
+                    // `Int` would let `let x = sleep(1)` reach a `local.set`
+                    // with nothing on the stack, the same invalid module
+                    // `println` used to make.
+                    if crate::stdlib::get_stdlib_info(name).map(|f| f.return_type) == Some("void") {
+                        Type::Void
+                    } else {
+                        Type::Int
                     }
-                    Type::Int
                 }
             }
 
@@ -1360,14 +2092,14 @@ impl TypeChecker {
                     Type::Unknown
                 } else if left_type == Type::Unknown || right_type == Type::Unknown {
                     Type::Unknown
-                } else if left_type == Type::HostString || right_type == Type::HostString {
-                    // A host string is a bare pointer: the compiler has no
-                    // length to concatenate with, so the addition cannot be
-                    // given a representation. Say so rather than emitting code
-                    // that would read whatever bytes follow the buffer.
+                } else if left_type.is_text() || right_type.is_text() {
+                    // Concatenation is not implemented at all, for either kind of
+                    // text. Since RFC 0009 there is only one kind, so this arm is
+                    // every `+` with a string operand rather than the subset whose
+                    // length the compiler happened to know.
                     self.errors.push(CompileError::type_error(
                         &format!(
-                            "cannot add {} to {}: a string returned by the host has no length known at compile time, so it cannot be concatenated; print it instead",
+                            "cannot add {} to {}: string concatenation is not implemented, and a value read at run time has no length known at compile time; print them instead",
                             Self::type_to_readable_name(&right_type),
                             Self::type_to_readable_name(&left_type)
                         ),
@@ -1541,14 +2273,18 @@ impl TypeChecker {
                             span.start.column,
                         ));
                     }
-                    for arg in args {
-                        self.check_expr(arg);
-                    }
+                    // The same argument check as the bare spelling. This arm used
+                    // to walk the arguments and compare none of them, so an
+                    // imported function accepted whatever it was given when it
+                    // was called `module.function(...)` and refused the same
+                    // call under its bare name.
+                    self.check_arguments_against_signature(&qualified, args, &span);
                     return sig.return_type;
                 }
 
+                let mut arg_types: Vec<Type> = Vec::new();
                 for arg in args {
-                    self.check_expr(arg);
+                    arg_types.push(self.check_expr(arg));
                 }
 
                 // Otherwise the name has to be one codegen can actually import.
@@ -1577,7 +2313,7 @@ impl TypeChecker {
                         span.start.column,
                     ));
                 } else if let Some(arity) = crate::stdlib::builtin_arity(&qualified) {
-                    // The same unchecked arity as a bare builtin call. This is a
+                    // The same arity check as a bare builtin call. This is a
                     // separate path because the import resolver has already
                     // rewritten an imported call to its qualified name, so
                     // `ai.classify("a", "b")` arrives here and not at `ExprKind::Call`.
@@ -1597,65 +2333,389 @@ impl TypeChecker {
                     }
                 }
 
+                // The same argument check as a bare builtin call, for the same
+                // reason: this is where a rewritten `ai.classify(42)` arrives, so
+                // without it the qualified spelling would be the one that lets a
+                // number reach a model.
+                for (i, arg_type) in arg_types.iter().enumerate() {
+                    if let Some(kind) = crate::stdlib::builtin_arg_kind(&qualified, i) {
+                        if *arg_type != Type::Unknown && !kind.accepts(arg_type) {
+                            self.errors.push(CompileError::type_error(
+                                &format!(
+                                    "'{}' expects {}, got {} (argument {})",
+                                    qualified,
+                                    kind.describe(),
+                                    Self::type_to_readable_name(arg_type),
+                                    i
+                                ),
+                                self.file.clone(),
+                                span.start.line,
+                                span.start.column,
+                            ));
+                        }
+                    }
+                }
+
                 if crate::stdlib::returns_host_string(&qualified) {
-                    Type::HostString
+                    Type::String
                 } else {
                     Type::Int
                 }
             }
             ExprKind::Match(scrutinee, arms) => {
                 let scrutinee_type = self.check_expr(scrutinee);
+
+                // The scrutinee is stored to a slot before any arm runs, so it
+                // needs a value the store can hold: a void call leaves the
+                // slot's `local.set` with nothing to write, and a float
+                // literal writes `f32.const` into an `i32`.
+                self.require_value(&scrutinee_type, scrutinee, "the match scrutinee");
+
+                // Whether the patterns can match what is being matched against,
+                // whether any of them is dead, and whether some arm must match.
+                // Done before the bodies so that a `match` wrong in itself is
+                // reported where it was written, rather than as a complaint
+                // about a name inside an arm nobody can reach.
+                self.check_match_arms(arms, &scrutinee_type, span);
+
                 let mut arm_types = Vec::new();
 
                 for arm in arms {
-                    // For Variable patterns, register the variable with scrutinee type
-                    if let PatternKind::Variable(name) = &arm.pattern.kind {
-                        self.symbols.insert(name.clone(), scrutinee_type.clone());
-                    }
+                    // For Variable patterns, register the variable with
+                    // scrutinee type, remembering whatever the name meant
+                    // outside the arm.
+                    //
+                    // Remembering is the whole point. A pattern can shadow a
+                    // binding already in scope, and this used to delete the
+                    // name after the arm whatever it had overwritten — so
+                    // `let x = 1  let y = match x { x => 9 }  println(x)`
+                    // reported "'x' is not declared" two lines below a
+                    // declaration of `x`, with nothing to say that a `match`
+                    // was the cause.
+                    //
+                    // Whether the arm *shadows* decides what happens when the
+                    // arm ends, and it is answered before the insert rather
+                    // than by whether an old value happened to be there: a
+                    // name a previous `match` retired is still in `symbols`
+                    // (lowering needs it) and must not be mistaken for one the
+                    // function owns. Two matches binding the same name are the
+                    // case that tells them apart.
+                    let shadowed = if let PatternKind::Variable(name) = &arm.pattern.kind {
+                        let prior = self.symbols.get(name).cloned();
+                        let shadows_outer =
+                            prior.is_some() && !self.pattern_retired.contains_key(name);
+                        let prior = self.symbols.insert(name.clone(), scrutinee_type.clone());
+                        // Re-binding supersedes the earlier retirement: this
+                        // arm's body may read the name, and when this arm ends
+                        // it is retired again against this pattern's span.
+                        self.pattern_retired.remove(name);
+                        Some((name.clone(), prior, shadows_outer))
+                    } else {
+                        None
+                    };
 
                     let arm_type = self.check_expr(&arm.body);
+                    // A float literal in an arm body is stored to the match's
+                    // result slot whichever way the `match` is used — lowering
+                    // materialises every arm's value — so it is refused even
+                    // where the result is discarded. A void arm body is fine
+                    // when it is: statement-position `match` runs the arm and
+                    // keeps nothing, and that shape is tested by
+                    // `match_arms::a_void_call_as_an_arm_body_runs`.
+                    if matches!(arm.body.kind, ExprKind::Float(_)) {
+                        self.require_value(&arm_type, &arm.body, "a match arm result");
+                    }
                     arm_types.push(arm_type);
 
-                    // Clean up variable pattern binding
-                    if let PatternKind::Variable(name) = &arm.pattern.kind {
-                        self.symbols.remove(name);
+                    // Put the name back the way it was found. What it shadowed
+                    // is restored; a name the pattern introduced is left
+                    // standing in `symbols`, because a binding outliving the
+                    // arm that made it is what `let` already does — the name
+                    // map is one flat table per function and has no block
+                    // scope — and taking it away again is what broke lowering.
+                    //
+                    // Lowering reads this table to decide whether a `print`
+                    // argument is an integer or text. With the name deleted,
+                    // `match 5 { n => println(n) }` inferred `n` as unknown,
+                    // chose the text import, and printed whatever sat at the
+                    // integer's address — an empty line. Deleting it also left
+                    // `n + n` with no side known to be numeric, so the same
+                    // import was chosen for the same reason.
+                    //
+                    // Left standing is not the same as left *usable*. Lowering
+                    // gives a pattern binding a slot for the arm alone and
+                    // takes the name back when the arm ends, so a use after the
+                    // `match` resolves here as a live local and there as a name
+                    // with no slot — `local.get $v` for a local nothing
+                    // declared, which every assembler rejects after the
+                    // compiler has said the program is fine. `pattern_retired`
+                    // records it so that use is refused at its own line instead.
+                    match shadowed {
+                        Some((name, Some(prior), true)) => {
+                            self.symbols.insert(name, prior);
+                        }
+                        Some((name, _, false)) => {
+                            self.pattern_retired.insert(name, arm.pattern.span);
+                        }
+                        _ => {}
                     }
                 }
 
-                // Check that all arms return the same type
-                let first = arm_types.first().cloned().unwrap_or(Type::Unknown);
-                let consistent = arm_types.iter().all(|t| *t == first || *t == Type::Unknown);
-
-                if consistent {
-                    first
-                } else {
-                    self.errors.push(CompileError::type_error(
-                        "inconsistent types in match arms",
-                        self.file.clone(),
-                        span.start.line,
-                        span.start.column,
-                    ));
-                    Type::Unknown
+                // Check that all arms return the same type. The reference is
+                // the first arm whose type is *known*, which is what every
+                // other arm is measured against. Taking `arm_types[0]` made
+                // the answer depend on which arm was written first: an arm
+                // whose body was already reported for its own sake (`Unknown`)
+                // at the head made every later, correct arm look inconsistent
+                // with it — `match 1 { 1 => zz, _ => 2 }` was two errors where
+                // the same arms written in the other order were one.
+                let reference = arm_types.iter().find(|t| **t != Type::Unknown).cloned();
+                match &reference {
+                    Some(reference) => {
+                        let consistent = arm_types
+                            .iter()
+                            .all(|t| *t == Type::Unknown || t == reference);
+                        if consistent {
+                            reference.clone()
+                        } else {
+                            self.errors.push(CompileError::type_error(
+                                "inconsistent types in match arms",
+                                self.file.clone(),
+                                span.start.line,
+                                span.start.column,
+                            ));
+                            Type::Unknown
+                        }
+                    }
+                    // Every arm was already reported and none of them has a
+                    // type to disagree about — there is nothing to say here.
+                    None => Type::Unknown,
                 }
             }
         }
     }
 
-    fn type_to_readable_name(t: &Type) -> &'static str {
+    /// Check a `match`'s arms: that each literal pattern could match the
+    /// scrutinee at all, that no arm is unreachable, and that some arm must
+    /// match.
+    ///
+    /// Every one of these is about a program that would otherwise compile and
+    /// quietly do the wrong thing. A pattern of the wrong type is an arm that
+    /// can never be taken. A duplicate is the same, one arm later. And a `match`
+    /// whose arms cover only some of the values leaves the result slot unwritten
+    /// when none of them matches, which is a zero — so `match x { 1 => 10 }`
+    /// prints 10 for 1 and 0 for everything else, with nothing said at compile
+    /// time. There is no warning mechanism in this compiler to say it softly,
+    /// and it would not be soft enough anyway.
+    ///
+    /// The scrutinee's type decides which rule applies. A Bool is two values and
+    /// can be covered without a catch-all; every other type is open-ended, and
+    /// needs one. An unknown scrutinee type gets neither rule: there is nothing
+    /// to say that is not a guess, and an unknown type arrives with an error of
+    /// its own already on its way.
+    fn check_match_arms(&mut self, arms: &[MatchArm], scrutinee: &Type, span: Span) {
+        // The line of the first arm that matches everything, and how it was
+        // written. Anything after it is dead.
+        let mut catch_all: Option<(usize, String)> = None;
+        // Literals already used, keyed so that `1` and `"1"` are two patterns
+        // rather than one. A `Vec` and not a set: a match has a handful of arms
+        // at most, and a duplicate has to name the arm it duplicates.
+        let mut seen: Vec<(String, Span)> = Vec::new();
+        // Which of the two Booleans the literal arms cover.
+        let mut true_seen = false;
+        let mut false_seen = false;
+        let bool_scrutinee = scrutinee == &Type::Bool;
+        let known_scrutinee = scrutinee != &Type::Unknown;
+
+        for arm in arms {
+            let pattern_span = arm.pattern.span;
+
+            if let Some((line, written)) = &catch_all {
+                self.errors.push(CompileError::type_error(
+                    &format!(
+                        "this arm can never run: `{written}` on line {line} already matches every \
+                         value, so nothing is left for this one",
+                    ),
+                    self.file.clone(),
+                    pattern_span.start.line,
+                    pattern_span.start.column,
+                ));
+                continue;
+            }
+
+            match &arm.pattern.kind {
+                PatternKind::Wildcard => {
+                    catch_all = Some((pattern_span.start.line, "_".to_string()))
+                }
+                PatternKind::Variable(name) => {
+                    catch_all = Some((pattern_span.start.line, name.clone()))
+                }
+                PatternKind::Literal(expr) => {
+                    let (key, written) = Self::pattern_key(expr);
+
+                    if let Some((_, first)) = seen.iter().find(|(k, _)| *k == key) {
+                        self.errors.push(CompileError::type_error(
+                            &format!(
+                                "this pattern is the same as the one on line {}: `{written}` is \
+                                 listed twice, and only the first of the two can ever match",
+                                first.start.line
+                            ),
+                            self.file.clone(),
+                            pattern_span.start.line,
+                            pattern_span.start.column,
+                        ));
+                    } else {
+                        seen.push((key, pattern_span));
+                    }
+
+                    let pattern_type = Self::pattern_type(expr);
+                    if known_scrutinee
+                        && pattern_type != Type::Unknown
+                        && !types_agree(&pattern_type, scrutinee)
+                    {
+                        self.errors.push(CompileError::type_error(
+                            &format!(
+                                "pattern `{written}` is {}, but the value being matched is {}: \
+                                 this arm can never match",
+                                Self::type_to_readable_name(&pattern_type),
+                                Self::type_to_readable_name(scrutinee)
+                            ),
+                            self.file.clone(),
+                            pattern_span.start.line,
+                            pattern_span.start.column,
+                        ));
+                    }
+
+                    if let ExprKind::Bool(b) = &expr.kind {
+                        if *b {
+                            true_seen = true;
+                        } else {
+                            false_seen = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        // A catch-all settles it, and so does not knowing what is being
+        // matched — there the only honest answer is that something else has
+        // already gone wrong.
+        if catch_all.is_some() || !known_scrutinee {
+            return;
+        }
+
+        if bool_scrutinee && true_seen && false_seen {
+            return;
+        }
+
+        let detail = if bool_scrutinee {
+            let covered = match (true_seen, false_seen) {
+                (true, false) => "true",
+                (false, true) => "false",
+                _ => "neither of them",
+            };
+            format!("it covers {covered} of the two Bool values")
+        } else {
+            "there is no arm that matches every value, and values of this kind are open-ended"
+                .to_string()
+        };
+
+        self.errors.push(CompileError::type_error(
+            &format!(
+                "this match is not exhaustive: {detail}. A value can reach the end of the arms \
+                 with nothing having matched it, and the result is then 0. Add `_` — or a name, \
+                 which also binds the value — as the last arm"
+            ),
+            self.file.clone(),
+            span.start.line,
+            span.start.column,
+        ));
+    }
+
+    /// What a literal pattern matches against, as a key for the duplicate check
+    /// and as the text it was written as.
+    ///
+    /// The key is tagged with the kind, so `1` and `"1"` are two patterns rather
+    /// than one. They are two, and calling them duplicates would be wrong even
+    /// though one of them is also a type error against an integer scrutinee.
+    fn pattern_key(expr: &Expr) -> (String, String) {
+        match &expr.kind {
+            ExprKind::Number(n) => (format!("int:{n}"), n.to_string()),
+            ExprKind::String(s) => (format!("str:{s}"), format!("\"{s}\"")),
+            ExprKind::Bool(b) => (format!("bool:{b}"), b.to_string()),
+            // The parser puts nothing else in a pattern, but the AST allows it,
+            // so an unrecognised kind gets a key of its own rather than being
+            // made to equal something it does not.
+            other => (format!("other:{other:?}"), "<pattern>".to_string()),
+        }
+    }
+
+    /// The type a literal pattern matches against.
+    ///
+    /// `Unknown` for a kind this does not recognise, which the caller reads as
+    /// "nothing to check here" rather than as a mismatch with everything.
+    fn pattern_type(expr: &Expr) -> Type {
+        match &expr.kind {
+            ExprKind::Number(_) => Type::Int,
+            ExprKind::String(_) => Type::String,
+            ExprKind::Bool(_) => Type::Bool,
+            _ => Type::Unknown,
+        }
+    }
+
+    /// The element type of an array base, for a read or a write.
+    ///
+    /// `None` means "this array's elements are not known", which is an error in
+    /// its own right and is reported here: `a[i]` and `a[i] = v` ask the same
+    /// question for the same reason, and both refuse for it. One way to arrive
+    /// is a literal with no elements to read; the other is an array that came
+    /// from one. Either way the read has no honest type: guessing `Int` prints a
+    /// text pointer as a number, and guessing `String` does the reverse, both
+    /// from a program that compiled.
+    ///
+    /// An `array` annotation is not one of them. It is an array of `Int`, so
+    /// indexing it reads integers — which is what every annotated parameter in
+    /// this repository already did before there was an element type to read.
+    fn pinned_element(&mut self, base_type: &Type, span: Span) -> Option<Type> {
+        let element = base_type.element()?.clone();
+        if element == Type::Unknown {
+            self.errors.push(CompileError::type_error(
+                "cannot index this array: nothing has said what is in it. An empty \
+                 literal has no elements to infer from, and guessing would decide \
+                 whether the value is printed and compared as a number or as text",
+                self.file.clone(),
+                span.start.line,
+                span.start.column,
+            ));
+            return None;
+        }
+        Some(element)
+    }
+
+    /// What a type is called in a diagnostic.
+    ///
+    /// An array names its elements when it knows them — `Array of Int`,
+    /// `Array of String` — and says only `Array` when nothing has pinned them,
+    /// which is an empty literal. The element matters: two arrays of *different*
+    /// elements can meet in one message, and `expects Array, got Array` would say
+    /// nothing about which half was wrong.
+    ///
+    /// Returns a `String` rather than `&'static str` because the element's name
+    /// is computed. Every one of the 36 uses is inside a `format!`, so nothing
+    /// has to hold on to it.
+    fn type_to_readable_name(t: &Type) -> String {
         match t {
-            Type::Int => "Int",
-            Type::Array => "Array",
-            Type::Float => "Float",
-            Type::Bool => "Bool",
-            Type::String => "String",
-            Type::HostString => "a string returned by the host",
-            // Leaked so the signature can stay `&'static str`. Only ever a name
-            // for a diagnostic, and there is one of these per record type in the
-            // program, so it cannot grow with anything the program does at run
-            // time.
-            Type::Record(name) => Box::leak(name.clone().into_boxed_str()),
-            Type::Void => "Void",
-            Type::Unknown => "Unknown",
+            Type::Int => "Int".to_string(),
+            Type::Array(element) => match element.as_ref() {
+                Type::Unknown => "Array".to_string(),
+                other => format!("Array of {}", Self::type_to_readable_name(other)),
+            },
+            Type::Float => "Float".to_string(),
+            Type::Bool => "Bool".to_string(),
+            Type::String => "String".to_string(),
+            Type::Record(name) => name.clone(),
+            Type::Void => "Void".to_string(),
+            Type::Unknown => "Unknown".to_string(),
         }
     }
 
@@ -1676,6 +2736,13 @@ impl TypeChecker {
         let right_type = self.check_expr(right);
 
         for (side, operand_type) in [("left", &left_type), ("right", &right_type)] {
+            // An `Unknown` operand was already reported for its own sake; a
+            // second error about it here is the cascade every other operator
+            // in this checker avoids (`zz && true` was two errors, `zz == 1`
+            // one).
+            if *operand_type == Type::Unknown {
+                continue;
+            }
             if *operand_type != Type::Bool && *operand_type != Type::Int {
                 self.errors.push(CompileError::type_error(
                     &format!(
@@ -1834,14 +2901,46 @@ pub fn infer_type(env: &TypeEnv, expr: &Expr) -> Type {
 ///
 /// A local is only in scope in the function that bound it, so a question about
 /// an identifier is a question about a function as much as about a name. The
-/// two-argument form remains for callers that have no function to hand — it
+/// two-argument form remains for callers who have no function to hand — it
 /// answers only for names a function's own scope does not define.
+///
+/// Every `ExprKind` has an arm, so a new variant is a compile error here rather
+/// than a silent `Unknown` that lowering would read as "might be text". That is
+/// the reason `check_expr` has no catch-all either.
 pub fn infer_type_in(env: &TypeEnv, function: Option<&str>, expr: &Expr) -> Type {
     match &expr.kind {
-        // An index reads an integer out of an array and yields an integer;
-        // the array itself is only ever a value, never printed directly.
-        ExprKind::Index(_, _) => Type::Int,
-        ExprKind::Array(_) => Type::Array,
+        // An index reads out what the array holds, which is its element type —
+        // the same answer the checker gave, because the array's type came from
+        // the checker and this only looks at it again. An array whose elements
+        // nothing pinned was refused before lowering ran, so the `Int` fallback
+        // is for a caller asking about a program that does not compile, and it
+        // is the answer that stops such a caller from guessing text.
+        ExprKind::Index(base, _) => match infer_type_in(env, function, base) {
+            Type::Array(element) if *element != Type::Unknown => *element,
+            _ => Type::Int,
+        },
+        ExprKind::Array(items) => {
+            // The element type, read the same way the checker reads it: the
+            // items have to agree. An unreadable or disagreeing item leaves
+            // `Unknown`, which is an answer this function is allowed to give —
+            // it records no diagnostics, and the checker has already said what
+            // is wrong with a literal that mixes types.
+            let mut element = Type::Unknown;
+            for item in items {
+                let item_type = infer_type_in(env, function, item);
+                if item_type == Type::Unknown {
+                    element = Type::Unknown;
+                    break;
+                }
+                if element == Type::Unknown {
+                    element = item_type;
+                } else if element != item_type {
+                    element = Type::Unknown;
+                    break;
+                }
+            }
+            Type::Array(Box::new(element))
+        }
         // All three always produce a 0/1 whatever the operands are, which is
         // what makes them safe to use as a condition.
         // Every comparison yields a flag, whatever it compared. None of these had
@@ -1912,9 +3011,19 @@ pub fn infer_type_in(env: &TypeEnv, function: Option<&str>, expr: &Expr) -> Type
                 crate::stdlib::builtin_return_type(&qualified)
             }
         }
-        ExprKind::Add(l, r) | ExprKind::Sub(l, r) | ExprKind::Mul(l, r) | ExprKind::Mod(l, r) => {
+        ExprKind::Add(l, r)
+        | ExprKind::Sub(l, r)
+        | ExprKind::Mul(l, r)
+        | ExprKind::Div(l, r)
+        | ExprKind::Mod(l, r) => {
             // Numeric if either side is; string concatenation is a separate
             // case that the type checker already validates.
+            //
+            // `Div` belongs here rather than falling through to `Unknown`: the
+            // checker requires `Int` operands for it (see the `check_expr` arm),
+            // so `println(a / b)` was given the text import and printed whatever
+            // sat at the quotient's address. The string branch is unreachable
+            // for `Div`, and is what the other four share.
             let lt = infer_type_in(env, function, l);
             let rt = infer_type_in(env, function, r);
             if lt == Type::String || rt == Type::String {
@@ -1925,12 +3034,158 @@ pub fn infer_type_in(env: &TypeEnv, function: Option<&str>, expr: &Expr) -> Type
                 Type::Unknown
             }
         }
-        _ => Type::Unknown,
+        // The arm bodies decide, folded the way the `Array` arm above folds its
+        // items. The checker has already required that every arm has the same
+        // type, so this asks them again without recording anything.
+        //
+        // Without this a `match` came back `Unknown`, which lowering reads as
+        // "might be text" — so `println(match x { 1 => 10, _ => 20 })` chose the
+        // text import for an integer and printed whatever sat at that address.
+        // An empty `match` and one whose arms disagree both stay `Unknown`, for
+        // the same reason `Array`'s do.
+        ExprKind::Match(_, arms) => {
+            let mut result = Type::Unknown;
+            for arm in arms {
+                let arm_type = infer_type_in(env, function, &arm.body);
+                if arm_type == Type::Unknown {
+                    return Type::Unknown;
+                }
+                if result == Type::Unknown {
+                    result = arm_type;
+                } else if result != arm_type {
+                    return Type::Unknown;
+                }
+            }
+            result
+        }
     }
 }
 
 /// Every call in a function body, with its arguments, in the order written.
 ///
+/// Every bare call target in `stmts`, at any depth, as names borrowed from the AST.
+///
+/// Exhaustive on purpose, and not shared with `collect_calls` below: that one
+/// answers "which function is called, with what arguments" for parameter
+/// inference, and it leaves the comparison operators, `match`, and several
+/// statement forms out of its traversal. This one has to miss nothing, because a
+/// call the collector cannot see is a builtin collision the declaration check
+/// cannot report.
+fn collect_called_names<'a>(stmts: &'a [Stmt], out: &mut HashSet<&'a str>) {
+    for stmt in stmts {
+        match &stmt.kind {
+            StmtKind::Import(_)
+            | StmtKind::Struct { .. }
+            | StmtKind::Break
+            | StmtKind::Continue => {}
+            StmtKind::Block(inner) => collect_called_names(inner, out),
+            StmtKind::Function { body, .. } => collect_called_names(body, out),
+            StmtKind::If {
+                condition,
+                then_body,
+                else_body,
+            } => {
+                collect_called_names_in_expr(condition, out);
+                collect_called_names(then_body, out);
+                if let Some(else_body) = else_body {
+                    collect_called_names(else_body, out);
+                }
+            }
+            StmtKind::While { condition, body } => {
+                collect_called_names_in_expr(condition, out);
+                collect_called_names(body, out);
+            }
+            StmtKind::TryCatch {
+                try_body,
+                catch_body,
+                ..
+            } => {
+                collect_called_names(try_body, out);
+                collect_called_names(catch_body, out);
+            }
+            StmtKind::Expression(expr)
+            | StmtKind::Panic(expr)
+            | StmtKind::Let { value: expr, .. }
+            | StmtKind::Assign { value: expr, .. } => collect_called_names_in_expr(expr, out),
+            // A bare `return` calls nothing. One that carries a value calls
+            // whatever the value does.
+            StmtKind::Return(Some(expr)) => collect_called_names_in_expr(expr, out),
+            StmtKind::Return(None) => {}
+            StmtKind::IndexAssign { base, index, value } => {
+                collect_called_names_in_expr(base, out);
+                collect_called_names_in_expr(index, out);
+                collect_called_names_in_expr(value, out);
+            }
+            StmtKind::FieldAssign { base, value, .. } => {
+                collect_called_names_in_expr(base, out);
+                collect_called_names_in_expr(value, out);
+            }
+        }
+    }
+}
+
+fn collect_called_names_in_expr<'a>(expr: &'a Expr, out: &mut HashSet<&'a str>) {
+    match &expr.kind {
+        ExprKind::Number(_)
+        | ExprKind::Float(_)
+        | ExprKind::Bool(_)
+        | ExprKind::String(_)
+        | ExprKind::Identifier(_) => {}
+        ExprKind::Call(name, args) => {
+            out.insert(name);
+            for arg in args {
+                collect_called_names_in_expr(arg, out);
+            }
+        }
+        // A module call carries a dotted name, and a declared function cannot
+        // be written with one, so it can never collide with a bare builtin.
+        ExprKind::ModuleCall(_, _, args) => {
+            for arg in args {
+                collect_called_names_in_expr(arg, out);
+            }
+        }
+        ExprKind::Add(a, b)
+        | ExprKind::Sub(a, b)
+        | ExprKind::Mul(a, b)
+        | ExprKind::Div(a, b)
+        | ExprKind::Mod(a, b)
+        | ExprKind::Index(a, b)
+        | ExprKind::And(a, b)
+        | ExprKind::Or(a, b)
+        | ExprKind::Eq(a, b)
+        | ExprKind::Ne(a, b)
+        | ExprKind::Lt(a, b)
+        | ExprKind::Le(a, b)
+        | ExprKind::Gt(a, b)
+        | ExprKind::Ge(a, b) => {
+            collect_called_names_in_expr(a, out);
+            collect_called_names_in_expr(b, out);
+        }
+        ExprKind::Array(items) => {
+            for item in items {
+                collect_called_names_in_expr(item, out);
+            }
+        }
+        ExprKind::RecordLit(_, fields) => {
+            for (_, value) in fields {
+                collect_called_names_in_expr(value, out);
+            }
+        }
+        ExprKind::Field(base, _) | ExprKind::Neg(base) | ExprKind::Not(base) => {
+            collect_called_names_in_expr(base, out);
+        }
+        ExprKind::Match(scrutinee, arms) => {
+            collect_called_names_in_expr(scrutinee, out);
+            for arm in arms {
+                if let PatternKind::Literal(literal) = &arm.pattern.kind {
+                    collect_called_names_in_expr(literal, out);
+                }
+                collect_called_names_in_expr(&arm.body, out);
+            }
+        }
+    }
+}
+
 /// Walking nested bodies needs no type context, so this is a plain traversal
 /// rather than part of the checker.
 fn collect_calls(stmts: &[Stmt]) -> Vec<(String, &Vec<Expr>)> {
@@ -1955,7 +3210,10 @@ fn collect_calls_into<'a>(stmts: &'a [Stmt], out: &mut Vec<(String, &'a Vec<Expr
                 }
             }
             StmtKind::While { body, .. } => collect_calls_into(body, out),
-            StmtKind::Expression(e) | StmtKind::Return(e) => collect_calls_in_expr(e, out),
+            StmtKind::Expression(e) => collect_calls_in_expr(e, out),
+            // A bare `return` calls nothing.
+            StmtKind::Return(Some(e)) => collect_calls_in_expr(e, out),
+            StmtKind::Return(None) => {}
             StmtKind::Let { value, .. } | StmtKind::Assign { value, .. } => {
                 collect_calls_in_expr(value, out)
             }
@@ -1998,12 +3256,21 @@ fn collect_calls_in_expr<'a>(expr: &'a Expr, out: &mut Vec<(String, &'a Vec<Expr
     }
 }
 
-/// What a `let` is bound to, as far as array-ness is concerned.
+/// What a `let` is bound to, as far as this pass can tell without checking.
+///
+/// This is not inference. It reads literal shapes and follows a name to
+/// whatever that name was bound to, and anything else is `Other` — the checker
+/// runs afterwards and is the authority on the real type.
 enum LetBinding {
-    /// An array literal.
-    Literal(bool),
-    /// Another name, whose array-ness has to be looked up.
+    /// An array literal, kept as its items so the element type can be read
+    /// once the names in it are resolvable.
+    ArrayLiteral(Vec<Expr>),
+    /// A non-array literal: an integer, a string, a float or a boolean.
+    Literal(Type),
+    /// Another name, whose type has to be looked up.
     Name(String),
+    /// Anything else: a call, an index, arithmetic. Not modelled here.
+    Other,
 }
 
 /// The `let` bindings of a body, in source order.
@@ -2033,38 +3300,104 @@ fn collect_let_bindings_into(stmts: &[Stmt], out: &mut Vec<(String, LetBinding)>
             }
             StmtKind::While { body, .. } => collect_let_bindings_into(body, out),
             StmtKind::Let { name, value, .. } => match &value.kind {
-                ExprKind::Array(_) => out.push((name.clone(), LetBinding::Literal(true))),
+                ExprKind::Array(items) => {
+                    out.push((name.clone(), LetBinding::ArrayLiteral(items.clone())))
+                }
                 ExprKind::Identifier(other) => {
                     out.push((name.clone(), LetBinding::Name(other.clone())))
                 }
-                _ => out.push((name.clone(), LetBinding::Literal(false))),
+                ExprKind::Number(_) => out.push((name.clone(), LetBinding::Literal(Type::Int))),
+                ExprKind::String(_) => out.push((name.clone(), LetBinding::Literal(Type::String))),
+                ExprKind::Float(_) => out.push((name.clone(), LetBinding::Literal(Type::Float))),
+                ExprKind::Bool(_) => out.push((name.clone(), LetBinding::Literal(Type::Bool))),
+                _ => out.push((name.clone(), LetBinding::Other)),
             },
             _ => {}
         }
     }
 }
 
-/// Whether an expression is an array, given the body's array-typed locals.
-fn is_array_expression(expr: &Expr, locals: &HashMap<String, bool>) -> bool {
+/// The type of an array literal's elements, read without checking the items.
+///
+/// `Unknown` when the answer is not there to be read: an empty literal, a
+/// literal whose items disagree, an item that is a call or an index, or a name
+/// this pass has not seen bound. The checker reports what is actually wrong
+/// with a mixed or over-wide literal; this answers the narrower question the
+/// parameter-inference pass asks and never reports anything, because it runs
+/// before there is anywhere to report to.
+fn literal_element_type(items: &[Expr], locals: &HashMap<String, Type>) -> Type {
+    let mut element = Type::Unknown;
+    for item in items {
+        let item_type = match &item.kind {
+            ExprKind::Number(_) => Type::Int,
+            ExprKind::String(_) => Type::String,
+            ExprKind::Float(_) => Type::Float,
+            ExprKind::Bool(_) => Type::Bool,
+            ExprKind::Identifier(name) => locals.get(name).cloned().unwrap_or(Type::Unknown),
+            _ => Type::Unknown,
+        };
+        if item_type == Type::Unknown {
+            return Type::Unknown;
+        }
+        if element == Type::Unknown {
+            element = item_type;
+        } else if element != item_type {
+            return Type::Unknown;
+        }
+    }
+    element
+}
+
+/// The element type of an expression that is an array, or `None` if it is not
+/// one this pass can see.
+///
+/// Given the body's locals and the literal types bound to them, which is what
+/// lets `fn f(xs) { xs[0] }` called as `f([x])` know that `x` is an integer
+/// without running the checker twice.
+fn array_element_of(expr: &Expr, locals: &HashMap<String, Type>) -> Option<Type> {
     match &expr.kind {
-        ExprKind::Array(_) => true,
-        ExprKind::Identifier(name) => locals.get(name).copied().unwrap_or(false),
-        _ => false,
+        ExprKind::Array(items) => Some(literal_element_type(items, locals)),
+        ExprKind::Identifier(name) => match locals.get(name) {
+            Some(Type::Array(element)) => Some((**element).clone()),
+            _ => None,
+        },
+        _ => None,
     }
 }
 
 /// Whether a value of `value` may be stored where `declared` is expected.
 ///
-/// Today only exact agreement counts, and this is the one place that says so, so
-/// that widening it later is a single deliberate change rather than a sweep.
+/// Exact agreement counts, with one wildcard: an array whose element type
+/// nothing has pinned agrees with an array of anything. That is what lets an
+/// empty literal be written where an array is expected — `let a: array = []`,
+/// and `fn log(xs: array)` called with `[]` — because there is no element type
+/// to disagree with. Anything that *does* carry an element type is compared
+/// exactly: `fn log(xs: array)` called with `["a"]` is a type error naming both
+/// element types, which is the whole point of carrying them. See RFC 0010.
 ///
-/// The tempting candidates are all wrong here. `String` and `HostString` are both
-/// text to a reader and different things on the stack — one is a `(ptr, len)`
-/// pair, the other a single pointer — so a host string is not a string, which is
-/// the distinction `is_string_param_builtin` also turns on. `Bool` and `Int` are
-/// both `i32` and a program that assigns one to the other has made a mistake the
-/// checker can still catch. And `Float` is not `Int` even though both are
-/// numbers, because the value stored would be read back through the wrong one.
+/// The wildcard needs both sides to be arrays: `takes_int([])` still says
+/// `expects Int, got Array`, because an array of unknown elements is not closer
+/// to an integer than an array of known ones.
+///
+/// The tempting candidates for widening further are all wrong here. `Bool` and
+/// `Int` are both `i32` and a program that assigns one to the other has made a
+/// mistake the checker can still catch. And `Float` is not `Int` even though
+/// both are numbers, because the value stored would be read back through the
+/// wrong one.
+///
+/// The candidate RFC 0009 removed is the interesting one. `String` and
+/// `HostString` were both text to a reader and different things on the stack, so a
+/// host string was not a string, and `fn s(m: string)` could not be called with
+/// `ai.classify(...)` even though both were text. Making a literal NUL-terminated
+/// left one representation and the distinction had nothing left to distinguish.
 fn types_agree(value: &Type, declared: &Type) -> bool {
-    value == declared
+    if value == declared {
+        return true;
+    }
+    match (value, declared) {
+        (Type::Array(value_element), Type::Array(declared_element)) => {
+            **value_element == Type::Unknown || **declared_element == Type::Unknown
+        }
+        _ => false,
+    }
 }

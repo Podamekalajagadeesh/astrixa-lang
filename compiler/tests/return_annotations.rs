@@ -298,6 +298,340 @@ fn a_return_annotation_is_checked_not_merely_accepted() {
     );
 }
 
+/// Compile `source` and return one string per type error: `line:column: message`.
+///
+/// Position is asserted alongside content because the "not every path returns"
+/// diagnostic's whole job is to point at the construct that misses the return —
+/// a message with the right words on the wrong line is a message about a
+/// different function.
+fn type_errors(source: &str) -> Vec<String> {
+    match compile_to_wat(source, None) {
+        Err(CompileError_::Type(errors)) => errors
+            .into_iter()
+            .map(|e| format!("{}:{}: {}", e.line, e.column, e.message))
+            .collect(),
+        Ok(_) => Vec::new(),
+        Err(CompileError_::Parse(error)) => {
+            panic!(
+                "expected a type error, got a parse error: {}",
+                error.message
+            )
+        }
+    }
+}
+
+#[test]
+fn a_declared_return_type_that_is_missing_on_one_if_branch_is_rejected() {
+    // The case RFC 0008 left open, and the reason the annotation could be
+    // advisory: a body that returns from the `then` arm and from nowhere else
+    // satisfies every check that looks at the *set* of return types — there is
+    // one, and it is `Int` — and then compiles to a function that hands its
+    // caller a fabricated `0` on the path that missed the return, because
+    // lowering appends `i32.const 0; return` to any function whose last
+    // instruction is not a return.
+    let source = "fn pick(c: int) -> int {\n  if c {\n    return 1\n  }\n}\n";
+    let errors = type_errors(source);
+    assert_eq!(errors.len(), 1, "one missing path, one error: {errors:?}");
+    assert!(
+        errors[0].contains("not every path"),
+        "the error should say not every path returns: {}",
+        errors[0]
+    );
+    assert!(
+        errors[0].contains("'pick'") && errors[0].contains("Int"),
+        "the error should name the function and the declared type: {}",
+        errors[0]
+    );
+    assert_eq!(
+        errors[0].split(':').next(),
+        Some("2"),
+        "reported at the `if` that misses the `else`, not at the declaration: {}",
+        errors[0]
+    );
+}
+
+#[test]
+fn a_declared_return_type_is_satisfied_when_both_if_branches_return() {
+    // The other half, as a control: both arms return, so no path reaches the
+    // end, and a check that rejected *any* `if` inside an annotated function
+    // would be a check that rejects correct programs.
+    assert!(
+        compile_to_wat(
+            "fn pick(c: int) -> int {\n  if c {\n    return 1\n  } else {\n    return 2\n  }\n}\n",
+            None
+        )
+        .is_ok(),
+        "a function whose if/else arms both return must compile"
+    );
+
+    // And the same guarantee written as a return *after* the `if` rather than
+    // in an `else`. The path that misses the then-arm reaches the second
+    // return, so this is exhaustive too — which is what separates the rule
+    // from "an `if` in an annotated function is an error".
+    assert!(
+        compile_to_wat(
+            "fn pick(c: int) -> int {\n  if c {\n    return 1\n  }\n  return 2\n}\n",
+            None
+        )
+        .is_ok(),
+        "a return after an if covers the path that misses the if"
+    );
+}
+
+#[test]
+fn a_return_from_inside_a_loop_is_not_a_return_on_every_path() {
+    // A loop may run zero times, so a `return` in its body returns only on the
+    // paths that enter the body. Crediting it would mean every
+    // `while ... { return x }` compiled to a function that returns `0` when the
+    // condition was false on the first test — the same fabricated value, one
+    // loop further from the annotation.
+    let source = "fn first(n: int) -> int {\n  let i = 0\n  while i < n {\n    return i\n  }\n}\n";
+    let errors = type_errors(source);
+    assert_eq!(errors.len(), 1, "one missing path, one error: {errors:?}");
+    assert!(
+        errors[0].contains("not every path"),
+        "the error should say not every path returns: {}",
+        errors[0]
+    );
+    // At the `let`, the first statement that does not return and is not
+    // followed by one: the loop is the construct without the guarantee, and
+    // the walk prefers a branching statement over a plain one, so this is the
+    // `while` rather than the binding above it.
+    assert_eq!(
+        errors[0].split(':').next(),
+        Some("3"),
+        "reported inside the body, at the loop that cannot guarantee a return: {}",
+        errors[0]
+    );
+
+    // A `for` loop is the same question with the same answer. The parser
+    // desugars it into a binding, a `while true` and a `break`, wrapped in a
+    // `Block`, so the body arrives as a nested sequence and the loop inside it
+    // still answers "may run zero times".
+    //
+    // This used to report the older "never returns a value" wording, because
+    // return collection walked a second, narrower copy of the body that did
+    // not descend into the desugaring's `Block`. The walk-time collection in
+    // the checker sees the `return i` inside the loop, so the body is known to
+    // *have* a return — it just cannot guarantee reaching it on every path,
+    // which is the same answer the `while` above gets, with the same wording.
+    let source = "fn first(n: int) -> int {\n  for i in 0..n {\n    return i\n  }\n}\n";
+    let errors = type_errors(source);
+    assert_eq!(errors.len(), 1, "one missing path, one error: {errors:?}");
+    assert!(
+        errors[0].contains("not every path"),
+        "a for loop does not turn the body into a returning one: {}",
+        errors[0]
+    );
+
+    // A loop is not a return even when its body is guaranteed to be entered
+    // once by every caller — the guarantee has to come from the code, not from
+    // what the author expects the arguments to be.
+    assert!(
+        compile_to_wat(
+            "fn f(n: int) -> int {\n  while n > 0 {\n    return 1\n  }\n  return 0\n}\n",
+            None
+        )
+        .is_ok(),
+        "the loop still does not guarantee a return, but the statement after it does"
+    );
+}
+
+#[test]
+fn a_return_inside_a_for_loop_is_collected_for_the_declared_check() {
+    // Return collection used to walk a second, narrower copy of the body
+    // that did not descend into the `Block` the `for` desugaring wraps
+    // itself in, so a `return` inside a `for` was invisible to the declared
+    // return check. `-> int { for … { return "a" } return 5 }` type-checked
+    // — the only return the checker saw was the `5` — and the caller of a
+    // function that promised an Int received a string pointer.
+    //
+    // The walk-time collection sees every return exactly once, wherever the
+    // desugaring nests it, so the string is the offending one and is named
+    // as such.
+    let source = "fn f() -> int {\n  for i in 0..3 {\n    return \"a\"\n  }\n  return 5\n}\n";
+    let errors = type_errors(source);
+    assert_eq!(
+        errors.len(),
+        1,
+        "one string where an Int was promised, one error: {errors:?}"
+    );
+    assert!(
+        errors[0].contains("'f' is declared to return Int but returns String"),
+        "the declaration should name the type that was actually returned: {}",
+        errors[0]
+    );
+    assert_eq!(
+        errors[0].split(':').next(),
+        Some("3"),
+        "reported at the offending return inside the loop: {}",
+        errors[0]
+    );
+}
+
+#[test]
+fn a_function_whose_only_return_sits_in_a_for_loop_is_inferred_from_it() {
+    // The other half of the same collection gap, from the caller's side. A
+    // function whose every `return` sat inside a `for` collected nothing,
+    // was inferred void, and its callers were then rejected for using a
+    // value the function plainly produces: `println(f())` reported
+    // "'println' expects a string or int argument, got Void".
+    assert!(
+        compile_to_wat(
+            "fn f() {\n  for i in 0..3 {\n    return 7\n  }\n}\nfn main {\n  println(f())\n}\n",
+            None
+        )
+        .is_ok(),
+        "a for-loop return is a return, and inference must count it"
+    );
+
+    // The `while` spelling of the same program collected correctly even
+    // before the fix, so this control must keep compiling: the question is
+    // the desugaring's `Block`, not loops in general.
+    assert!(
+        compile_to_wat(
+            "fn f() {\n  while true {\n    return 7\n  }\n}\nfn main {\n  println(f())\n}\n",
+            None
+        )
+        .is_ok(),
+        "the while spelling was never the broken one"
+    );
+}
+
+#[test]
+fn unreachable_code_after_an_unconditional_return_is_not_a_fall_through() {
+    // A `return` ends its path, so whatever is written after it is not a path
+    // to the end of the body. A check that kept walking would treat the
+    // statements after the return as reachable and reject functions that are
+    // correct — and, worse, would be a check whose answer depended on how
+    // much dead code a reader happened to leave in.
+    assert!(
+        compile_to_wat("fn f() -> int {\n  return 1\n  println(99)\n}\n", None).is_ok(),
+        "code after an unconditional return is unreachable, not a fall-through"
+    );
+    assert!(
+        compile_to_wat(
+            "fn f(c: int) -> int {\n  if c {\n    return 1\n  } else {\n    return 2\n  }\n  return 3\n}\n",
+            None
+        )
+        .is_ok(),
+        "a return after a fully-returning if/else is unreachable too"
+    );
+}
+
+#[test]
+fn a_try_catch_is_rejected_whatever_its_bodies_would_have_credited() {
+    // Was `a_try_catch_credits_only_what_its_try_body_guarantees`. Both halves
+    // it pinned are subsumed by RFC 0011 §4.3: the try body's guarantee was
+    // counted (a `fn f(n: int) -> int` whose try body returned was accepted),
+    // and the catch body's return was not (one missing path, one error). The
+    // construct is now refused before either question can arise, so the three
+    // shapes this test asked about each assert the refusal instead — the same
+    // three programs, none of which can now be accepted or measured.
+    let rejection = "try/catch cannot be used: control transfer into `catch` is unimplemented";
+
+    // A try body that returns on every path: accepted before, refused now.
+    let source =
+        "fn f(n: int) -> int {\n  try {\n    return n\n  } catch (e) {\n    println(e)\n  }\n}\n";
+    let errors = type_errors(source);
+    assert!(
+        errors.iter().any(|e| e.contains(rejection)),
+        "the annotation no longer negotiates with a construct that cannot run: {errors:?}"
+    );
+
+    // A return only in the catch body: one missing-path error before, refused
+    // now — the refusal arriving alongside whatever the all-path rule still
+    // says about the bodies, because both remain true of this program.
+    let source =
+        "fn f(n: int) -> int {\n  try {\n    println(n)\n  } catch (e) {\n    return 0\n  }\n}\n";
+    let errors = type_errors(source);
+    assert!(
+        errors.iter().any(|e| e.contains(rejection)),
+        "the catch body's return counts for nothing because the construct is refused: {errors:?}"
+    );
+
+    // A return after the whole construct: accepted before, refused now.
+    let source =
+        "fn f(n: int) -> int {\n  try {\n    return n\n  } catch (e) {\n    let x = 1\n  }\n  return 9\n}\n";
+    let errors = type_errors(source);
+    assert!(
+        errors.iter().any(|e| e.contains(rejection)),
+        "the fallback return after the construct cannot cover it either: {errors:?}"
+    );
+}
+
+#[test]
+fn the_all_paths_check_leaves_every_unannotated_function_alone() {
+    // The compatibility line, and the one that keeps this from breaking every
+    // procedure in the corpus. An unannotated function is a procedure: its
+    // return type is inferred from the `return` statements it has, and a body
+    // that returns from one branch and from nowhere else is a body whose
+    // inferred type is whatever that one return was. Making that an error is a
+    // separate decision, and one the annotation already makes for you.
+    assert!(
+        compile_to_wat(
+            "fn f(c: int) {\n  if c {\n    return 1\n  }\n}\nfn main {\n  f(1)\n}\n",
+            None
+        )
+        .is_ok(),
+        "an unannotated function must not be held to the all-paths rule"
+    );
+    // A `return` inside a loop in an unannotated function is exempt too. The
+    // `return` takes an expression — the grammar has no bare `return` — so the
+    // body returns a value on the path that enters the loop, and the inferred
+    // type is that value's. Nothing here is a promise about every path.
+    assert!(
+        compile_to_wat(
+            "fn f(n: int) {\n  while n > 0 {\n    return 1\n  }\n}\nfn main {\n  f(1)\n}\n",
+            None
+        )
+        .is_ok(),
+        "including when the only return is inside a loop"
+    );
+    // A declared `-> void` is exempt by the same reasoning — it promises
+    // nothing — but `void` is not a name the type parser recognises: it becomes
+    // a record annotation, and a record-returning function is held to the rule
+    // like any other declared type, which is what the case below asserts. The
+    // `Type::Void` carve-out in the checker is therefore unreachable from
+    // source today, and is there so the day `void` is a real annotation the
+    // exemption is already written rather than added by removing a check.
+    let source = "struct Point {\n  x: int\n}\nfn f(c: int) -> Point {\n  if c {\n    let p = Point { x: 1 }\n    return p\n  }\n}\n";
+    let errors = type_errors(source);
+    assert_eq!(errors.len(), 1, "one missing path, one error: {errors:?}");
+    assert!(
+        errors[0].contains("not every path"),
+        "a record-returning function is held to the rule like any other declared type: {}",
+        errors[0]
+    );
+    assert!(
+        compile_to_wat(
+            "struct Point {\n  x: int\n}\nfn f(c: int) -> Point {\n  if c {\n    let p = Point { x: 1 }\n    return p\n  }\n  let q = Point { x: 2 }\n  return q\n}\n",
+            None
+        )
+        .is_ok(),
+        "and both paths returning satisfies it"
+    );
+}
+
+#[test]
+fn a_returning_function_inside_a_body_does_not_return_for_the_outer_one() {
+    // The nested function's body does not run when the outer function is
+    // called, so its `return` cannot return for the outer function. Crediting
+    // it would make every outer body whose inner function returns look
+    // exhaustive. The language has no nested `fn` statement, so this is
+    // stated as the same rule against the nearest thing it can reach: an inner
+    // function's return type is its own, and the outer body's paths are its
+    // own.
+    let source = "fn outer(c: int) -> int {\n  if c {\n    return 5\n  }\n}\n";
+    let errors = type_errors(source);
+    assert_eq!(errors.len(), 1, "one missing path, one error: {errors:?}");
+    assert!(
+        errors[0].contains("not every path"),
+        "the outer body is judged on the outer body: {}",
+        errors[0]
+    );
+}
+
 #[test]
 fn an_unannotated_function_behaves_exactly_as_before() {
     // The compatibility claim, stated as a test. Inference is untouched, so a

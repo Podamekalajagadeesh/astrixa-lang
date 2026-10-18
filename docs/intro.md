@@ -58,13 +58,27 @@ For a full walkthrough of this example, see [../examples/README.md](../examples/
 ## Why ASTRIXA?
 
 ### ✅ **Predictable**
-Every operation has deterministic behavior. What you write is what executes.
+Compiling the same source twice produces the same module, and most operations
+have the same result every run. The exceptions are the two builtins `rand` and
+`time`, which are deliberately nondeterministic — see
+[STATUS_REFERENCE.md](STATUS_REFERENCE.md) for the exact list.
 
 ### ✅ **Safe**
-Type-safe expressions, memory safety, and built-in error handling prevent common bugs.
+Type-safe expressions and memory safety: every array access is bounds-checked,
+and a mismatch between an annotation and what a body returns is a compile error
+rather than a wrong value at runtime.
+
+> **Not** built-in error handling. `try { } catch(e) { }` still parses, but the
+> compiler now **rejects** it with a help line pointing at RFC 0011 §4.3 —
+> control transfer into `catch` is unimplemented — and a `panic(...)` still
+> ends the program. See [STATUS_REFERENCE.md](STATUS_REFERENCE.md).
 
 ### ✅ **Modern**
-Native async/await, first-class JSON, blockchain primitives, and AI operations built-in.
+Blockchain primitives and AI operations built-in, with an `if`/`while`/`for`/
+`match` core, first-class text and arrays, and records with named fields.
+
+> **Not** async/await and not first-class JSON. Neither exists in the compiler.
+> See [STATUS_REFERENCE.md](STATUS_REFERENCE.md).
 
 ### ✅ **Full Stack**
 Write your frontend, backend, smart contracts, and AI models in the same language.
@@ -72,13 +86,17 @@ Write your frontend, backend, smart contracts, and AI models in the same languag
 ## Core Concepts
 
 > **The examples in this section are a design sketch, not a working reference.**
-> `async`/`await`, `contract`, `state`, `http.get` and `ai.sentiment` do not exist;
-> neither does a `-> type` return annotation. What the language actually has is in
+> `async`/`await`, `contract`, `state`, `http.get` and `ai.sentiment` do not
+> exist. What the language actually has is in
 > **[README.md](../README.md)** and
 > **[STATUS_REFERENCE.md](STATUS_REFERENCE.md)**. This section is kept as the
 > record of the shape the language was described as having.
 > `compiler/tests/docs_builtins.rs` fails on a file that shows a call to a
 > function which does not exist.
+>
+> One thing here *did* land: a `-> type` return annotation is real syntax and is
+> checked against the body (RFC 0008). `return` may also be written without a
+> value, which leaves the function without handing one back.
 
 ### Variables & Types
 ```astrixa
@@ -121,7 +139,7 @@ contract Token {
 ```astrixa
 // Design sketch - not implemented. There is no `ai.sentiment`; see AI_PRIMITIVES.md
 let text = "This product is amazing!"
-let sentiment = ai.classify(text)  // one label; an AI result is a host string
+let sentiment = ai.classify(text)  // one label, stored and compared like any text
 ```
 
 ## What Makes ASTRIXA Different?

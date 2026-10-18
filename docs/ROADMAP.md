@@ -29,7 +29,11 @@ To re-verify a claim yourself:
 # Does the whole toolchain still hold together?
 cargo test  --manifest-path compiler/Cargo.toml
 cargo test  --manifest-path lsp/Cargo.toml
+cargo test  --manifest-path astrixa-cli/Cargo.toml
 cargo clippy --manifest-path astrixa-cli/Cargo.toml --all-targets -- -D warnings
+
+# Do the two JavaScript hosts still agree with the compiler about the heap?
+./scripts/test_host_alloc.sh
 ```
 
 A feature counts as working when all three hold: a test covers it, CI runs that
@@ -40,7 +44,7 @@ test, and the test asserts on behaviour rather than on a substring.
 ## Current status
 
 **Version:** 0.2.0-dev (pre-release)
-**Tests:** 318 compiler (290 integration in `compiler/tests/`, 28 unit in
+**Tests:** 634 compiler (603 integration in `compiler/tests/`, 31 unit in
 `compiler/src/`), 16 language server (11 differential against the compiler, 5
 protocol), 26 CLI — every figure checked by
 `compiler/tests/docs_claims.rs`
@@ -81,8 +85,10 @@ reads and writes (RFC 0004). A record is a block of one `i32` per field, a value
 is its address, and it shares the array allocator — so no runtime changed. It
 has **reference** semantics (`let q = p` aliases, and a write through `q` shows
 up through `p`), its fields are all annotated and all named at construction, and
-two records with the same fields are different types. A field cannot hold text
-and an array cannot hold records: one slot, and a string is a `(ptr, len)` pair.
+two records with the same fields are different types. A field may hold text and
+an array may hold text — one pointer each, RFC 0010 — but an array cannot hold
+records, and a field declared `array` is an array of integers: there is no
+`array<string>` to write yet.
 
 Types are inferred, and may also be written: `fn f(n: int)`, `fn f(p: Point)` and
 `let t: int = 0`. The names that exist are `int`, `float`, `bool`, `string`,
@@ -107,10 +113,11 @@ Callable, with host implementations in `runtime/run.js` and `runtime/run_secure.
 
 Four notes, because the names mislead:
 
-- **`len` rejects a string literal.** A literal is compiled to a `(ptr, len)`
-  pair while `len` takes a single pointer, so `len("abc")` is a compile error and
-  the length is already known anyway. `len(ai.generate("x"))` works, because
-  that is one NUL-terminated pointer.
+- **`len` means two different things.** On text it counts bytes to the NUL
+  terminator, so `len("abc")` is `3` — which was a compile error until RFC 0009
+  made a literal one pointer. On an array it reads the length word instead, so
+  `len([1, 2, 3])` is `3` too. One name, and the compiler picks between a host
+  import and an `i32.load` by asking what it was given.
 - **`keccak` is not Keccak-256.** It returns SHA-256 and the runtime prints
   "using SHA256 approximation" when it does. Ethereum compatibility is not
   there. `sha256` is genuine.
@@ -205,6 +212,7 @@ The design exists as a document or a stub. None of it is callable.
 | JSON, networking | `stdlib/json.ax`, `stdlib/net.ax` | interface sketches in files nothing parses. Calling them is a compile error |
 | Broader stdlib surface | `stdlib/*.ax` | 9 files declaring APIs with no host functions behind them. `web.ax` declares handlers as `handler: fn`, and the language has no function type |
 | Package registry | — | `add`/`remove`/`list` work against the local filesystem only. `--version` is recorded and ignored, because there is no registry to resolve it against |
+| Control-flow decisions | `rfcs/0011-control-flow-semantics.md` (Accepted) | One change accepted and **not started**: adding `exit` to the host ABI (§5.1). Each row of that RFC's §7 states the change that implements it. Of the other three decisions, `match`-binding scope shipped as a defect fix, and two shipped on 2026-10-17: the `return` newline rule (§1.2) — a `return` takes a value only when its first token is on the `return`'s own line, tested by the 18 tests in `compiler/tests/bare_return_newline.rs` — and rejecting `try`/`catch` (§4.3) with the diagnostic that names the RFC, tested by the 9 tests in `compiler/tests/try_catch_rejection.rs` |
 
 **All six files in `examples/` compile.** Five more live in `examples/wip/` and
 do not, because of field access, `U256`, `msg.sender`, or a module that does not
@@ -228,7 +236,7 @@ ENS resolution · multi-chain (Polygon, Arbitrum, Solana, Aptos, Cosmos) · even
 listening and logs · EVM bytecode generation · gas metering · native and
 contract compilation targets · HTTP server, routing, middleware, CORS · real
 Web3 RPC access · a `contract` declaration form · ambient values (`msg`, `tx`) ·
-string-keyed maps · text in a field or an array element · 64-bit integers ·
+string-keyed maps · 64-bit integers ·
 freeing record or array memory · closures and first-class functions · generics,
 traits · nullability · sum types · `try`/`catch` · macros · concurrency ·
 find-references in the LSP · debugger · profiler · benchmark suite ·
@@ -237,19 +245,24 @@ performance regression testing · security audit
 `match` is not on this list because it parses and lowers to an if/else chain.
 Two things about it are worth recording rather than listing: it cannot take a
 block body — `5 => { ... }` is a syntax error — and an arm whose body is text,
-`2 => "hi"`, leaves two values where the result slot stores one, so the module
-fails WebAssembly validation. The void-call case (`2 => println(1)`, which leaves
-*nothing*) is fixed. Both are the same question — how many values does an
-expression leave, and what happens to the extras — and the string half of it is
-the same limitation a string local has. `compiler/tests/match_arms.rs` pins the
-remaining case as a characterisation test. `match` had no test coverage at all
-before this; a construct that parses, lowers and is documented can still be
-wrong.
+`2 => "hi"`, left two values where the result slot stores one, so the module
+failed WebAssembly validation. **Both halves are now fixed.** The void-call case
+(`2 => println(1)`, which leaves *nothing*) was a store with no operand; the text
+case was a `(ptr, len)` pair in a one-slot world, and RFC 0009 made a string one
+pointer, so an arm body that is text leaves one value like every other expression.
+`compiler/tests/match_arms.rs` asserted the text case was broken and said what to do
+when it stopped being: *"if this is now passing, the fix landed and this test should
+be replaced with one asserting the module runs."* It was the only test in the
+repository that failed because RFC 0009 worked.
+
+`match` had no test coverage at all before this, and a construct that parses, lowers
+and is documented can still be wrong.
 
 Objects and field access are no longer on this list: RFC 0004 is implemented.
-What it left out is on it — a `contract` declaration, ambient values, text in a
-slot, and freeing memory — because a record is the substrate for those and not a
-substitute for them.
+What it left out is on it — a `contract` declaration, ambient values, and
+freeing memory — because a record is the substrate for those and not a
+substitute for them. Text in a slot is no longer on this list either: RFC 0010
+put a pointer in a field and in an array element.
 
 ---
 
@@ -289,9 +302,10 @@ now done; what is missing on top of them is:
 
 - **`msg` and `tx`.** Ambient values the host supplies. A record type with a
   field read, and nothing supplies one.
-- **A string-keyed `state`.** A record field cannot hold text — one slot, and a
-  string is a `(ptr, len)` pair — and a map needs keys. Answering the
-  string-in-a-slot question is a separate RFC and unblocks this.
+- **A string-keyed `state`.** A record field can hold text now (RFC 0010), so the
+  keys are no longer the obstacle — what does not exist is a map: lookup by key
+  rather than by offset. With one record type and one field read, a map would
+  have to be a field named by a string, and the language has no way to say that.
 - **`U256`**, which needs 64-bit integers first.
 - **Freeing record and array memory.** The allocator has no `free`, so a record
   built in a loop exhausts memory.
@@ -305,15 +319,38 @@ language that does not exist — `state: [...]`, `U256`, `Address`, `require`,
 `emit`, `-> bool` — so it should be reconciled with what is actually built rather
 than treated as a spec to implement against.
 
-**2. Let text cross a function boundary — done for modules, not for functions**
+**2. Let text cross a function boundary — implemented (RFC 0009, RFC 0010)**
 `import` now resolves, `export` is enforced, an imported function can be called
-with or without its module name, and modules compose integer logic;
-`stdlib/math.ax` and `stdlib/risk.ax` are real. What is still missing is the
-reason a module cannot be a general library: a function returns one `i32` while a
-string literal is a `(ptr, len)` pair, and parameters are all typed as integers.
-A module can therefore do arithmetic and nothing else. Fixing that means
-choosing a representation for text in a return value and a parameter, which is a
-language decision rather than a compiler one.
+with or without its module name — as a direct argument or nested inside any
+expression: a comparison, a `match`, a record field, an argument of an explicitly
+qualified call — and modules compose integer logic;
+`stdlib/math.ax` and `stdlib/risk.ax` are real. What stood in the way of a module
+being a general library was that a function returned one `i32` while a string
+literal was a `(ptr, len)` pair and parameters were all typed as integers, so a
+module could do arithmetic and nothing else. Choosing a representation for text in
+a return value and a parameter was a language decision rather than a compiler one.
+
+**RFC 0009 made that choice, and it is implemented.** A string is one pointer to
+NUL-terminated bytes: a literal is stored terminated in the data section, and a host
+builtin returns a pointer to a terminated buffer, so there is one text type and one
+`print` import. The reason it was worth writing down is that the gap was not only a
+missing feature. `Type::String` was a two-value representation and only a string
+literal actually produced two values, so every *other* producer of it — a `-> string`
+return, a `string` parameter — supplied one value where the type claimed two. Six
+programs compiled, were reported as a success, and emitted a module that failed
+WebAssembly validation; a seventh printed the wrong text. A store into a variable
+had been closed earlier by refusing it, and RFC 0009 superseded that refusal rather
+than sitting beside it.
+
+Sixteen host imports changed arity, in three runtimes. The corpus is the gate: every
+one of the 27 programs produces byte-identical output, which is acceptance criterion
+6 and the assertion that a representation change did not quietly alter behaviour.
+
+What it did **not** unblock, counted rather than estimated: none of the five examples
+in `examples/wip/` and none of the `stdlib/*.ax` sketches, because each is blocked on
+a map, an ambient value, a wider integer or a missing grammar production rather than
+on a representation. Two of the eight uncompilable corpus programs lost one reason
+each and both stay on the list, `test_type_system.ax` for string concatenation.
 
 **3. Correct the remaining docs**
 Done: `runtime/README.md`, `docs/CLI_REFERENCE.md`, `docs/STATUS_REFERENCE.md`,
@@ -552,5 +589,14 @@ Real and in place:
 - `rfcs/0001-language-vision.md` — Accepted
 - `rfcs/0002-async-model.md` — Draft
 - `rfcs/0003-smart-contract-subset.md` — Accepted
+- `rfcs/0011-control-flow-semantics.md` — Accepted. An audit rather than a feature:
+  it records what `return`, `if`/`else if`/`while`/`for`, `match`, `panic`, `exit`
+  and `try`/`catch` actually do, and settles four decisions that change behaviour —
+  the `return` newline rule, `match`-binding scope, a rejection of `try`/`catch`,
+  and `exit` in the host ABI. One of the four has shipped, as a defect fix (`match`
+  binding scope, RFC §3.3); the other three are decided and not started, and §7 says
+  what implementing each one means. Its "Preserved" table is binding on later RFCs,
+  its "Open" table is the list of questions it refused to answer, and none of them
+  is decided by the status above
 
 Not in place: core team formation, community channels.

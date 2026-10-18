@@ -173,8 +173,10 @@ const CORPUS: &[(&str, Expect)] = &[
     (
         "stdlib_test.ax",
         Expect::Uncompilable(
-            "builds an array of strings; arrays hold integers, and a string is a \
-             (ptr, len) pair while an element is one slot",
+            "calls `input` with an argument it does not take, and `type` and \
+             `range`, which no module declares. It also built an array of strings, \
+             which RFC 0010 made legal — that reason is gone, and the file's reason \
+             string had to be re-derived rather than assumed to still hold",
         ),
     ),
     (
@@ -183,7 +185,9 @@ const CORPUS: &[(&str, Expect)] = &[
             "adds and multiplies floats, as in `pi + e`. A `float` annotation parses and \
              then has almost nothing you can do with it, and RFC 0005 deliberately \
              left it that way rather than make one operator work for a type whose \
-             others do not. It also compared two booleans, which now compiles",
+             others do not. It also compared two booleans, which now compiles. \
+             It bound a string literal to a variable, which RFC 0009 made legal, \
+             so that reason is gone too",
         ),
     ),
     (
@@ -211,8 +215,15 @@ const CORPUS: &[(&str, Expect)] = &[
     (
         "test_type_system.ax",
         Expect::Uncompilable(
-            "assigns a string to an integer local, which the type checker rejects \
-             — the program predates type annotations",
+            "four separate things, and only the first was the reason this file was \
+             listed. It assigns a string to an integer local, which the type \
+             checker rejects — the program predates type annotations. It also \
+             concatenates strings twice, on line 46 with two literals and on line \
+             54 with a host string, and concatenation is not implemented for \
+             either. RFC 0009 removed one of the reasons this file had — six \
+             `let` bindings of a string literal, refused because a literal could \
+             not be stored — and the count is here because the file's reason \
+             string had to be re-derived rather than assumed to still hold",
         ),
     ),
 ];

@@ -353,9 +353,13 @@ fn a_negation_lowers_to_a_subtraction_from_zero() {
         folded.contains("i32.const -1"),
         "and a negated literal should fold into one constant:\n{folded}"
     );
+    // Scoped to `main`, not the whole module: every module carries the shared
+    // heap allocator now, and its memory-growth arithmetic contains an
+    // `i32.sub` of its own that has nothing to do with negation lowering.
+    let main_body = &folded[folded.find("(func $main").unwrap_or(0)..];
     assert!(
-        !folded.contains("i32.sub"),
-        "leaving no subtraction behind:\n{folded}"
+        !main_body.contains("i32.sub"),
+        "leaving no subtraction behind:\n{main_body}"
     );
 }
 
@@ -375,4 +379,40 @@ fn a_negated_value_printed_uses_the_one_value_import() {
         !wat.contains("println_str"),
         "and must not reach the two-value text import:\n{wat}"
     );
+}
+
+#[test]
+fn division_prints_through_the_integer_import() {
+    // The same question `a_negated_value_printed_uses_the_one_value_import` asks
+    // of a negation, asked of a division: `check_expr` always knew `a / b` was
+    // an `Int`, and `infer_type_in` had no arm for it, so the answer lowering
+    // got was `Unknown` — which it reads as "might be text".
+    //
+    // This harness registers only the integer print imports, so a module that
+    // reached for the text one fails at instantiation with an unknown import
+    // rather than printing an empty line.
+    let output = run(r#"
+        fn main {
+            let a = 10
+            let b = 2
+            println(a / b)
+        }
+        "#);
+    assert_eq!(output, "5\n");
+}
+
+#[test]
+fn a_match_printed_as_a_number_uses_the_integer_import() {
+    // `infer_type_in` had no arm for `match` either, for the same reason and
+    // with the same result. The arm bodies decide.
+    let output = run(r#"
+        fn main {
+            let x = 2
+            println(match x {
+                1 => 10
+                _ => 20
+            })
+        }
+        "#);
+    assert_eq!(output, "20\n");
 }

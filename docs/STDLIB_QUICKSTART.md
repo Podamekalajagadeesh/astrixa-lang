@@ -39,15 +39,16 @@ and `list_dir` are all compile errors.
 
 | Call | Host import | For |
 |---|---|---|
-| `println("text")` | `println_str` | a string literal — `(ptr, len)` |
+| `println("text")` | `println_text` | text — a literal in the data section |
 | `println(score)` | `println_int` | an integer — one value |
-| `println(ai.classify("x"))` | `println_cstr` | a string the **host** returned |
+| `println(ai.classify("x"))` | `println_text` | text the **host** returned |
 
-The third case is the one that surprises people. A host function that returns
-text writes into linear memory and hands back **one pointer**; a literal in your
-program is a `(ptr, len)` **pair**. The compiler picks the right import from the
-argument's type. When it picks wrong, the program prints a memory address instead
-of the text — usually `2048`.
+The first and third rows are the same import, and that is the point: a literal is
+stored NUL-terminated in the data section, and a host function writes into linear
+memory and hands back one pointer, so both are one pointer to text. The compiler
+picks the import from the argument's type. Before RFC 0009 there were two
+representations of text, the pick went wrong, and the program printed a memory
+address instead of the text — usually `2048`.
 
 ```astrixa
 fn main {
@@ -57,8 +58,10 @@ fn main {
 }
 ```
 
-Prints the text, the number, and the verdict. No conversion needed, and none
-possible — you cannot store a host string in a `let` and use it later.
+Prints the text, the number, and the verdict. No conversion needed, and the answer
+can be kept: a host result is one pointer like any other text, so
+`let verdict = ai.classify("...")` stores it and it can be printed or compared
+later.
 
 ---
 
@@ -86,8 +89,8 @@ carry a sign, and `println(-7)` is a syntax error. Write the subtraction.
 ### Text
 
 ```astrixa
-// The verdict is compared in place, because a host string does not fit in a
-// local. This is the shape every AI-using program has.
+// The verdict is a value like any other text: it is stored in a local and then
+// compared. This is the shape every AI-using program has.
 fn main {
   let assessment = ai.classify("routine payroll transfer")
   if assessment != "positive" {
@@ -98,9 +101,8 @@ fn main {
 }
 ```
 
-There is no concatenation, no substring, no `split`, and no `len` on a literal —
-the length is already known at compile time, and a literal is two values where
-`len` takes one.
+There is no concatenation, no substring, and no `split`. `len` of a literal or of
+a host answer is the byte length of the text.
 
 ### Loops and arrays
 
@@ -119,8 +121,9 @@ fn main {
 }
 ```
 
-Prints `0 1 4 16 25`, skipping `3`. Arrays hold integers and do not nest. Indices
-are not bounds-checked, and the allocator never frees.
+Prints `0 1 4 16 25`, skipping `3`. Arrays hold integers and do not nest.
+Indices are bounds-checked — a negative one, or one at or past the end, traps —
+and the allocator never frees.
 
 ### Failing loudly
 

@@ -104,13 +104,23 @@ fn a_function_name_is_in_scope_as_a_declaration() {
 }
 
 #[test]
-fn a_string_local_is_still_a_value() {
-    // String locals do not survive a store in generated code, but they are
-    // declared names and reading one is not an undeclared-name error. This test
-    // is here so that fixing the check cannot be done by rejecting every name
-    // that is not an integer.
-    compile_to_wat("fn main {\n  let s = \"hi\"\n  println(s)\n}\n", None)
-        .expect("a bound string local is declared");
+fn a_text_local_is_still_a_value() {
+    // The guardrail: the undeclared-name check cannot be satisfied by rejecting
+    // every name that is not an integer, and a bound name of a text type is the
+    // case that would catch it.
+    //
+    // This fixture used to be `let s = "hi"`, and its comment conceded the bug
+    // this repository has now fixed — "string locals do not survive a store in
+    // generated code" — while treating the consequence as out of scope. Storing a
+    // string *literal* is a compile error now, because a literal is a pointer and a
+    // length and a local holds one value; see `compiler/tests/string_locals.rs`.
+    // A value the host returned is a single pointer, so it is still a non-integer
+    // local that must resolve, and the guardrail keeps its teeth.
+    compile_to_wat(
+        "fn main {\n  let s = ai.classify(\"hi\")\n  println(s)\n}\n",
+        None,
+    )
+    .expect("a bound text local is declared");
 }
 
 #[test]

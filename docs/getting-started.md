@@ -277,20 +277,9 @@ that still do not compile, so the gap is tracked rather than forgotten.
 - **String concatenation.** `"a" + "b"` is a compile error. It used to compile
   without concatenating: `println("hello" + "world")` printed `world` followed
   by uninitialised memory. Print the values on separate lines instead.
-- **`len()` on a string literal.** Also a compile error, and the diagnostic
-  says why. `len` takes a single pointer and reads to the NUL terminator, while
-  a literal arrives as a `(ptr, len)` pair with no terminator, so the two do not
-  line up. `len` does work on a string returned by the host, which is a single
-  NUL-terminated pointer:
-
-  ```
-  let generated = ai.generate("Explain ASTRIXA in one sentence")
-  println(len(generated))   // the byte length of the response
-  ```
-
 - **String comparison.** `==` and `!=` work between two text values, including
-  when one of them came from the host, because the compiler asks the host for the
-  length of a host string and then compares the bytes:
+  when one of them came from the host, because a literal and a host answer are the
+  same one pointer since RFC 0009 — one comparison, read to each terminator:
 
   ```
   let risk = ai.classify("routine payroll transfer to a known payee")
@@ -301,13 +290,11 @@ that still do not compile, so the gap is tracked rather than forgotten.
   }
   ```
 
-  This is the one place where the two string representations have to be
-  reconciled, and it is why the restriction above is a compile error rather than
-  a runtime surprise. Two limits remain: the ordering comparisons (`<`, `>`,
-  `<=`, `>=`) still require two integers, and a host string cannot be passed to
-  a user function, because those parameters are integers. Reduce the comparison
-  to a boolean or a `0`/`1` flag in the function that has the string to hand, and
-  pass that instead.
+  Two limits remain: the ordering comparisons (`<`, `>`, `<=`, `>=`) still
+  require two integers, and `+` on text is the compile error above —
+  concatenation needs an allocation to concatenate into. Text can be passed to a
+  function and stored in a field or an array element, so a decision that needs to
+  travel is passed as a `string` parameter rather than reduced to a flag.
 
 ## Not implemented
 

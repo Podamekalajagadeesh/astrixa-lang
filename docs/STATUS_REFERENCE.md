@@ -15,7 +15,7 @@ any of it yourself.
 | Feature | Status | Production Ready? | Notes |
 |---------|--------|-------------------|-------|
 | **Core Language** | ✅ Alpha | ⚠️ Experimental | Functions, variables, control flow, loops, arrays |
-| **Type System** | ✅ Working | ⚠️ Alpha | Static typing with inference; no generics, no structs |
+| **Type System** | ✅ Working | ⚠️ Alpha | Static typing with inference; records with field access; no generics |
 | **WebAssembly** | ✅ Working | ✅ Yes | Full compilation pipeline |
 | **Standard Library** | ✅ Partial | ⚠️ Basic only | 29 host builtins; 2 of 11 `.ax` modules parse |
 | **Smart Contracts** | 🚧 Not implemented | ❌ No | No `contract`, no `state`, no `msg.sender`, no EVM |
@@ -34,20 +34,47 @@ any of it yourself.
 - **Functions** (`fn name(params) { ... }`). Parameters may be annotated or left
   to inference; the parentheses are optional
 - **Variables** (`let x = 10`) and assignment (`x = 2`)
-- **Control Flow** — `if`/`else`, `while`, and `for i in a..b { }`. The range is
-  half-open, so `0..4` runs four times
+- **Control Flow** — `if`/`else`, `else if` chains, `while`, and `for i in a..b
+  { }`. The range is half-open, so `0..4` runs four times. An `else if` is
+  parsed as the nested `else { if ... }` form, so it behaves identically to
+  writing the nesting out
 - **`break` and `continue`** — in any loop, including nested ones. `break` leaves
   the innermost loop only; `continue` in a `for` still advances its variable
+- **`match`** — arms of a literal (`1`, `"hi"`, `true`), a name that binds the
+  value, or `_`. A literal has to be able to match what is being matched against,
+  no pattern may be listed twice, no arm may follow one that matches everything,
+  and the arms must cover everything: a `Bool` is covered by writing `true` and
+  `false`, and every other type needs `_` (or a name) as the last arm. A `match`
+  covering only some of the values used to compile and quietly leave 0 where the
+  value should have been. A name bound by an arm is that arm's alone: reading or
+  assigning it after the `match` is an error on the line that uses it, naming the
+  pattern that bound it — it used to type-check and then fail assembly as
+  `local.get $v` for a local nothing declared, and an assignment to one was
+  accepted and then dropped without a store
 - **Imports without qualification** — after `import "math"`, `add(1, 2)` and
-  `math.add(1, 2)` both work. A function the program declares itself wins over an
-  import of the same name; a name two modules both export has to be qualified
+  `math.add(1, 2)` both work, and so does a bare call in any expression, and in
+  any statement that holds one: `if add(1, 2) == 3`, `match add(1, 2) { ... }`,
+  `-add(1, 2)`, `P { x: add(1, 2) }`, `math.add(add(1, 2), 4)`,
+  `p.x = add(1, 2)`, the message of a `panic`, and both bodies of a
+  `try`/`catch`. A function the program declares itself wins over an import of
+  the same name; a name two modules both export has to be qualified, wherever it
+  appears
 - **Arrays** — literals `[1, 2, 3]`, reads `a[i]`, writes `a[i] = v`, and passing
   one to a function. Integers only. An array is an address in linear memory and is
   allocated by a bump allocator written in WebAssembly, so no host function is
-  involved and every runtime works unchanged
+  involved and every runtime works unchanged. Every access is bounds-checked at
+  run time against the length in the array's own header: a negative index, or one
+  at or past the end, traps before any memory is read or written
+- **Records** — `struct Point { x: int, y: int }`, built with
+  `Point { x: 1, y: 2 }`, read with `p.x`, and written with `p.x = 1`. Every field
+  is annotated and every field must be given a value. A record is one slot — an
+  address — so it is passed to a function and returned from one like any other
+  value, and a record may nest by value: `o.inner.n` reads a field of a field
 - **Optional statement terminator** — a `;` after a statement is accepted and
   means nothing. Statements are otherwise read by looking for the next keyword or
-  `}`, so both spellings of the same program behave identically
+  `}`, so both spellings of the same program behave identically. The one place a
+  newline decides anything is the value of a `return`, which must begin on the
+  `return`'s own line or the return is bare (RFC 0011 §1.2)
 - **Type annotations** — `fn total(xs: Array, n: Int)` and `let t: Int = 0`. The
   names are `int`, `float`, `bool`, `string`, `array`, in any capitalisation. An
   annotation is the type, and is checked at every use; without one, a parameter
@@ -56,8 +83,25 @@ any of it yourself.
   logical (`&& || !`). `&&` and `||` short-circuit, so `n != 0 && 100 / n > 1`
   does not divide by zero
 - **Comments** (single-line `//`, multi-line `/* */`)
-- **Booleans and `if`/`while` conditions** — the result of a comparison
-- **Early `return`** from any function
+- **Booleans and `if`/`while` conditions** — the result of a comparison. An
+  `Int` is accepted as a condition as well as a `Bool` (the `for` desugar is a
+  `while` over an integer), and 0 is false and everything else is true. The
+  two are interchangeable *only* here: `let b: bool = 1`, `b + 1` and
+  `true == 1` are all errors
+- **Early `return`** from any function, with or without a value. A bare
+  `return` leaves the function carrying nothing; against a declared non-void
+  return type it is an error (`'f' is declared to return Int but returns Void`),
+  because a caller must never be handed the fabricated `0` a body gets when it
+  falls off its end. In an unannotated function it is the same kind of answer a
+  `return` of a void call always was: a function that mixes bare returns with
+  valued ones is rejected as inconsistent, exactly as one mixing a void-valued
+  return with a valued one has always been. A function with a declared non-void
+  return type has to be able to reach a return on every path: an `if` needs an
+  `else` that also returns, a loop does not count as returning because it may
+  run zero times, and neither arm of a `try`/`catch` counts, because control
+  transfer out of a `try` body is not implemented. An unannotated function is
+  exempt — its return type is inferred from the `return` statements it has, and
+  a procedure that returns from one branch and nowhere else still compiles
 - **`panic("message")`** — aborts with a message
 - **`import`** — resolves a module and inlines its functions; see the caveat
   below
@@ -66,30 +110,32 @@ any of it yourself.
 
 - ❌ `&&` and `||` do not return the operands as some languages do; both produce
   0 or 1
-- ❌ No `else if` chain sugar, and no labelled `break`/`continue` — there is no
-  way to leave two loops at once
-- ❌ Arrays hold integers only, and do not nest: `[1, "two"]` and `[[1]]` are both
-  rejected. A string is a `(ptr, len)` pair and a slot holds one value, so there is
-  no representation for text in an array yet
-- ❌ Array indices are not checked. `a[99]` on a three-element array reads
-  whatever is in memory past the end rather than failing, and there is no
-  `len(a)` to compare against
+- ❌ No labelled `break`/`continue` — there is no way to leave two loops at
+  once
+- ❌ Arrays do not nest: `[[1]]` is rejected. An array holds integers *or* text
+  (RFC 0010), so an element is one slot-wide — two pointers wide is not a type
+  this language can write. A literal that mixes the two, `[1, "two"]`, is also
+  rejected, and names both types rather than the first one
 - ❌ A parameter with no annotation is typed by its callers, so its type depends on
   where it is called from. An annotation removes the guesswork; a default for
   unannotated parameters does not
 
 - ❌ No 64- or 256-bit integers. `u64` and `u256` are unknown type names, and an
   address is not a type
-- ❌ No objects. `a.b` is module access, so there is no way to read a field such
-  as `msg.sender` or to have a `state` map keyed by string
+- ❌ No objects, in the sense of a method-bearing value. A **record** is a value
+  grouped under a name — `struct Point { x: int, y: int }` — and `p.x` reads a
+  field, `p.x = 1` writes one, and a record may nest by value. A record has no
+  methods, so there is still no way to write `msg.sender` or a `state` map keyed
+  by string; those need a contract language, not a field
 - ❌ The array allocator never frees. Memory is handed out and not returned, so
   allocating in a loop grows the heap until it runs out. It does call
   `memory.grow`, so it will not silently corrupt anything first
 - ❌ `let x: i64 = 5` and `u64`/`u256` — `i64` is an unknown type name. The names
   that exist are `int`, `float`, `bool`, `string`, `array`
-- ❌ `len` on a string literal. A literal is a `(ptr, len)` pair and `len` takes
-  one pointer; the length is already known at compile time. `len` on a string the
-  host returned does work
+- ✅ `len` on a string, literal or host-returned. Both are one pointer to
+  NUL-terminated bytes, and `len` scans to the terminator. It was a compile error on
+  a literal until RFC 0009, because a literal was a `(ptr, len)` pair and `len`
+  takes one pointer
 - ❌ `println` of an array. The print builtins take a string or an integer
 - ❌ Functions as values. `twice(inc, 5)` is **rejected at compile time** with a
   message saying so. It used to pass the type check and then produce a module
@@ -101,10 +147,18 @@ any of it yourself.
 - ❌ Higher-order type system (generics, traits)
 - ❌ `match` with a block body. `match x { 5 => println(1) _ => println(2) }`
   parses and compiles; `5 => { println(1) }` is a syntax error
-- ❌ `try`/`catch`. The syntax parses and the try body runs, but control is never
-  transferred out of a WASM call, so the catch body is only ever reached as dead
-  code. A real implementation needs an exception-handling proposal, or panics
-  lowered to a status code and tail-dispatched in the caller
+- ❌ `try`/`catch`. The syntax still parses, but the compiler now **rejects** the
+  construct — *"try/catch cannot be used: control transfer into `catch` is
+  unimplemented"*, with a `help` line pointing at RFC 0011 §4.3 and the error on
+  the `try` itself — so no program reaches lowering with one and no reader can
+  write it believing the handler will run. The rejection is the RFC's decision
+  rather than the feature: a real implementation needs an exception-handling
+  proposal, or panics lowered to a status code and tail-dispatched in the caller.
+  The audit of what every control-flow construct does today, and the options for
+  this one, are in `rfcs/0011-control-flow-semantics.md` (Accepted — decisions
+  recorded; §1.2's `return` newline rule and §4.3's rejection have since shipped,
+  while §7's remaining rows — `exit` in `CORE`, the `exit` all-path test — have
+  not)
 - ❌ `contract`, `state`, `msg.sender`. See below — the keyword is not recognised
 - ❌ Macros
 
@@ -118,10 +172,22 @@ import other modules. Resolution searches beside the file being compiled, its
 `stdlib/`, and up to three parent directories, so it does not depend on the
 working directory.
 
-What does not cross is text. A function returns one `i32` while a string literal
-is a `(ptr, len)` pair, and a function's parameters are all typed as integers, so
-a module function cannot take or return a string. Every function in
-`stdlib/math.ax` and `stdlib/risk.ax` is therefore integer-valued. The other
+A struct declared in an imported module is reachable too, under the qualified
+spelling `module.Struct` in a parameter, a `let` annotation, a return type, and
+a record literal — and also under the bare `Struct` when no local record and no
+second module claim that name, with a local declaration shadowing the imported
+one and a name two modules both declare refused as an ambiguity rather than
+guessed. The module's own source uses the bare name for the record it declares,
+and the loader rewrites it — a signature, an annotation, and a record literal
+inside a body all reach the checker as `module.Struct`, so a module that writes
+bare `Point` throughout its own file compiles.
+
+**Text crosses a module boundary now.** A function returns one `i32` and a
+parameter is one slot, and RFC 0009 made a string one `i32` rather than a
+`(ptr, len)` pair, so a module function can take and return text. Every function in
+`stdlib/math.ax` and `stdlib/risk.ax` is still integer-valued, because they were
+written before that and nothing has rewritten them — the capability arrived, the
+use of it did not. The other
 `stdlib/*.ax` files are interface sketches written in syntax the language does not
 have, and each is blocked on a *different* thing: `export type X { }` in four of
 them, `fn Name::new()` with no associated functions in two, `-> (string, string)`
@@ -131,11 +197,43 @@ recording because for several revisions "9 of 11 stdlib files do not parse" was
 quoted here as a limitation of the *module system*, and it was one missing grammar
 production wearing the wrong label.
 
-**String locals are not general-purpose values.** A string literal is compiled to
-a `(ptr, len)` pair of `i32`, but a local holds one slot, so the pair does not
-survive being stored. A string can be passed in an argument position or compared
-against a literal; binding one with `let` and using it later does not work. The
-shipped example compares the classifier's verdict inline for this reason.
+**A string is one value.** `let greeting = "hello"` works, `fn f(m: string)` can be
+called with a literal, and `fn f() -> string` can return one. Text is a pointer to
+NUL-terminated bytes: a literal is stored terminated in the data section, and a host
+builtin returns a pointer to a terminated buffer, so there is one representation
+rather than two.
+
+This used not to be true, and the failure was worse than a missing feature. A literal
+was compiled to a `(ptr, len)` pair, a variable holds one slot, and `local.set` stored
+the *length* and left the *pointer* on the operand stack for the next string operation
+to pick up:
+
+```astrixa
+let a = "one"
+let b = "two"
+println(a)      // printed "two"
+```
+
+The compiler reported success and the module was valid. It read correctly whenever
+nothing else had been pushed in between, so `let a = "one"` followed straight by
+`println(a)` was right and only a second binding changed the answer. The same cause
+produced **six** programs that compiled, were reported as a success, and emitted a
+module that fails WebAssembly validation — a `string` parameter, a `-> string` return
+fed to `println`, to `keccak`, to `panic`, compared with `==`, and stored in a
+variable. `compiler/tests/string_locals.rs` covers all of them, by running the
+programs rather than by checking that they assemble, because the bug produced valid
+modules.
+
+Two things are still refused, and neither is an accident:
+
+- ❌ **`+` on text.** `let s = "a" + "b"` is a compile error. Concatenation needs an
+  allocation and a copy, and there is no string header to allocate into yet.
+- ❌ **An array literal that mixes types.** `[1, "two"]` is reported where it is
+  written: an array holds one element type, and that type is `Int` or `String`.
+  Text in a field and text in an array element are both implemented — RFC 0010 —
+  and an array whose elements nothing has pinned (an empty literal) cannot be
+  indexed, because guessing which import to print it through is how a program
+  prints the wrong thing from a module that validated.
 
 **`contract` is not a keyword, and contract syntax is a compile error.** This used
 to be worse than an error: the parser skipped unrecognised top-level tokens, so
@@ -152,21 +250,23 @@ need them are in examples/wip/, each with what it waits on
 ```
 
 Inside a contract body, `state balance: u256` is a type error (`balance` is not
-defined) and `msg.sender` is a syntax error (`a.b` is module access, so the parser
-expects `(` after the module name). The five examples that want these are
+defined) and `msg.sender` is a name error (there is no `msg`). `a.b` is a field
+read when `a` is a record and a module call when it is a module, so it is a
+syntax error only when neither is in scope. The five examples that want these are
 quarantined in [`examples/wip/`](../examples/wip/README.md), each with the
 specific thing it is waiting on, and `KNOWN_UNCOMPILABLE_EXAMPLES` in
 `compiler/tests/wat_validity.rs` fails if that list goes stale in either
 direction.
 
-**A function written with a return type annotation does not compile.** The
-language lets a *parameter* be annotated (`fn add(a: int, b: int)`) but has no
-`-> type` syntax for a return, and `-> int` is a natural thing to reach for. That
-too used to compile: the parser found `->` where the body should start, produced
-an empty body, and skipped the rest as unrecognised tokens, so every such
-function compiled to `i32.const 0; return`. Both example packages are written
-that way, and between them twelve functions returned zero. Requiring a body turns
-that into an error that names the annotation.
+**A return type annotation used not to exist, and used to be dangerous.** The
+parser found `->` where the body should start, produced an empty body, and
+skipped the rest as unrecognised tokens, so every such function compiled to
+`i32.const 0; return` — twelve of them in `examples/math-package`, all returning
+zero. RFC 0008 added the syntax: `fn add(a: int, b: int) -> int { return a + b }`
+compiles, the annotation is checked against every `return` in the body, and a
+body that never returns, or returns the wrong type, is an error. It is no longer
+a limitation, and this file used to say otherwise for several revisions after it
+stopped being true.
 
 ### Limitations
 
@@ -189,16 +289,19 @@ that into an error that names the annotation.
   `array`, in any capitalisation, plus any declared record. An unrecognised name
   is a type error listing what exists, so `let x: i64 = 5` and `let a: Address =
   5` are both refused
-- **Core types**: `Int`, `Bool`, `String` (as a `(ptr, len)` pair), `HostString`
-  (one pointer to host memory), `Array`, `Float`, `Record(name)`, `Void`
+- **Core types**: `Int`, `Bool`, `String`, `Array`, `Float`, `Record(name)`,
+  `Void`. `String` is one pointer to NUL-terminated bytes — there is no separate
+  host-string type, since RFC 0009
 - **Records** — `struct Point { x: int, y: int }`, `Point { x: 3, y: 4 }`, `p.x`
   and `p.x = 10`. See `rfcs/0004-records-and-field-access.md`
 - **Collections**: arrays of integers
 
-The split between `String` and `HostString` is the one that matters in practice.
-A literal is a pair; a host function that returns text returns one pointer.
-Lowering picks a different `print` import for each, and getting it wrong prints
-an address instead of the text.
+There is no split any more. `String` and `HostString` were two types — a literal was
+a `(ptr, len)` pair and a host function returned one pointer — and lowering picked a
+different `print` import for each, so getting it wrong printed an address instead of
+the text. RFC 0009 made a literal NUL-terminated, so both are one pointer and there is
+one `print` import. The `print_host_import` function in `lowering.rs` is now a
+two-way choice rather than a three-way one, and `Type::is_text` has one case.
 
 A record is nominal and referenced. Two declarations with the same fields are
 different types, and `let q = p` binds the same block rather than copying it, so
@@ -217,10 +320,12 @@ one to zero. See the RFC for why each of those was chosen.
   but a *record* is now a real thing, which is the substrate a contract needs
 - ❌ Ambient values such as `msg` or `tx`. A record field read is all that is
   missing; nothing supplies one
-- ❌ String-keyed maps, and text in a field or an array element — one slot, and a
-  string is a `(ptr, len)` pair
-- ❌ Arrays of records. `a[0]` is typed an integer, so `[P { x: 1 }][0].x` is
-  refused rather than reading a field of an integer
+- ❌ String-keyed maps. Text can now be *stored* in a field or an array element
+  (RFC 0010), which is what a map's values needed; a map itself — lookup by key —
+  is unbuilt
+- ❌ Arrays of records. An array holds integers or text, so `[P { x: 1 }][0].x`
+  is refused with the element type it found, rather than reading a field of an
+  integer
 - ❌ Enum types
 - ❌ Type classes/traits
 - ❌ `Address` and `U256`. Both are unknown type names: `let a: Address = 5` is a
@@ -244,9 +349,10 @@ x = "hello"    // ❌ TypeError: cannot assign String to variable of type Int
 The checker reports every type error it finds rather than stopping at the first.
 Parse failures are a single error, so the behaviour differs by stage.
 
-**What the guarantee does not cover:** array indices are not checked at all.
-`a[99]` on a three-element array reads whatever is in memory past the end rather
-than failing, and there is no `len(a)` to compare against.
+**What the guarantee does not cover:** bounds are a run-time question, not a type
+one — the checker accepts `a[i]` for any `i` and never compares it with `len(a)`.
+The access itself is checked when it happens: a negative index, or one at or past
+the end, traps before any memory is read or written.
 
 ---
 
@@ -261,8 +367,14 @@ than failing, and there is no `len(a)` to compare against.
     as WebAssembly and nothing is uploaded
   - Embedded systems (any WASM runtime)
 - **Memory Model**: Linear memory, exported by the module and read by the host
-- **Deterministic Execution** — same input, same output, *unless* a live AI
-  provider is configured, which is what the runtime's banner is for
+- **Deterministic Execution** — same input, same output, *except* where the
+  program asks for something the host cannot repeat: `rand` is
+  `Math.random` and `time` is `Date.now`, in both `runtime/run.js` and
+  `runtime/run_secure.js`, and a configured AI provider is a network call. Every
+  other builtin is a pure function of its arguments and of the module's own
+  memory, which is why the examples that assert on a transcript avoid `rand` and
+  `time`. This line used to name only the AI case, and so read as though
+  `rand(10)` were reproducible.
 
 ### Note on the compiler's output
 
@@ -295,10 +407,11 @@ parse.
 - `ai.classify(text)` — one label from `ASTRIXA_AI_CLASSIFY_LABELS`
 - `ai.embed(text)` — embedding, as bracketed vector text
 
-Each returns a **host string**: one pointer to a NUL-terminated buffer, not the
-`(ptr, len)` pair a literal compiles to. That distinction is why the compiler
-asks the host for its length before comparing the verdict against a literal, and
-why `print` picks a different import for it.
+Each returns a **host string**: one pointer to a NUL-terminated buffer. That used
+to be a *different* representation from a literal, which is why the compiler asked
+the host for a length before comparing a verdict against a literal and why `print`
+picked a different import for each. RFC 0009 made a literal NUL-terminated too, so
+there is one text type and one `print` import.
 
 **Provider:**
 - ✅ OpenAI-compatible endpoints (`ASTRIXA_AI_API_KEY` + `ASTRIXA_AI_BASE_URL`)
@@ -352,11 +465,13 @@ Three limits are worth reading before trusting any of it:
 - **No transaction is ever deployed.** `eth_sendTransaction` reaches a node, but
   nothing emits EVM bytecode, so there is no contract to deploy and no gas to
   meter. The provider is real; the thing a chain would run is not built.
-- **`web3.verify` is refused at compile time.** A message and a signature are both
-  source-level strings, but a literal is a `(ptr, len)` pair and a host string is
-  one pointer, so no single import signature accepts both. It is called out
-  because the secure runtime's version returned 1 for every input, and the only
-  reason that looked harmless is that the call never assembled.
+- **`web3.verify` is refused at compile time, for a different reason than it was.**
+  It used to be refused because a message and a signature were two different
+  representations and no single import signature accepted both — RFC 0009 removed
+  that objection, and the call is *still* refused. Verifying a signature is
+  secp256k1 `ecrecover`, which JSON-RPC does not expose, so there is nothing to
+  call. It is called out because the secure runtime's version returned 1 for every
+  input, and the only reason that looked harmless is that the call never assembled.
 - **A balance is truncated to 32 bits** — 256-bit wei does not fit — and the
   runtime announces it, because a truncated balance compared against a limit is
   not a comparison against the account.
@@ -480,21 +595,6 @@ server.listen(8080)
 - ✅ `astrixa add <name>` — records the dependency in `astrixa.toml` and copies
   the module in if it can find it
 - ✅ `astrixa remove <name>` and `astrixa list`
-
-**Not shipped:**
-- ❌ No registry, so `--version` is recorded and ignored — there is nothing to
-  resolve it against. `add` searches `./stdlib`, the project's own `modules/`,
-  and `/usr/local/lib/astrixa/modules`, and creates a skeleton when it finds
-  none, which is why the command warns "Package not found locally" and carries on.
-
-### Package Manager
-
-**Status:** Works against the local filesystem. No registry.
-
-**Shipped:**
-- ✅ `astrixa add <name>` — records the dependency in `astrixa.toml` and copies
-  the module in if it can find it
-- ✅ `astrixa remove <name>` and `astrixa list`
 - ✅ A lockfile is written, and dependencies are checksummed with SHA-256
 
 **Not shipped:**
@@ -503,8 +603,12 @@ server.listen(8080)
   and `/usr/local/lib/astrixa/modules`, and creates a skeleton when it finds
   none, which is why the command warns "Package not found locally" and carries on.
 - ❌ No version constraints or conflict resolution
-- ❌ Added modules are not actually compiled: `import` is parsed and dropped, so
-  placing a file in `modules/` does not yet make its definitions visible
+- ❌ `import` itself works — it is not "parsed and dropped", and
+  `compiler/tests/imports.rs` drives 44 cases through the real loader — but
+  `add` places a module in `modules/`, and `modules/` is not one of the
+  directories the loader searches: the source file's own directory, its
+  `stdlib/`, `.`, and `./stdlib`. A package added that way is therefore not yet
+  visible to an `import` of its name
 
 **Planned usage:**
 ```bash
@@ -557,18 +661,25 @@ JSON-RPC session in CI, so the claims below are checked rather than intended.
 - ❌ No formatting, refactoring, or rename
 - ❌ No semantic tokens
 
-**The important limitation:** the analysis is textual. `lsp/` does not depend on
-the compiler crate, so it matches patterns with its own code rather than running
-the real lexer and parser. Two consequences follow, and both are worth knowing
-before trusting an editor's red squiggle:
+**The important limitation:** diagnostics come from the real compiler — `lsp/`
+depends on the `astrixa` crate and runs `astrixa::pipeline::compile_to_wat`, so
+what an editor underlines is what `astrixa check` would say, and
+`lsp/tests/differential.rs` drives the same corpus through both and fails if they
+ever disagree. What remains textual is everything else: hover, completion,
+document symbols and go-to-definition are the server's own pattern matching over
+the open buffer, not the compiler's AST. Two consequences follow, and both are
+worth knowing before trusting an editor's outline:
 
-1. Diagnostics can disagree with the compiler. A construct the server's patterns
-   do not cover is silently not diagnosed, and a type error the compiler reports
-   is not something this server can see at all - it never type-checks.
-2. A diagnostic the server reports is not proof the program is wrong.
+1. Hover, completion and go-to-definition can disagree with the compiler. A
+   construct the server's patterns do not cover is silently absent, and the
+   server still never type-checks — an outline is not evidence a program is
+   well-typed, only that it is well-shaped.
+2. Diagnostics are the one part of this server that *is* proof: they come from
+   the same pipeline the command line runs.
 
-Sharing `astrixa::pipeline` with the compiler is the obvious fix and the reason
-this crate is listed as limited rather than complete.
+The parser has no error recovery, so a syntax error yields one diagnostic and
+nothing after it. That is the compiler's behaviour and the server inherits it
+rather than fixing it.
 
 ---
 
@@ -583,11 +694,12 @@ this crate is listed as limited rather than complete.
 2. **No custom error recovery** — parsing stops at the first syntax error. The
    type checker does report every error it finds, so the behaviour differs by
    stage.
-3. **A function body is required, and a `-> type` return annotation is not
-   syntax.** Both used to be accepted silently, and in the same way: a token the
-   parser did not expect was skipped rather than reported. `-> int` left the body
-   unparsed, so a whole function compiled to `i32.const 0; return`. Both are now
-   errors — see the caveats above.
+3. **A function body is required.** It used to be accepted silently: a token the
+   parser did not expect was skipped rather than reported, so a function with no
+   body compiled to `i32.const 0; return`. That is an error now. A `-> type`
+   return annotation *is* syntax — RFC 0008 added it, and it is checked — so it
+   is not a limitation any more, though this line said so for several revisions
+   after it stopped being true.
 
 ### Runtime
 
@@ -618,14 +730,24 @@ this crate is listed as limited rather than complete.
 Ordered by dependency rather than by calendar quarter; the reasoning is in
 [`ROADMAP.md`](ROADMAP.md), under *Ordered by dependency, not by version*.
 
-1. **Make the language usable for real programs** — objects and field access is
-   the blocker. No `a.b`, so `msg.sender` is unreachable and `state` cannot be
-   keyed by string. Also: wider integers, string locals as values, freeing array
+1. **Make the language usable for real programs** — records and field access are
+   done (RFC 0004), so the remaining blockers are the ones a record does not
+   supply: ambient values such as `msg` and `tx`, a string-keyed `state` map, a
+   `contract` declaration form, wider integers, and freeing array and record
    memory
-2. **Let text cross a function boundary** — needs a representation for text in a
-   return value and a parameter. A language decision, not a compiler one
+2. **Use the text representation that now exists** — RFC 0009 landed: a string is
+   one pointer, literals are stored NUL-terminated, and the six programs that
+   emitted unloadable modules are fixed. RFC 0010 then put that pointer where a
+   value goes — in a record field and in an array element — so what is left of
+   this item is `+` on text, which needs an allocation to concatenate into and is
+   not a representation problem any more. `array<string>` is the annotation with
+   no syntax: a field of type `array` is an array of integers, and a text array is
+   written without one
 3. **Correct the remaining docs** — this file is one of them
-4. **Test depth** — the CLI has no tests, and no coverage measurement is configured
+4. **Test depth** — the CLI has 26 tests, all of them argument parsing and
+   template selection in `astrixa-cli/src`; nothing in Rust drives `build` or
+   `run`, so the end-to-end path is covered only by a shell step in CI, and no
+   coverage measurement is configured
 5. **Deploy anything at all** — the Web3 story is decided and the provider is real
    (`ASTRIXA_WEB3_RPC_URL` reaches a node and never falls back), but nothing emits
    EVM bytecode, so there is no contract to deploy and no gas to meter
@@ -665,7 +787,7 @@ Ordered by dependency rather than by calendar quarter; the reasoning is in
 ## 🤔 FAQ
 
 **Q: Can I deploy ASTRIXA smart contracts to Ethereum?**
-A: No, and there is nothing to deploy — there is no contract language. `contract C { fn f() {} }` compiles, but only because the parser skips the word `contract` and reads `f` as an ordinary top-level function. See the caveat above.
+A: No, and there is nothing to deploy — there is no contract language. `contract C { fn f() {} }` does not compile: the parser refuses `'contract'` as something that cannot start a declaration and says the contract language is absent. It used to succeed by accident — the word and the braces were skipped and `f` read as an ordinary top-level function — which was worse than an error, because the module that came out was indistinguishable from a compiled contract. See the caveat above.
 
 **Q: Do AI operations use a real model?**
 A: It depends on the environment, and the runtime tells you which before your program runs. With no `ASTRIXA_AI_API_KEY`, the answers are constants from the runtime process. With one, the same calls go to an OpenAI-compatible endpoint. A configured provider never falls back to the local answers.
@@ -677,7 +799,7 @@ A: No. The web server is a design sketch in `stdlib/web.ax`, and that file does 
 A: Contracts are not implemented, so it should fail. It used to succeed by accident: the parser skipped tokens it did not recognise, so the header and braces were walked past and the `fn`s inside were read as ordinary top-level functions. It produced a module that was indistinguishable from a compiled contract, which was worse than an error.
 
 **Q: Why does my `fn` with `-> int` fail to compile?**
-A: A return type cannot be written. Parameters can be annotated — `fn add(a: int, b: int)` — but there is no `-> int`. That also used to compile, and produced a function that returned zero for every argument.
+A: It can. `fn add(a: int, b: int) -> int { return a + b }` compiles, and the annotation is checked — a body that returns a string, or that never returns at all, is a type error. This FAQ said otherwise for several revisions after it stopped being true; RFC 0008 added the syntax and the text was not updated, which is the same failure as a stale status line and took the same kind of probe to find.
 
 **Q: Will my code break when ASTRIXA updates?**
 A: Possibly. This is v0.2.0-dev; breaking changes are expected until v1.0.0.

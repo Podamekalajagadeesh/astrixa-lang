@@ -55,7 +55,7 @@ the interpreter that was also removed.
 
 | Component | Status |
 |--------|--------|
-| Language core | ✅ Alpha — loops, `break`/`continue`, arrays, type annotations, `import` |
+| Language core | ✅ Alpha — loops, `break`/`continue`, arrays, records and `p.x`, type annotations, `import`, and text as a value (`let s = "hi"`, `fn f(m: string)`, `-> string`) |
 | WASM backend | ✅ Alpha |
 | Standard library | 🧪 Experimental |
 | CLI | 🧪 Experimental — exercised end to end in CI |
@@ -63,9 +63,10 @@ the interpreter that was also removed.
 | Browser playground | ✅ Working — runs the compiler in the page, driven in CI by headless Chrome |
 | Module imports | ✅ Working — `import`/`export`, with two real stdlib modules |
 | Contract language | 🚧 Not implemented |
-| VS Code extension | 🚧 Source only — ~420 lines in [`astrixa-vscode/`](astrixa-vscode/), including a TextMate grammar. No CI job builds or tests it, so it is not known to work |
-| Package manager | 🚧 Planned |
-| Freeing array memory | 🚧 Not implemented — the allocator only grows |
+| VS Code extension | 🚧 Source only — ~420 lines in [`astrixa-vscode/`](astrixa-vscode/), including a TextMate grammar. CI installs its dependencies and runs `tsc` over it, and `compiler/tests/vscode_grammar.rs` checks the grammar against the compiler, but it is not published and has not been launched against a real editor |
+| Package manager | 🚧 Local only — `add`/`remove`/`list` and a lockfile work against the filesystem; no registry, and `--version` is recorded and ignored |
+| Freeing array memory | 🚧 Not implemented — the allocator only grows, so a record or array built in a loop exhausts memory |
+| Text in a field or array element | ✅ Working — a `string` field and an array of text both hold one pointer, and an index is typed by what the array holds (RFC 0010). A record field of type `array` is still an array of integers, because there is no `array<string>` to write |
 
 ---
 
@@ -238,9 +239,10 @@ fn main {
 }
 ```
 
-Arrays hold integers and do not nest. Indexing is not bounds-checked, and the
-allocator never frees — see [STATUS_REFERENCE.md](docs/STATUS_REFERENCE.md) for
-the full list of what the language does and does not do.
+Arrays hold integers and do not nest. Indexing is bounds-checked: a negative
+index, or one at or past the end, traps before the access happens. The allocator
+never frees — see [STATUS_REFERENCE.md](docs/STATUS_REFERENCE.md) for the full
+list of what the language does and does not do.
 
 ---
 

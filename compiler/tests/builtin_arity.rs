@@ -136,45 +136,140 @@ fn a_string_builtin_takes_one_argument_not_two() {
 }
 
 #[test]
-fn a_declared_function_shadows_a_builtin_of_the_same_name() {
-    // The check applies to a name with no declared function behind it. A local
-    // `print` is a function, and is measured against its own parameters - a
-    // program that defines its own must not be rejected for the builtin's arity.
-    accepts("fn print(a, b) {\n  println(a + b)\n}\nfn main {\n  print(1, 2)\n}\n");
+fn a_declared_function_of_a_builtin_name_is_rejected() {
+    // The check applies to a name with no declared function behind it, and to one
+    // that has one. A local `print` type-checks against its own parameters, but
+    // lowering still routes the call to the host import, so the declaration is
+    // dead code and the module either does not assemble or does something other
+    // than what was written. Refused here rather than in the assembler.
+    let msg = error_for("fn print(a, b) {\n  println(a + b)\n}\nfn main {\n  print(1, 2)\n}\n");
+    assert!(
+        msg.contains("'print' collides with a builtin of the same name"),
+        "unexpected message: {msg}"
+    );
+
+    // The declaration's arity is irrelevant once the name is taken by a builtin:
+    // it is not the arity that is wrong, it is the name.
+    let len = error_for("fn len(a: int, b: int) -> int {\n  return a + b\n}\nfn main() -> int {\n  return len(3, 4)\n}\n");
+    assert!(
+        len.contains("'len' collides with a builtin of the same name"),
+        "unexpected message: {len}"
+    );
 }
 
 #[test]
-fn a_builtin_returning_text_is_still_typed_as_text() {
-    // The arity check reports an error and changes nothing else. A builtin that
-    // returns a host string must still be typed as one, or `println` picks the
-    // two-value import for a single pointer and the module fails validation.
-    let wat = compile_to_wat(
-        "fn main {\n  let s = ai.classify(\"a\")\n  println(s)\n}\n",
-        None,
+fn a_builtin_name_declared_but_never_called_is_allowed() {
+    // `examples/math-package` declares `export fn abs/max/min` and calls none of
+    // them: the module validates, and when it is imported the calls it *would*
+    // receive arrive as `math.abs`. The collision is only a collision at a call
+    // site, so a declaration with no call to it is left alone.
+    accepts("fn abs(a) {\n  return a\n}\nfn main() {}\n");
+}
+
+/// The declared parameter count of a `$name` import, or `None` if it is absent.
+fn import_arity(wat: &str, name: &str) -> Option<usize> {
+    let needle = format!("(func ${name} (param");
+    let line = wat.lines().find(|l| l.contains(&needle))?;
+    let after = line.split(&needle).nth(1)?;
+    Some(
+        after
+            .trim_start()
+            .split(')')
+            .next()?
+            .split_whitespace()
+            .count(),
     )
-    .expect("compiles");
-    assert!(
-        wat.contains("println_cstr"),
-        "a host string should print through the single-value import:\n{wat}"
+}
+
+/// Compile, and require the module to be valid WebAssembly.
+///
+/// This is the oracle for "the call is handed what the import declares", and it is
+/// a better one than counting operands in the generated text. An import declared
+/// for two operands and handed one fails validation; the version of this test that
+/// counted backwards through the WAT was both fragile and unnecessary, because
+/// `wasmparser` already knows the arity of every call site and checks it.
+///
+/// The bug this file was written for produced a *valid* module in one case, so
+/// validity alone is not the whole assertion either - the import arities are
+/// checked separately below, against what the compiler's own text declares.
+fn compiles_to_valid(source: &str) -> String {
+    let wat =
+        compile_to_wat(source, None).unwrap_or_else(|e| panic!("should compile:\n{source}\n\n{e}"));
+    let wasm = wat::parse_str(&wat).unwrap_or_else(|e| panic!("should assemble:\n{wat}\n\n{e}"));
+    wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all())
+        .validate_all(&wasm)
+        .unwrap_or_else(|e| panic!("should be a valid module:\n{wat}\n\n{e}"));
+    wat
+}
+
+#[test]
+fn a_builtin_returning_text_and_a_literal_reach_the_host_the_same_way() {
+    // The property RFC 0009 exists to establish, stated as an equality rather than
+    // as two assertions: a literal and a value the host returned are the same
+    // representation, so they lower to the same import.
+    //
+    // Before it, `println` chose between a two-operand and a one-operand import
+    // from the argument's type, and a value typed `String` that was not a literal
+    // supplied one operand to the two-operand one.
+    let literal = compiles_to_valid("fn main {\n  println(\"a\")\n}\n");
+    let from_host = compiles_to_valid("fn main {\n  let s = ai.classify(\"a\")\n  println(s)\n}\n");
+
+    assert_eq!(
+        import_arity(&literal, "println_text"),
+        import_arity(&from_host, "println_text"),
+        "a literal and a host string should reach the host identically:\n{literal}\n---\n{from_host}"
     );
 }
 
 #[test]
-fn one_argument_reaches_the_host_as_a_pointer_and_a_length() {
-    // The property the bug broke, asserted on the output rather than on the
-    // absence of an error. `print("a")` must hand the host exactly the two
-    // operands the import is declared with, or the runtime reads the wrong
-    // memory - which is how two arguments produced a valid module that printed
-    // an empty line.
-    let wat = compile_to_wat("fn main {\n  print(\"a\")\n}\n", None).expect("compiles");
-    assert!(
-        wat.contains("(import \"env\" \"print_str\" (func $print (param i32 i32)))"),
-        "expected the two-parameter import:\n{wat}"
-    );
+fn every_text_import_takes_one_pointer() {
+    // The sixteen signatures in `generate_import` are written out by hand, and
+    // nothing checked that the code lowering emits matches them. A literal is one
+    // pointer and a host string is one pointer, so every text import is one
+    // pointer - `string_eq` is the only one with two, because it compares two.
+    for source in [
+        "fn main {\n  print(\"a\")\n}\n",
+        "fn main {\n  println(\"a\")\n}\n",
+        "fn main {\n  println(ai.classify(\"a\"))\n}\n",
+        "fn main {\n  println(ai.generate(\"a\"))\n}\n",
+        "fn main {\n  println(keccak(\"a\"))\n}\n",
+        "fn main {\n  println(sha256(\"a\"))\n}\n",
+        "fn main {\n  println(hash(\"a\"))\n}\n",
+        "fn main {\n  if \"a\" == \"a\" {\n    println(\"eq\")\n  }\n}\n",
+        "fn main {\n  let s = \"a\"\n  println(s)\n}\n",
+        "fn main {\n  panic(\"boom\")\n}\n",
+    ] {
+        let wat = compiles_to_valid(source);
 
-    let call = wat
-        .lines()
-        .find(|l| l.contains("call $print"))
-        .expect("a call is emitted");
-    assert_eq!(call.trim(), "call $print");
+        for import in [
+            "print_text",
+            "println_text",
+            "ai_classify",
+            "ai_generate",
+            "keccak",
+            "sha256",
+            "hash",
+            "panic",
+        ] {
+            if let Some(arity) = import_arity(&wat, import) {
+                assert_eq!(
+                    arity, 1,
+                    "${import} should take one pointer, since text is one pointer \
+                     now. It takes {arity}.\n\n{wat}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn string_equality_takes_two_pointers() {
+    // The one text import that is not arity one, because it has two operands to
+    // compare rather than one value to read.
+    let wat = compiles_to_valid("fn main {\n  if \"a\" == \"a\" {\n    println(\"eq\")\n  }\n}\n");
+    assert_eq!(
+        import_arity(&wat, "string_eq"),
+        Some(2),
+        "string_eq should take two pointers:\n{wat}"
+    );
 }

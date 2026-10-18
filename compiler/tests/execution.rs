@@ -48,16 +48,29 @@ impl Default for HostAnswers {
     }
 }
 
+/// How the host places the strings it writes into module memory.
+///
+/// The shared path is the fix for the H1 overlap: the host asks the module's
+/// own exported `__alloc` for every block, so host strings and module arrays
+/// share one bump cursor and can never land on top of each other. The legacy
+/// path is the pre-fix behaviour - a cursor starting at the end of linear
+/// memory - kept only so a test can prove that placement is what corrupted
+/// host strings, by running the same program both ways.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HostAlloc {
+    Shared,
+    LegacyEndOfMemory,
+}
+
 /// The host's side of the call: captured output plus the answers it gives.
 struct HostState {
     output: String,
     answers: HostAnswers,
-    /// Where the next host-written string goes.
-    ///
-    /// A bump cursor rather than a fixed address, matching the Node runtimes. A
-    /// single fixed offset means a second builtin call overwrites the first
-    /// call's result, so a test holding two host strings at once would compare
-    /// one against the other and quietly pass or fail for the wrong reason.
+    /// Where host-written strings go - see [`HostAlloc`].
+    alloc: HostAlloc,
+    /// Where the next host-written string goes under
+    /// [`HostAlloc::LegacyEndOfMemory`]. Unused by the shared path, which has
+    /// no cursor of its own: the module's `$heap` global is the only one.
     host_cursor: usize,
 }
 
@@ -91,52 +104,145 @@ fn println_cstr(mut caller: Caller<'_, HostState>, ptr: i32) {
     caller.data_mut().output.push('\n');
 }
 
-/// Where host-written strings start, and the first address handed out.
-///
-/// A bump cursor starting here matches the Node runtimes. A single fixed offset
-/// means a second builtin call overwrites the first call's result, so a test
-/// holding two host strings at once would compare one against the other and pass
-/// or fail for the wrong reason. The module starts with a single 64KiB page, so
-/// the first allocation grows memory, exactly as the runtimes do.
-const HOST_STRING_OFFSET: usize = 65536;
-
 /// Write `text` plus a terminator into the module's memory and return its
 /// address, the way the AI and Web3 builtins hand strings back.
+///
+/// The block comes from the module's own exported `__alloc` - the same bump
+/// allocator arrays, records and host strings all share. The host used to keep
+/// a second cursor starting at the end of linear memory while the module's
+/// allocator started after the static data and grew upward through the same
+/// memory: enough module allocations walked the heap into the host's region and
+/// overwrote live host strings, which then printed as empty or garbage text.
+/// There is one cursor now, in the module, and this function merely asks it
+/// for a block the way any allocation happens.
 fn write_host_string(caller: &mut Caller<'_, HostState>, text: &str) -> i32 {
+    let payload = text.as_bytes();
+    let needed = payload.len() + 1;
+    assert!(
+        needed <= i32::MAX as usize,
+        "the test's host strings are small; {needed} bytes is not"
+    );
+
+    let start = match caller.data().alloc {
+        HostAlloc::Shared => {
+            let alloc = match caller.get_export("__alloc") {
+                Some(Extern::Func(alloc)) => alloc,
+                _ => panic!(
+                    "the module should export __alloc: it is the one allocator \
+                     over the heap, and a host string cannot be placed without it"
+                ),
+            };
+            let mut results = [wasmi::Val::I32(0)];
+            alloc
+                .call(
+                    &mut *caller,
+                    &[wasmi::Val::I32(needed as i32)],
+                    &mut results,
+                )
+                .expect("__alloc should hand out a block for a host string");
+            let wasmi::Val::I32(ptr) = results[0] else {
+                panic!("__alloc returns one i32 pointer");
+            };
+            ptr as usize
+        }
+        HostAlloc::LegacyEndOfMemory => {
+            // The pre-fix placement, kept so `legacy_...` below can prove this
+            // is the cursor that corrupted host strings. Sized before taking
+            // the mutable view, since growing reallocates the buffer and any
+            // outstanding borrow of it would dangle.
+            let memory = match caller.get_export("memory") {
+                Some(Extern::Memory(memory)) => memory,
+                _ => panic!("module did not export its memory"),
+            };
+            let available = memory.data(&*caller).len();
+            let start = match caller.data().host_cursor {
+                0 => available,
+                cursor => cursor,
+            };
+            if start + needed > available {
+                let shortfall = start + needed - available;
+                let pages = shortfall.div_ceil(65536) as u64;
+                memory
+                    .grow(&mut *caller, pages)
+                    .expect("memory should grow to hold the host string");
+            }
+            caller.data_mut().host_cursor = start + needed;
+            start
+        }
+    };
+
     let memory = match caller.get_export("memory") {
         Some(Extern::Memory(memory)) => memory,
         _ => panic!("module did not export its memory"),
     };
-
-    let payload = text.as_bytes();
-    let needed = payload.len() + 1;
-    let start = caller.data().host_cursor;
-
-    // Sized before taking the mutable view, since growing reallocates the
-    // buffer and any outstanding borrow of it would dangle.
-    let available = memory.data(&*caller).len();
-    if start + needed > available {
-        let shortfall = start + needed - available;
-        let pages = shortfall.div_ceil(65536) as u64;
-        memory
-            .grow(&mut *caller, pages)
-            .expect("memory should grow to hold the host string");
-    }
-
-    {
-        let bytes = memory.data_mut(&mut *caller);
-        // Terminator first, so an empty result is still a valid empty string.
-        bytes[start] = 0;
-        bytes[start + 1..start + 1 + payload.len()].copy_from_slice(payload);
-        bytes[start + 1 + payload.len()] = 0;
-    }
-    caller.data_mut().host_cursor = start + needed;
-    (start + 1) as i32
+    let bytes = memory.data_mut(&mut *caller);
+    assert!(
+        start + needed <= bytes.len(),
+        "__alloc must return a block inside memory: {start} + {needed} vs {}",
+        bytes.len()
+    );
+    bytes[start..start + payload.len()].copy_from_slice(payload);
+    bytes[start + payload.len()] = 0;
+    start as i32
 }
 
 /// Run an ASTRIXA program end to end and return everything it printed.
 fn run(source: &str) -> String {
     run_with_answers(source, HostAnswers::default())
+}
+
+/// What one run leaves behind.
+///
+/// The output, the module's linear memory as it stands *after* the call, and
+/// the error if the call did not return. Memory is included because a trap ends
+/// the program without unwinding the store: for a program that was stopped by a
+/// bounds check, this is the only way to see what the rejected access did not
+/// touch.
+struct RunOutcome {
+    output: String,
+    memory: Vec<u8>,
+    error: Option<String>,
+}
+
+impl RunOutcome {
+    /// The run, or a panic saying how it failed and what it had printed.
+    fn expect_success(self, source: &str) -> String {
+        if let Some(error) = &self.error {
+            panic!(
+                "main should run to completion: {error}\n--- partial output ---\n{}\n--- source ---\n{source}",
+                self.output
+            );
+        }
+        self.output
+    }
+
+    /// The run, or a panic saying it was expected to trap and did not.
+    ///
+    /// The outcome itself comes back, because the interesting half of a trapped
+    /// run is what the trap left behind in memory.
+    fn expect_trap(self, source: &str) -> Self {
+        if self.error.is_none() {
+            panic!(
+                "main was expected to trap but ran to completion\n--- output ---\n{}\n--- source ---\n{source}",
+                self.output
+            );
+        }
+        self
+    }
+}
+
+/// Every 4-byte little-endian word of `memory`, for a test that wants to look
+/// for a value rather than for an address it does not know.
+fn words(memory: &[u8]) -> Vec<i32> {
+    let (chunks, _remainder) = memory.as_chunks::<4>();
+    chunks.iter().map(|c| i32::from_le_bytes(*c)).collect()
+}
+
+/// The first offset at which `needle` appears in `haystack`, if at all.
+fn find_words(haystack: &[i32], needle: &[i32]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
 }
 
 /// As [`run`], but with the host's AI answers under the test's control.
@@ -145,6 +251,56 @@ fn run(source: &str) -> String {
 /// depends on what it was told. Overriding the answer is what turns "this
 /// output matches a transcript" into "this output follows the input".
 fn run_with_answers(source: &str, answers: HostAnswers) -> String {
+    run_program(source, answers).expect_success(source)
+}
+
+/// As [`run`], but the whole [`RunOutcome`] comes back: the run may trap, and
+/// its output and memory are worth having either way.
+fn run_program(source: &str, answers: HostAnswers) -> RunOutcome {
+    run_program_with_alloc(source, answers, HostAlloc::Shared)
+}
+
+/// As [`run_program`], with the host's placement strategy under the test's
+/// control. [`HostAlloc::LegacyEndOfMemory`] is how the host placed strings
+/// before the shared allocator existed, and it is only ever used to prove that
+/// placement corrupts them.
+fn run_program_with_alloc(source: &str, answers: HostAnswers, alloc: HostAlloc) -> RunOutcome {
+    let (mut store, instance) = instantiate(source, answers, alloc);
+
+    let call = instance
+        .get_typed_func::<(), i32>(&store, "main")
+        .expect("module should export main")
+        .call(&mut store, ());
+
+    let output = store.data().output.clone();
+    let error = call.err().map(|e| e.to_string());
+
+    // Memory is read after the call rather than through the caller, because the
+    // interesting case is a call that did not come back: a trap leaves the store
+    // exactly as it was, so this is the memory the rejected access did not
+    // reach.
+    let memory = match instance.get_export(&store, "memory") {
+        Some(Extern::Memory(memory)) => memory.data(&store).to_vec(),
+        _ => Vec::new(),
+    };
+
+    RunOutcome {
+        output,
+        memory,
+        error,
+    }
+}
+
+/// Compile and instantiate, but do not call `main`.
+///
+/// A test that wants to drive the exports directly - `__alloc` above all,
+/// since that is the one allocator over the heap - needs the store and the
+/// instance without a run having consumed them.
+fn instantiate(
+    source: &str,
+    answers: HostAnswers,
+    alloc: HostAlloc,
+) -> (Store<HostState>, wasmi::Instance) {
     let wat = astrixa::pipeline::compile_to_wat(source, None)
         .unwrap_or_else(|e| panic!("compilation failed: {e}\n--- source ---\n{source}"));
     let wasm = wat::parse_str(&wat).unwrap_or_else(|e| {
@@ -159,44 +315,19 @@ fn run_with_answers(source: &str, answers: HostAnswers) -> String {
         HostState {
             output: String::new(),
             answers,
-            host_cursor: HOST_STRING_OFFSET,
+            alloc,
+            host_cursor: 0,
         },
     );
     let mut linker = <Linker<HostState>>::new(&engine);
 
-    // Mirrors the signature codegen emits for `print_str`: (ptr, len).
-    wrap!(
-        linker,
-        "print_str",
-        |mut caller: Caller<'_, HostState>, ptr: i32, len: i32| {
-            let memory = match caller.get_export("memory") {
-                Some(Extern::Memory(memory)) => memory,
-                _ => panic!("module did not export its memory"),
-            };
-            let bytes = memory.data(&caller);
-            let start = (ptr as usize).min(bytes.len());
-            let end = start.saturating_add(len as usize).min(bytes.len());
-            let text = String::from_utf8_lossy(&bytes[start..end]).into_owned();
-            caller.data_mut().output.push_str(&text);
-        },
-    );
-
-    wrap!(
-        linker,
-        "println_str",
-        |mut caller: Caller<'_, HostState>, ptr: i32, len: i32| {
-            let memory = match caller.get_export("memory") {
-                Some(Extern::Memory(memory)) => memory,
-                _ => panic!("module did not export its memory"),
-            };
-            let bytes = memory.data(&caller);
-            let start = (ptr as usize).min(bytes.len());
-            let end = start.saturating_add(len as usize).min(bytes.len());
-            let text = String::from_utf8_lossy(&bytes[start..end]).into_owned();
-            caller.data_mut().output.push_str(&text);
-            caller.data_mut().output.push('\n');
-        },
-    );
+    // Mirrors the signature codegen emits for a text import since RFC 0009: one
+    // pointer to NUL-terminated bytes. A literal in the data section is stored
+    // terminated, and a host builtin returns a pointer to a terminated buffer, so
+    // both arrive in this shape - which is why these reuse `decode_c_string` and
+    // the `print_str`/`print_cstr` pair they replace no longer exists.
+    wrap!(linker, "print_text", print_cstr);
+    wrap!(linker, "println_text", println_cstr);
 
     // The integer forms take a single value, not a (ptr, len) pair.
     wrap!(
@@ -216,17 +347,22 @@ fn run_with_answers(source: &str, answers: HostAnswers) -> String {
     );
 
     // A string the host produced is passed as a bare pointer to a
-    // NUL-terminated buffer, so these read to the terminator.
-    wrap!(linker, "print_cstr", print_cstr);
-    wrap!(linker, "println_cstr", println_cstr);
+    // NUL-terminated buffer, exactly as the literals above are, so
+    // `print_text` covers both and there is no separate `print_cstr` to
+    // register - codegen stopped emitting that name when the two collapsed.
 
     // The AI builtins return a host string. Registering them here lets the
     // tests below drive a program that uses them without depending on the
     // Node runtime.
+    //
+    // One pointer, not two: since RFC 0009 every text import takes a pointer to
+    // NUL-terminated bytes, and these are no more of an exception than `keccak`
+    // is. The two arities used to differ here, and the test host had to track
+    // which was which.
     wrap!(
         linker,
         "ai_generate",
-        |mut caller: Caller<'_, HostState>, _ptr: i32, _len: i32| {
+        |mut caller: Caller<'_, HostState>, _ptr: i32| {
             let text = caller.data().answers.generation.clone();
             write_host_string(&mut caller, &text)
         },
@@ -234,7 +370,7 @@ fn run_with_answers(source: &str, answers: HostAnswers) -> String {
     wrap!(
         linker,
         "ai_classify",
-        |mut caller: Caller<'_, HostState>, _ptr: i32, _len: i32| {
+        |mut caller: Caller<'_, HostState>, _ptr: i32| {
             let text = caller.data().answers.classification.clone();
             write_host_string(&mut caller, &text)
         },
@@ -259,44 +395,23 @@ fn run_with_answers(source: &str, answers: HostAnswers) -> String {
         (end - ptr as usize) as i32
     },);
 
-    // Text equality, as codegen declares it: two (ptr, len) pairs.
+    // Text equality, as codegen declares it since RFC 0009: two pointers to
+    // NUL-terminated strings, rather than four values as two `(ptr, len)` pairs.
+    // The `a_len != b_len` short-circuit went with the lengths - finding the end of
+    // each buffer is what the scan does anyway - and the out-of-range `read`
+    // helper with it, since a NUL scan is bounded by the memory it is scanning.
     wrap!(linker, "string_eq", |caller: Caller<'_, HostState>,
                                 a_ptr: i32,
-                                a_len: i32,
-                                b_ptr: i32,
-                                b_len: i32|
+                                b_ptr: i32|
      -> i32 {
-        if a_len != b_len {
-            return 0;
-        }
-        let memory = match caller.get_export("memory") {
-            Some(Extern::Memory(memory)) => memory,
-            _ => panic!("module did not export its memory"),
-        };
-        let bytes = memory.data(&caller);
-        let read = |ptr: i32, len: i32| -> Option<&[u8]> {
-            let start = (ptr.max(0) as usize).min(bytes.len());
-            let end = start.saturating_add(len.max(0) as usize);
-            bytes.get(start..end.min(bytes.len()))
-        };
-        match (read(a_ptr, a_len), read(b_ptr, b_len)) {
-            (Some(a), Some(b)) => i32::from(a == b),
-            _ => 0,
-        }
+        i32::from(decode_c_string(&caller, a_ptr) == decode_c_string(&caller, b_ptr))
     },);
 
     let instance = linker
         .instantiate_and_start(&mut store, &module)
         .expect("module should instantiate against the provided imports");
 
-    instance
-        .get_typed_func::<(), i32>(&store, "main")
-        .expect("module should export main")
-        .call(&mut store, ())
-        .expect("main should run to completion");
-
-    let captured = store.data().output.clone();
-    captured
+    (store, instance)
 }
 
 #[test]
@@ -307,6 +422,57 @@ fn prints_string_literals() {
         }
         "#);
     assert_eq!(output, "hello");
+}
+
+#[test]
+fn division_prints_as_a_number() {
+    // `check_expr` has always known a division is an `Int`; `infer_type_in` did
+    // not, and lowering asks the latter to choose between the number and the
+    // text import. `Unknown` fell through to text, so the quotient was handed
+    // to `println_text` as an address and the line came out empty — a valid
+    // module printing the wrong thing, which no amount of validation would
+    // have found. Both spellings, because the direct one is what a person
+    // writes and the variable one is what the two disagree about: the operand
+    // is the same either way, and only the expression's own arm was missing.
+    let output = run(r#"
+        fn main {
+            println(10 / 2)
+        }
+        "#);
+    assert_eq!(
+        output, "5\n",
+        "a division printed directly should be its quotient"
+    );
+
+    let output = run(r#"
+        fn main {
+            let a = 10
+            let b = 2
+            let quotient = a / b
+            println(quotient)
+        }
+        "#);
+    assert_eq!(
+        output, "5\n",
+        "a division bound to a name should be its quotient"
+    );
+}
+
+#[test]
+fn match_result_prints_as_a_number() {
+    // The same shape as the division above, one arm further along: a `match` was
+    // not in `infer_type_in` either, so `println(match …)` chose the text import
+    // for an integer. The arm bodies decide the type, and they agree here.
+    let output = run(r#"
+        fn main {
+            let x = 1
+            println(match x {
+                1 => 10
+                _ => 20
+            })
+        }
+        "#);
+    assert_eq!(output, "10\n");
 }
 
 #[test]
@@ -477,6 +643,144 @@ fn if_else_takes_the_else_branch() {
 }
 
 #[test]
+fn a_value_call_in_an_if_body_leaves_nothing_behind() {
+    // The regression for a value left on the operand stack by an expression
+    // statement. An `if` is a bare `if` with no result type, so its body has to
+    // leave the stack exactly as it found it, and an expression statement is
+    // the one statement that pushes a value nobody consumes.
+    //
+    // A call is the case that looks harmless and is not: every generated
+    // function is `(result i32)`, so a function with no `return` still hands
+    // back lowering's `i32.const 0`, and the call leaves that on the stack.
+    // The module then failed validation with "expected 0 elements on the stack
+    // for fallthru", which is a compile-time shape of failure that only
+    // appeared when the module was instantiated.
+    let output = run(r#"
+        fn log(n) {
+            println(n)
+        }
+        fn main {
+            if 1 == 1 {
+                log(1)
+            }
+            println(7)
+        }
+        "#);
+    assert_eq!(output, "1\n7\n");
+}
+
+#[test]
+fn an_arithmetic_expression_statement_in_an_if_body_leaves_nothing_behind() {
+    // The same failure without a call: `1 + 2` is an expression, the parser
+    // accepts one as a statement, and lowering pushed it and walked away.
+    let output = run(r#"
+        fn main {
+            if 1 == 1 {
+                1 + 2
+            }
+            println(7)
+        }
+        "#);
+    assert_eq!(output, "7\n");
+}
+
+#[test]
+fn a_match_expression_statement_in_an_if_body_leaves_nothing_behind() {
+    // A `match` is an expression, and lowering ends it by loading the result
+    // out of its temporary — so as a statement it leaves a value the same way
+    // an arithmetic one does.
+    let output = run(r#"
+        fn main {
+            let x = 1
+            if 1 == 1 {
+                match x {
+                    1 => 10
+                    _ => 20
+                }
+            }
+            println(7)
+        }
+        "#);
+    assert_eq!(output, "7\n");
+}
+
+#[test]
+fn an_else_branch_drops_the_value_it_leaves() {
+    // The `else` half is a separate `end` with the same rule, so it needs its
+    // own case rather than being covered by the `if`. The leaking expression
+    // comes first so the branch's `end` has to find it and discard it, and the
+    // `println` after it is what shows the branch was the one taken.
+    let output = run(r#"
+        fn main {
+            if 1 == 2 {
+                println(1)
+            } else {
+                1 + 2
+                println(2)
+            }
+            println(7)
+        }
+        "#);
+    assert_eq!(output, "2\n7\n");
+}
+
+#[test]
+fn a_void_call_in_an_if_body_is_not_given_an_extra_drop() {
+    // The other half of the fix, and the case an unconditional `drop` would
+    // break. `println` is a host import with no result, so nothing is on the
+    // stack after it and a `drop` there would be a new validation error where
+    // there was a working program. `leaves_value` is what keeps them apart.
+    let output = run(r#"
+        fn main {
+            if 1 == 1 {
+                println(1)
+            } else {
+                println(2)
+            }
+        }
+        "#);
+    assert_eq!(output, "1\n");
+}
+
+#[test]
+fn an_if_nested_in_a_while_body_drops_the_value() {
+    // The combination that made this visible: a leak at the top level of a
+    // function is tolerated by `return`, and one directly in a `while` body is
+    // discarded by the back edge — but the `if` inside the loop has its own
+    // `end`, and that is where the validator counted the extra operand.
+    let output = run(r#"
+        fn main {
+            let i = 0
+            while i < 2 {
+                if i == 1 {
+                    1 + 2
+                }
+                i = i + 1
+            }
+            println(7)
+        }
+        "#);
+    assert_eq!(output, "7\n");
+}
+
+#[test]
+fn a_nested_if_inside_an_if_body_drops_both_values() {
+    // Two `end`s, each needing an empty stack, and a drop at each level.
+    let output = run(r#"
+        fn main {
+            if 1 == 1 {
+                if 1 == 1 {
+                    1 + 2
+                }
+                3 + 4
+            }
+            println(7)
+        }
+        "#);
+    assert_eq!(output, "7\n");
+}
+
+#[test]
 fn while_loop_runs_to_completion_and_mutates_state() {
     let output = run(r#"
         fn main {
@@ -589,25 +893,37 @@ fn a_host_string_and_a_literal_string_use_different_imports() {
 }
 
 #[test]
-fn a_host_string_cannot_be_concatenated() {
-    // There is no length to concatenate with, so this has to be a diagnostic
-    // rather than a module that reads past the end of the buffer.
-    let err = astrixa::pipeline::compile_to_wat(
+fn text_cannot_be_concatenated() {
+    // Concatenation is refused, and it has to be a diagnostic rather than a module
+    // that reads past the end of a buffer.
+    //
+    // The message changed with RFC 0009 and the reason is worth keeping: it used to
+    // be specific to a host string, because only a host string lacked a
+    // compile-time length while a literal had one. There is one text type now, and
+    // neither has a length the compiler can add, so the refusal covers both and
+    // says why in terms that are still true.
+    for source in [
         r#"
         fn main {
             let answer = "prefix: " + ai.generate("hello")
             print(answer)
         }
         "#,
-        None,
-    )
-    .expect_err("concatenating a host string should not compile");
-
-    let message = err.to_string();
-    assert!(
-        message.contains("no length known at compile time"),
-        "expected a readable diagnostic, got: {message}"
-    );
+        r#"
+        fn main {
+            let answer = "a" + "b"
+            print(answer)
+        }
+        "#,
+    ] {
+        let err = astrixa::pipeline::compile_to_wat(source, None)
+            .expect_err("concatenating text should not compile");
+        let message = err.to_string();
+        assert!(
+            message.contains("concatenation is not implemented"),
+            "expected a readable diagnostic, got: {message}"
+        );
+    }
 }
 
 #[test]
@@ -809,24 +1125,96 @@ fn string_concatenation_is_rejected() {
 }
 
 #[test]
-fn len_of_a_string_literal_is_rejected() {
-    // `len` takes a single pointer and reads to the NUL terminator, but a
-    // literal arrives as a (ptr, len) pair with no terminator. This used to
-    // compile to a module that printed an empty line where the length belonged.
-    let err = astrixa::pipeline::compile_to_wat(
-        r#"
+fn len_of_a_string_literal_is_the_length_of_the_text() {
+    // This was a compile error, and the reason it was an error is the whole of
+    // RFC 0009: `len` takes a single pointer and reads to the NUL terminator, but
+    // a literal used to arrive as a `(ptr, len)` pair with no terminator, so the
+    // two did not line up. Before the diagnostic was added it compiled to a module
+    // that printed an empty line where the length belonged.
+    //
+    // A literal is stored NUL-terminated now, so `len` reads it the same way it
+    // reads a host string. Asserted by running it, because the failure mode this
+    // test was written for was a module that assembled and printed the wrong
+    // number.
+    let output = run(r#"
         fn main {
             println(len("hello"))
         }
-        "#,
-        None,
-    )
-    .expect_err("len of a string literal should not compile");
+    "#);
+    assert_eq!(output, "5\n", "`len(\"hello\")` should be 5");
+}
 
-    let message = err.to_string();
-    assert!(
-        message.contains("does not accept a string literal"),
-        "expected a readable diagnostic, got: {message}"
+#[test]
+fn len_measures_a_host_string_by_reading_to_its_terminator() {
+    // The counterpart to the test above, and the one that says a literal and a
+    // host string are the same shape: `len` reads to the NUL in both cases.
+    //
+    // Both texts are spelled out here rather than compared to each other, because
+    // the host's answer is whatever `HostAnswers` holds and a test that assumed it
+    // would measure the wrong thing - it did, once, and reported a disagreement
+    // between two different strings rather than a bug.
+    assert_eq!(
+        run(r#"
+            fn main {
+                println(len("hello"))
+            }
+        "#),
+        "5\n"
+    );
+    assert_eq!(
+        run(r#"
+            fn main {
+                let s = ai.generate("hello")
+                println(len(s))
+            }
+        "#),
+        format!("{}\n", "a generated answer".len()),
+        "`len` of a host string should be the length of the text the host returned"
+    );
+}
+
+#[test]
+fn a_bound_literal_does_not_borrow_the_next_one_s_pointer() {
+    // The regression test for the bug RFC 0009 was written to close, and the only
+    // one that could have caught it.
+    //
+    // `let a = "one"` compiled, was reported as a success, and printed `two`: a
+    // literal was a `(ptr, len)` pair, a local held one value, so `local.set`
+    // stored the length and left the pointer on the operand stack for the next
+    // string operation to pick up. Every module involved validated, which is why
+    // `string_locals.rs` asserting that a program *compiles* would not have found
+    // it — this runs the program and checks what it prints.
+    //
+    // The second binding is the whole point. With one literal the leftover pointer
+    // is the right one, and it takes a second binding to move it.
+    let output = run(r#"
+        fn main {
+            let a = "one"
+            let b = "two"
+            println(a)
+        }
+        "#);
+    assert_eq!(
+        output, "one\n",
+        "`a` should still hold `one` after `b` was declared"
+    );
+}
+
+#[test]
+fn a_literal_survives_a_call_between_the_binding_and_the_print() {
+    // The other way the old bug showed up: the pointer left on the stack was
+    // disturbed by anything that pushed in between, which turned the module
+    // invalid rather than wrong. Both shapes come from the same cause.
+    let output = run(r#"
+        fn main {
+            let a = "one"
+            println(42)
+            println(a)
+        }
+        "#);
+    assert_eq!(
+        output, "42\none\n",
+        "the literal should survive an intervening call"
     );
 }
 
@@ -1556,9 +1944,10 @@ fn an_array_can_be_filled_and_read_back_in_loops() {
 
 #[test]
 fn an_empty_array_allocates_without_disturbing_its_neighbours() {
-    // Deliberately not reading `a[0]`. There are no bounds checks, so that read
-    // would be out of bounds and its value would be whatever happens to be in
-    // memory - a test that depended on it would be asserting on a coincidence.
+    // Deliberately not reading `a[0]`. An empty array has no element zero, so
+    // that read is out of bounds - and it is now a trap rather than whatever
+    // happened to be in memory. A test that depended on the old value would have
+    // been asserting on a coincidence.
     let output = run(r#"
         fn main {
             let before = [1, 2, 3]
@@ -1570,6 +1959,125 @@ fn an_empty_array_allocates_without_disturbing_its_neighbours() {
         "#);
 
     assert_eq!(output, "1\n7\n");
+}
+
+// ------------------------------------------------------------- bounds checks
+
+#[test]
+fn the_first_and_the_last_index_are_in_range() {
+    // Both ends, both directions. A check spelled `index > len` admits the last
+    // element and refuses nothing useful, one spelled `index >= len + 1` refuses
+    // nothing at all, and an off-by-one in the address arithmetic reads the
+    // header instead of the first element - which is why the middle element is
+    // printed too, to show the ends are not being answered by something else.
+    let output = run(r#"
+        fn main {
+            let a = [10, 20, 30]
+            a[0] = 11
+            a[2] = 33
+            println(a[0])
+            println(a[1])
+            println(a[2])
+        }
+        "#);
+
+    assert_eq!(output, "11\n20\n33\n");
+}
+
+#[test]
+fn reading_at_the_array_length_traps() {
+    // `a[3]` on a three-element array. The address it would compute - base + 4 +
+    // 3 * 4 - is a real address inside the module's memory, so without the check
+    // this reads whatever happens to be there and prints it: in this program
+    // nothing has been allocated after `a`, so the answer is `0` - an answer
+    // rather than a failure. The output before the read is kept to show the trap
+    // came from the read and not from anything earlier.
+    let source = r#"
+        fn main {
+            let a = [1, 2, 3]
+            println(a[0])
+            println(a[3])
+        }
+        "#;
+
+    let outcome = run_program(source, HostAnswers::default()).expect_trap(source);
+    assert_eq!(outcome.output, "1\n", "only the in-range read should print");
+}
+
+#[test]
+fn writing_at_the_array_length_traps_and_the_neighbour_is_untouched() {
+    // The same index, on the other side. `a[3] = v` would land on the first word
+    // past `a`, which is `b`'s length header: a store that succeeds and
+    // corrupts a neighbouring array, silently. So the assertion is not only that
+    // the program stopped, but that `b` still reads exactly what the literal
+    // put there and that the rejected value reached no memory at all.
+    let source = r#"
+        fn main {
+            let a = [1, 2, 3]
+            let b = [7, 8, 9]
+            a[3] = 999999
+        }
+        "#;
+
+    let outcome = run_program(source, HostAnswers::default()).expect_trap(source);
+    let memory = words(&outcome.memory);
+
+    assert!(
+        find_words(&memory, &[3, 7, 8, 9]).is_some(),
+        "the neighbouring array should still be a length of 3 followed by 7, 8, 9:\n{memory:?}"
+    );
+    assert!(
+        !memory.contains(&999999),
+        "the rejected write should not have landed anywhere in memory:\n{memory:?}"
+    );
+}
+
+#[test]
+fn reading_a_negative_index_traps() {
+    // Without the check `a[-1]` computes base + 4 + (-1 * 4) = base, so it reads
+    // the array's own length word and prints `3` - an answer, not a failure.
+    let source = r#"
+        fn main {
+            let a = [1, 2, 3]
+            println(a[-1])
+        }
+        "#;
+
+    let outcome = run_program(source, HostAnswers::default()).expect_trap(source);
+    assert_eq!(
+        outcome.output, "",
+        "a rejected read should print nothing at all"
+    );
+}
+
+#[test]
+fn writing_a_negative_index_traps_and_writes_nothing() {
+    // The write form of the same index. `-1` targets the length header, so the
+    // check has to fire before the address exists: the assertion that the value
+    // appears nowhere in memory is what says it never did.
+    let source = r#"
+        fn main {
+            let a = [1, 2, 3]
+            println(a[0])
+            a[-1] = 999999
+        }
+        "#;
+
+    let outcome = run_program(source, HostAnswers::default()).expect_trap(source);
+    assert_eq!(
+        outcome.output, "1\n",
+        "only the read before the write should print"
+    );
+
+    let memory = words(&outcome.memory);
+    assert!(
+        find_words(&memory, &[3, 1, 2, 3]).is_some(),
+        "the array should still be a length of 3 followed by 1, 2, 3:\n{memory:?}"
+    );
+    assert!(
+        !memory.contains(&999999),
+        "the rejected write should not have landed anywhere in memory:\n{memory:?}"
+    );
 }
 
 #[test]
@@ -1746,6 +2254,77 @@ fn the_heap_starts_after_the_string_literals() {
 }
 
 #[test]
+fn a_program_whose_literals_exceed_one_page_still_runs() {
+    // The data segment has to fit the bounds the module declares for its own
+    // memory. It used to declare exactly one page no matter how large the data
+    // section grew, so a program with more than 64KiB of literals failed at
+    // instantiation with `out of bounds memory access` - before `main` ran, so
+    // nothing printed and no wrong answer was possible, only a program that
+    // would not start.
+    //
+    // Two long literals that differ only at the end: a layout that dropped,
+    // truncated, or overlapped either one shows up as the wrong answer, not as
+    // a crash.
+    let big = "y".repeat(70000);
+    let near_miss = format!("{}z", "y".repeat(69999));
+    let output = run(&format!(
+        r#"
+        fn main {{
+            let s = "{big}"
+            println(len(s))
+            if s == "{big}" {{
+                println("literal intact")
+            }} else {{
+                println("literal wrong")
+            }}
+            if s == "{near_miss}" {{
+                println("collision")
+            }} else {{
+                println("distinct")
+            }}
+        }}
+        "#
+    ));
+
+    assert_eq!(output, "70000\nliteral intact\ndistinct\n");
+}
+
+#[test]
+fn a_host_string_is_not_written_over_a_literal_past_the_first_page() {
+    // The two allocators share one linear memory: the module's bump allocator
+    // owns the low addresses and the host hands out strings at the end of
+    // memory. A *fixed* host offset would be inside the data section as soon as
+    // the data grew past it, so the host's answer would overwrite the middle of
+    // a literal - and `println(s)` would print the host's text where the
+    // literal's bytes belonged.
+    //
+    // The host call comes first so its write is the first thing that could
+    // land wrongly, then the whole literal is printed and compared byte for
+    // byte.
+    let answer = "host answer";
+    let big = "y".repeat(70000);
+    let source = format!(
+        r#"
+        fn main {{
+            let g = ai.generate("hi")
+            let s = "{big}"
+            println(s)
+            println(len(g))
+        }}
+        "#
+    );
+    let output = run_with_answers(
+        &source,
+        HostAnswers {
+            generation: answer.to_string(),
+            classification: "positive".to_string(),
+        },
+    );
+
+    assert_eq!(output, format!("{big}\n{}\n", answer.len()));
+}
+
+#[test]
 fn indexing_a_non_array_is_rejected() {
     let err = astrixa::pipeline::compile_to_wat("fn main { let x = 1\nx[0] }", None)
         .expect_err("an integer has nothing to index");
@@ -1765,15 +2344,16 @@ fn indexing_with_a_non_integer_is_rejected() {
 }
 
 #[test]
-fn an_array_of_non_integers_is_rejected() {
-    // A string is a (ptr, len) pair and a slot holds one value, so there is no
-    // representation for text in an array yet. Saying so is better than silently
-    // storing half a string.
+fn a_literal_that_mixes_integers_and_text_is_rejected() {
+    // RFC 0010 gave an array an element type, and text is one of the two it may
+    // hold. What is refused is the *mix*, reported where the literal is written:
+    // an array has one element type, and `[1, "two"]` declares two.
     let err = astrixa::pipeline::compile_to_wat("fn main { let a = [1, \"two\"] }", None)
-        .expect_err("array elements are integers");
+        .expect_err("an array holds one element type");
 
     assert!(
-        err.to_string().contains("array elements must be integers"),
+        err.to_string()
+            .contains("array elements must all be the same type"),
         "got: {err}"
     );
 }
@@ -1784,7 +2364,8 @@ fn a_nested_array_literal_is_rejected() {
         .expect_err("arrays of arrays are not implemented");
 
     assert!(
-        err.to_string().contains("array elements must be integers"),
+        err.to_string()
+            .contains("array elements must be integers or text, found Array"),
         "got: {err}"
     );
 }
@@ -2051,4 +2632,299 @@ fn a_program_whose_later_statements_are_unreachable_is_still_parsed() {
         "#);
 
     assert_eq!(output, "first\nsecond\n");
+}
+
+// ------------------------------------------- host/module allocator coordination
+//
+// The host writes strings (`ai.generate`, `ai.classify`, ...) into the
+// module's linear memory, and the module allocates arrays and records out of
+// the same memory. Two separate bump cursors over one region is the H1
+// overlap: the host's cursor started at the end of memory while the module's
+// `$heap` started after the static data and grew upward, so enough module
+// allocations walked the heap into the host's region and overwrote live host
+// strings, which then printed as empty text. The fix is one authority: the
+// module exports its `__alloc` and the host asks it for every block. These
+// tests pin that down from both sides, and the legacy-placement test proves
+// the old cursor is the one that corrupted.
+
+#[test]
+fn host_string_survives_a_forest_of_module_allocations() {
+    // The reported sequence, step for step: `ai.generate("hello")` writes a
+    // host string, enough array allocations follow to grow the module heap
+    // past the end of the first page - where the old host cursor placed that
+    // string - and only then is the string read back. 12000 arrays of three
+    // elements is 192KiB, so the heap crosses 64KiB several times over.
+    //
+    // `keep` is the module-side witness in the same run: if the shared
+    // allocator broke the module's own allocations while sparing the host
+    // string, the final line would be wrong instead of the first.
+    let output = run(r#"
+        fn main {
+            let h = ai.generate("hello")
+            let keep = [0]
+            for i in 0..12000 {
+                let v = [i, i + 1, i + 2]
+                keep[0] = v[0]
+            }
+            println(h)
+            println(keep[0])
+        }
+        "#);
+
+    assert_eq!(
+        output, "a generated answer\n11999\n",
+        "the host string must survive the module heap growing past where the \
+         old host cursor placed it"
+    );
+}
+
+#[test]
+fn host_string_is_byte_for_byte_intact_after_module_allocations() {
+    // The same run, but the host string is measured rather than merely
+    // printed: `len` counts bytes to the first NUL, so an interior overwrite
+    // changes it even when the visible prefix still reads correctly, and the
+    // equality scans every byte up to the terminator. A print alone could pass
+    // on a string whose tail was clobbered past the first difference a human
+    // would notice.
+    let output = run(r#"
+        fn main {
+            let h = ai.generate("hello")
+            let keep = [0]
+            for i in 0..12000 {
+                let v = [i, i + 1, i + 2]
+                keep[0] = v[0]
+            }
+            println(len(h))
+            if h == "a generated answer" {
+                println("intact")
+            } else {
+                println("corrupt")
+            }
+            println(keep[0])
+        }
+        "#);
+
+    assert_eq!(output, "18\nintact\n11999\n");
+}
+
+#[test]
+fn legacy_end_of_memory_placement_corrupts_host_strings() {
+    // The other half of the proof: the same program under the pre-fix
+    // placement - host strings at the end of linear memory, module heap
+    // growing up from the static data - is exactly the bug these tests exist
+    // to catch. The host string does not survive; the module's own array does,
+    // because the overlap ran one way (the module heap walked into the host's
+    // region, not the reverse).
+    //
+    // If this ever starts passing, either the corruption moved or the program
+    // stopped allocating: either way the shared-allocator tests above have
+    // stopped proving anything about the bug they were written for.
+    let outcome = run_program_with_alloc(
+        r#"
+        fn main {
+            let h = ai.generate("hello")
+            let keep = [0]
+            for i in 0..12000 {
+                let v = [i, i + 1, i + 2]
+                keep[0] = v[0]
+            }
+            println(h)
+            println(keep[0])
+        }
+        "#,
+        HostAnswers::default(),
+        HostAlloc::LegacyEndOfMemory,
+    )
+    .expect_success("the legacy placement corrupts the string, it does not trap");
+
+    let mut lines = outcome.lines();
+    let first = lines.next().unwrap_or("");
+    assert_ne!(
+        first, "a generated answer",
+        "the legacy end-of-memory cursor was expected to corrupt the host string \
+         as the module heap grew past it, but the string came back intact"
+    );
+    assert_eq!(
+        outcome.lines().last(),
+        Some("11999"),
+        "the module's own array should be unaffected: the overlap ran from the \
+         module heap into the host region, not the other way"
+    );
+}
+
+#[test]
+fn module_allocations_are_not_disturbed_by_host_strings() {
+    // The direction the reported bug did *not* run, pinned anyway: arrays
+    // allocated before, between and after two host strings. With one shared
+    // cursor every region is disjoint by construction; this test is what
+    // notices if a future "optimisation" gives the host its own cursor back
+    // and the two start interleaving.
+    let output = run(r#"
+        fn main {
+            let a = [11, 22, 33]
+            let h1 = ai.generate("one")
+            let b = [44, 55, 66]
+            let h2 = ai.classify("two")
+            println(a[0] + a[1] + a[2])
+            println(b[0] + b[1] + b[2])
+            println(h1)
+            println(h2)
+        }
+        "#);
+
+    assert_eq!(output, "66\n165\na generated answer\npositive\n");
+}
+
+#[test]
+fn every_module_exports_the_shared_allocator() {
+    // The export is the ABI the hosts rely on. A module without it can only be
+    // served by the legacy end-of-memory cursor, which is precisely the
+    // placement that corrupts - so its absence has to be a loud failure here,
+    // not a silent fallback in a test harness.
+    let (store, instance) = instantiate(
+        "fn main {\n  println(0)\n}\n",
+        HostAnswers::default(),
+        HostAlloc::Shared,
+    );
+    instance
+        .get_typed_func::<i32, i32>(&store, "__alloc")
+        .expect("every compiled module exports __alloc, the one heap allocator");
+}
+
+#[test]
+fn alloc_hands_out_aligned_disjoint_blocks_that_keep_their_contents() {
+    // The allocator's contract, driven directly rather than through a program:
+    // every block is 4-byte aligned, no block overlaps an earlier one, no
+    // block lands inside the static data ("floor\0" is 6 bytes, so the heap
+    // starts at 8), and a byte written into a block is still there after every
+    // later allocation. The last part is the overlap property in its purest
+    // form: corruption of an earlier block by a later one is exactly the H1
+    // shape, with the host/module distinction removed.
+    let (mut store, instance) = instantiate(
+        "fn main {\n  println(\"floor\")\n}\n",
+        HostAnswers::default(),
+        HostAlloc::Shared,
+    );
+    let alloc = instance
+        .get_typed_func::<i32, i32>(&store, "__alloc")
+        .expect("module should export __alloc");
+    let memory = match instance.get_export(&store, "memory") {
+        Some(Extern::Memory(memory)) => memory,
+        _ => panic!("module did not export its memory"),
+    };
+
+    let sizes = [1usize, 2, 3, 4, 5, 7, 8, 13, 16, 64, 100, 1000];
+    let mut regions: Vec<(usize, usize, usize)> = Vec::new(); // (ptr, end, size)
+
+    for (index, &size) in sizes.iter().enumerate() {
+        let ptr = alloc
+            .call(&mut store, size as i32)
+            .expect("__alloc should hand out every reasonable size") as usize;
+
+        assert_eq!(ptr % 4, 0, "size {size} came back unaligned at {ptr}");
+        assert!(
+            ptr >= 8,
+            "a block at {ptr} would overlap the static data section"
+        );
+        assert!(
+            regions.iter().all(|&(_, end, _)| ptr >= end),
+            "a block at {ptr} (size {size}) overlaps an earlier allocation"
+        );
+
+        // Fill the block with a pattern derived from its index, so a later
+        // block that overwrote it could not coincidentally match.
+        let bytes = memory.data_mut(&mut store);
+        for (offset, byte) in bytes[ptr..ptr + size].iter_mut().enumerate() {
+            *byte = ((index * 37 + offset) % 251) as u8;
+        }
+        regions.push((ptr, ptr + size, size));
+    }
+
+    // Every earlier pattern is still exactly where it was written.
+    let bytes = memory.data(&store);
+    for (index, &(ptr, end, size)) in regions.iter().enumerate() {
+        for (offset, byte) in bytes[ptr..end].iter().enumerate() {
+            assert_eq!(
+                *byte,
+                ((index * 37 + offset) % 251) as u8,
+                "block {index} (at {ptr}, size {size}) was disturbed by a later allocation"
+            );
+        }
+    }
+}
+
+#[test]
+fn alloc_crosses_page_boundaries_without_gaps_or_overlaps() {
+    // 2000 blocks of 50 bytes - each rounded to 52 - is 104KiB, past the
+    // initial 64KiB page, so `memory.grow` fires inside the allocator while
+    // the test holds pointers into the region below it. Growth must extend the
+    // same linear memory: every earlier block stays readable, every later
+    // block lands above it, and the views the test took after growth see the
+    // same bytes the ones before growth wrote.
+    let (mut store, instance) = instantiate(
+        "fn main {\n  println(0)\n}\n",
+        HostAnswers::default(),
+        HostAlloc::Shared,
+    );
+    let alloc = instance
+        .get_typed_func::<i32, i32>(&store, "__alloc")
+        .expect("module should export __alloc");
+    let memory = match instance.get_export(&store, "memory") {
+        Some(Extern::Memory(memory)) => memory,
+        _ => panic!("module did not export its memory"),
+    };
+
+    let mut first_bytes: Vec<(usize, u8)> = Vec::new();
+    for i in 0..2000 {
+        let ptr = alloc
+            .call(&mut store, 50)
+            .expect("50 bytes is a small request") as usize;
+        assert_eq!(ptr % 4, 0, "allocation {i} came back unaligned at {ptr}");
+        if let Some(&(previous_ptr, _)) = first_bytes.last() {
+            assert!(
+                ptr > previous_ptr,
+                "allocation {i} at {ptr} did not follow the previous allocation \
+                 at {previous_ptr}"
+            );
+        }
+        let marker = (i % 251) as u8;
+        memory.data_mut(&mut store)[ptr] = marker;
+        first_bytes.push((ptr, marker));
+    }
+
+    assert!(
+        memory.data(&store).len() > 65536,
+        "104KiB of allocations should have grown memory past one page"
+    );
+    let bytes = memory.data(&store);
+    for (i, &(ptr, marker)) in first_bytes.iter().enumerate() {
+        assert_eq!(
+            bytes[ptr], marker,
+            "block {i} lost its contents after later allocations and growth"
+        );
+    }
+}
+
+#[test]
+fn alloc_refuses_a_size_that_would_overflow_rather_than_wrapping() {
+    // The rounding guard at the top of `__alloc`. Without it, `n + 3` wraps,
+    // the mask rounds the wreckage down to a small block, and the caller is
+    // handed a pointer into live data - a silent overlap rather than a
+    // failure. Both spellings of "too big": the largest i32, and a negative
+    // one, which is an equally huge unsigned size.
+    let (mut store, instance) = instantiate(
+        "fn main {\n  println(0)\n}\n",
+        HostAnswers::default(),
+        HostAlloc::Shared,
+    );
+    let alloc = instance
+        .get_typed_func::<i32, i32>(&store, "__alloc")
+        .expect("module should export __alloc");
+
+    for size in [i32::MAX, -1] {
+        assert!(
+            alloc.call(&mut store, size).is_err(),
+            "__alloc({size}) should trap, not hand back a wrapped-around pointer"
+        );
+    }
 }

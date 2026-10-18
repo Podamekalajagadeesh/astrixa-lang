@@ -1,7 +1,8 @@
-use crate::ast::{Expr, ExprKind, Module, Span, Stmt, StmtKind};
+use crate::ast::{Expr, ExprKind, MatchArm, Module, Param, Span, Stmt, StmtKind};
 use crate::error::{CompileError, ErrorKind};
 use crate::lexer::Lexer;
 use crate::parser::Parser;
+use crate::types::Type;
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
@@ -155,6 +156,11 @@ impl ModuleLoader {
         let mut names = Vec::new();
         let mut seen: Vec<String> = Vec::new();
 
+        // Every struct a module declares, under its own bare name, so the
+        // importing program can be told which of its annotations name one.
+        let mut structs: std::collections::HashMap<String, Vec<String>> =
+            std::collections::HashMap::new();
+
         for stmt in stmts {
             if let StmtKind::Import(name) = &stmt.kind {
                 // The entry point's own import, at the line it is written on. A
@@ -169,6 +175,7 @@ impl ModuleLoader {
                     &mut private,
                     &mut private_owners,
                     &mut seen,
+                    &mut structs,
                 )?;
                 names.push(name.clone());
             }
@@ -183,6 +190,7 @@ impl ModuleLoader {
             functions,
             private: private_owners,
             modules: names,
+            structs,
         })
     }
 
@@ -196,6 +204,7 @@ impl ModuleLoader {
         private: &mut Vec<Stmt>,
         private_owners: &mut std::collections::HashMap<String, String>,
         seen: &mut Vec<String>,
+        structs: &mut std::collections::HashMap<String, Vec<String>>,
     ) -> Result<(), CompileError> {
         if seen.iter().any(|n| n == name) {
             // Already expanded. Returning quietly is what makes a diamond
@@ -206,6 +215,16 @@ impl ModuleLoader {
 
         let module = self.load_module(name, span)?.clone();
 
+        // A module's own source is written in its own world: `Point` in a
+        // signature, an annotation, or a record literal means the `Point` this
+        // module declares. The checker only has the qualified `shapes.Point`,
+        // so the rewrite belongs to the module rather than to whoever imports
+        // it. Walking the whole statement list at once — rather than patching
+        // params and returns where they are read below — is what reaches a
+        // record literal inside a body, a `let` annotation, and every nested
+        // expression, with one rule and one place for it.
+        let module = rewrite_local_struct_names_in_module(module)?;
+
         // A module may import further modules, and they are prefixed with their
         // own name so `a.b.fn` is reachable from the importing file.
         //
@@ -215,7 +234,62 @@ impl ModuleLoader {
         // different line from the `import a` in the entry point.
         for stmt in &module.statements {
             if let StmtKind::Import(nested) = &stmt.kind {
-                self.resolve_one(nested, stmt.span, exported, private, private_owners, seen)?;
+                self.resolve_one(
+                    nested,
+                    stmt.span,
+                    exported,
+                    private,
+                    private_owners,
+                    seen,
+                    structs,
+                )?;
+            }
+        }
+
+        // A struct a module declares is a fact about that module, so it is
+        // registered under the module's own name here rather than being left for
+        // the importing program to find. The name is recorded as written: the
+        // importing file has to ask for it as `module.Struct`, and that is the
+        // only spelling that reaches it, which is what keeps two modules
+        // declaring `Point` from colliding.
+        for stmt in &module.statements {
+            if let StmtKind::Struct {
+                name: struct_name,
+                fields,
+            } = &stmt.kind
+            {
+                structs
+                    .entry(name.to_string())
+                    .or_default()
+                    .push(struct_name.clone());
+
+                // A field that names another record keeps the name it was
+                // written with, and a record declared in the same module is
+                // rewritten to the module's own qualified form so that the
+                // importing program's records table sees one name for it. A
+                // field naming a primitive, or a record the module does not
+                // declare, is left alone.
+                let fields = fields
+                    .iter()
+                    .map(|(field_name, ty)| {
+                        let rewritten = match ty {
+                            Type::Record(target) if module_declares_struct(&module, target) => {
+                                Type::Record(format!("{name}.{target}"))
+                            }
+                            other => other.clone(),
+                        };
+                        (field_name.clone(), rewritten)
+                    })
+                    .collect();
+
+                let declaration = Stmt::new(
+                    StmtKind::Struct {
+                        name: format!("{name}.{struct_name}"),
+                        fields,
+                    },
+                    stmt.span,
+                );
+                exported.push(declaration);
             }
         }
 
@@ -230,14 +304,43 @@ impl ModuleLoader {
             } = &stmt.kind
             {
                 // Carries the declared function's own span. The declaration is
-                // synthesised - only the name is rewritten - so a diagnostic
-                // about it should point at the function in the module file,
-                // which is where the user wrote it.
+                // synthesised - only the name is rewritten - so a diagnostic about
+                // it should point at the function in the module file, which is where
+                // the user wrote it.
+                //
+                // The annotation is rewritten here rather than left to
+                // `qualify_stmt` on the importing program: a module's own body is
+                // written in its own world, where `Point` means `shapes.Point`, and
+                // that rewrite belongs to the module, not to whoever imports it. It
+                // is the same reason a field that names another record is rewritten
+                // in the declaration above.
+                let rewritten_params = params
+                    .iter()
+                    .map(|param| Param {
+                        name: param.name.clone(),
+                        ty: param.ty.as_ref().map(|ty| {
+                            let rewritten = match ty {
+                                Type::Record(target) if module_declares_struct(&module, target) => {
+                                    Type::Record(format!("{name}.{target}"))
+                                }
+                                other => other.clone(),
+                            };
+                            rewritten
+                        }),
+                    })
+                    .collect();
+                let rewritten_return = return_type.as_ref().map(|ty| match ty {
+                    Type::Record(target) if module_declares_struct(&module, target) => {
+                        Type::Record(format!("{name}.{target}"))
+                    }
+                    other => other.clone(),
+                });
+
                 let declaration = Stmt::new(
                     StmtKind::Function {
                         name: format!("{name}.{fn_name}"),
-                        params: params.clone(),
-                        return_type: return_type.clone(),
+                        params: rewritten_params,
+                        return_type: rewritten_return,
                         body: body.clone(),
                         exported: *is_exported,
                     },
@@ -272,11 +375,33 @@ impl ModuleLoader {
                     }
 
                     private_owners.insert(fn_name.clone(), name.to_string());
+                    // Rewritten the same way an exported one is: a private
+                    // helper's annotation names a record of its own module too,
+                    // and leaving it bare would make the helper's own body a
+                    // type error the moment it used one.
+                    let private_params = params
+                        .iter()
+                        .map(|param| Param {
+                            name: param.name.clone(),
+                            ty: param.ty.as_ref().map(|ty| match ty {
+                                Type::Record(target) if module_declares_struct(&module, target) => {
+                                    Type::Record(format!("{name}.{target}"))
+                                }
+                                other => other.clone(),
+                            }),
+                        })
+                        .collect();
+                    let private_return = return_type.as_ref().map(|ty| match ty {
+                        Type::Record(target) if module_declares_struct(&module, target) => {
+                            Type::Record(format!("{name}.{target}"))
+                        }
+                        other => other.clone(),
+                    });
                     private.push(Stmt::new(
                         StmtKind::Function {
                             name: fn_name.clone(),
-                            params: params.clone(),
-                            return_type: return_type.clone(),
+                            params: private_params,
+                            return_type: private_return,
                             body: body.clone(),
                             exported: false,
                         },
@@ -301,6 +426,86 @@ pub struct ResolvedImports {
     pub private: std::collections::HashMap<String, String>,
     /// The module names that were imported, for diagnostics.
     pub modules: Vec<String>,
+    /// Each imported module's structs, under their own bare names.
+    ///
+    /// Used only to tell an annotation that names an imported record from one
+    /// that names nothing at all, so the two can be reported differently. The
+    /// declarations themselves are in `functions`, under `module.Struct`.
+    pub structs: std::collections::HashMap<String, Vec<String>>,
+}
+
+/// Whether `module` declares a struct called `name`.
+///
+/// Asked of the module rather than of the program, because a field's type is
+/// written in the module's own world: `Point` inside `shapes.ax` means
+/// `shapes.Point`, and the rewrite in `resolve_one` is what makes that true for
+/// the file that imports it.
+fn module_declares_struct(module: &Module, name: &str) -> bool {
+    module.statements.iter().any(
+        |stmt| matches!(&stmt.kind, StmtKind::Struct { name: declared, .. } if declared == name),
+    )
+}
+
+/// Rewrite a module's own bare struct names to their qualified form.
+///
+/// A module's source says `Point`, and the records table the checker runs
+/// against has only `shapes.Point`. Every name the module wrote — a field
+/// type, a parameter, a return type, a `let` annotation, a record literal —
+/// is rewritten here, once, so nothing downstream has to know that the two
+/// spellings are one record. A name that already carries a dot, or that the
+/// module does not declare, is left alone: the first is already qualified,
+/// and the second is either a primitive or a record from an imported module,
+/// which is the importing file's business and not this pass's.
+fn rewrite_local_struct_names_in_module(module: Module) -> Result<Module, CompileError> {
+    let mut own: Vec<&str> = Vec::new();
+    for stmt in &module.statements {
+        if let StmtKind::Struct { name, .. } = &stmt.kind {
+            own.push(name);
+        }
+    }
+    if own.is_empty() {
+        return Ok(module);
+    }
+
+    // The map `resolve_struct_name` reads: one candidate per bare name, and
+    // the qualified form is `module.bare`. The module's own structs are the
+    // only entries, so a bare name this module does not declare stays as
+    // written and reaches the checker unchanged.
+    let mut local_map: HashMap<&str, Vec<String>> = HashMap::new();
+    for bare in &own {
+        local_map
+            .entry(*bare)
+            .or_default()
+            .push(format!("{}.{}", module.name, bare));
+    }
+
+    // The empty `exported` and `local` lists mean this pass rewrites nothing
+    // but types: a call to another function in the same module is written bare
+    // and must stay bare (private helpers are registered under their bare
+    // names, and exported ones the checker resolves by the module's own
+    // context), and a `let` binding is a value name, not a type. The empty
+    // `local_structs` is the shadow list, not a rewrite target — a module
+    // declaring `Point` wants its own bare `Point` rewritten, not preserved.
+    let empty_fns: HashMap<&str, Vec<String>> = HashMap::new();
+    let empty_local: Vec<&str> = Vec::new();
+    let no_shadow: &[&str] = &[];
+
+    let mut out = Vec::with_capacity(module.statements.len());
+    for stmt in &module.statements {
+        qualify_stmt(
+            stmt,
+            &empty_fns,
+            &empty_local,
+            &local_map,
+            no_shadow,
+            &mut out,
+        )?;
+    }
+
+    Ok(Module {
+        statements: out,
+        ..module
+    })
 }
 
 impl Default for ModuleLoader {
@@ -348,13 +553,36 @@ pub fn qualify_imported_calls(
         exported.entry(bare).or_default().push(qualified.clone());
     }
 
+    // Every struct every imported module declares, under its bare name, so an
+    // annotation or a record literal that names one can be rewritten the same
+    // way a call is. A local declaration shadows it, which is the rule for a
+    // function and is the rule here too.
+    let mut imported_structs: HashMap<&str, Vec<String>> = HashMap::new();
+    for (module, names) in &resolved.structs {
+        for bare in names {
+            imported_structs
+                .entry(bare.as_str())
+                .or_default()
+                .push(format!("{module}.{bare}"));
+        }
+    }
+    let mut local_structs: Vec<&str> = Vec::new();
+    collect_local_struct_names(stmts, &mut local_structs);
+
     // The program's own functions, which shadow anything imported.
     let mut local: Vec<&str> = Vec::new();
     collect_local_function_names(stmts, &mut local);
 
     let mut out = Vec::with_capacity(stmts.len());
     for stmt in stmts {
-        qualify_stmt(stmt, &exported, &local, &mut out)?;
+        qualify_stmt(
+            stmt,
+            &exported,
+            &local,
+            &imported_structs,
+            &local_structs,
+            &mut out,
+        )?;
     }
     Ok(out)
 }
@@ -365,6 +593,48 @@ fn collect_local_function_names<'a>(stmts: &'a [Stmt], out: &mut Vec<&'a str>) {
             out.push(name);
         }
     }
+}
+
+fn collect_local_struct_names<'a>(stmts: &'a [Stmt], out: &mut Vec<&'a str>) {
+    for stmt in stmts {
+        if let StmtKind::Struct { name, .. } = &stmt.kind {
+            out.push(name);
+        }
+    }
+}
+
+/// The qualified form of a struct name, or the name as written.
+///
+/// A local declaration shadows an imported one, and a name two imported modules
+/// both declare is an error rather than a coin toss — the same two rules
+/// `resolve_qualified` applies to a function, for the same reason: a silently
+/// chosen module would make the program's meaning depend on import order.
+fn resolve_struct_name<'a>(
+    name: &'a str,
+    imported: &HashMap<&'a str, Vec<String>>,
+    local: &[&'a str],
+) -> Result<String, String> {
+    if name.contains('.') || local.contains(&name) {
+        return Ok(name.to_string());
+    }
+    let Some(candidates) = imported.get(name) else {
+        return Ok(name.to_string());
+    };
+    if candidates.len() == 1 {
+        return Ok(candidates[0].clone());
+    }
+    // Sorted before they are named: the candidate list is built by iterating
+    // the modules' `HashMap`, whose order is seeded per process, so the two
+    // modules could swap places in this message between otherwise identical
+    // compilations.
+    let mut candidates = candidates.clone();
+    candidates.sort();
+    Err(format!(
+        "'{}' is a struct exported by more than one imported module ({}); write it as module.{}",
+        name,
+        candidates.join(", "),
+        name
+    ))
 }
 
 /// Find the qualified form of `name`, or explain why there isn't one.
@@ -397,6 +667,8 @@ fn qualify_stmt(
     stmt: &Stmt,
     exported: &HashMap<&str, Vec<String>>,
     local: &[&str],
+    structs: &HashMap<&str, Vec<String>>,
+    local_structs: &[&str],
     out: &mut Vec<Stmt>,
 ) -> Result<(), CompileError> {
     // Every rebuilt statement keeps `stmt.span`, for the reason given in
@@ -413,16 +685,33 @@ fn qualify_stmt(
             body,
             exported: is_exported,
         } => {
+            // A type annotation is a name that can be a record, and a record
+            // declared in an imported module is reached as `module.Struct`. The
+            // same two shadows a call obeys apply: a local declaration wins, and
+            // a name two modules both export is an error rather than a guess.
+            let rewritten_params = params
+                .iter()
+                .map(|param| Param {
+                    name: param.name.clone(),
+                    ty: param.ty.as_ref().map(|ty| {
+                        qualify_type(ty, structs, local_structs, stmt.span, &mut Vec::new())
+                    }),
+                })
+                .collect();
+            let rewritten_return = return_type
+                .as_ref()
+                .map(|ty| qualify_type(ty, structs, local_structs, stmt.span, &mut Vec::new()));
+
             let mut inner = Vec::with_capacity(body.len());
             for s in body {
-                qualify_stmt(s, exported, local, &mut inner)?;
+                qualify_stmt(s, exported, local, structs, local_structs, &mut inner)?;
             }
             push(
                 out,
                 StmtKind::Function {
                     name: name.clone(),
-                    params: params.clone(),
-                    return_type: return_type.clone(),
+                    params: rewritten_params,
+                    return_type: rewritten_return,
                     body: inner,
                     exported: *is_exported,
                 },
@@ -433,16 +722,16 @@ fn qualify_stmt(
             then_body,
             else_body,
         } => {
-            let condition = qualify_expr(condition, exported, local)?;
+            let condition = qualify_expr(condition, exported, local, structs, local_structs)?;
             let mut inner = Vec::with_capacity(then_body.len());
             for s in then_body {
-                qualify_stmt(s, exported, local, &mut inner)?;
+                qualify_stmt(s, exported, local, structs, local_structs, &mut inner)?;
             }
             let else_body = match else_body {
                 Some(body) => {
                     let mut nested = Vec::with_capacity(body.len());
                     for s in body {
-                        qualify_stmt(s, exported, local, &mut nested)?;
+                        qualify_stmt(s, exported, local, structs, local_structs, &mut nested)?;
                     }
                     Some(nested)
                 }
@@ -458,10 +747,10 @@ fn qualify_stmt(
             );
         }
         StmtKind::While { condition, body } => {
-            let condition = qualify_expr(condition, exported, local)?;
+            let condition = qualify_expr(condition, exported, local, structs, local_structs)?;
             let mut inner = Vec::with_capacity(body.len());
             for s in body {
-                qualify_stmt(s, exported, local, &mut inner)?;
+                qualify_stmt(s, exported, local, structs, local_structs, &mut inner)?;
             }
             push(
                 out,
@@ -474,29 +763,42 @@ fn qualify_stmt(
         StmtKind::Block(inner) => {
             let mut nested = Vec::with_capacity(inner.len());
             for s in inner {
-                qualify_stmt(s, exported, local, &mut nested)?;
+                qualify_stmt(s, exported, local, structs, local_structs, &mut nested)?;
             }
             push(out, StmtKind::Block(nested));
         }
         StmtKind::Expression(e) => {
-            push(out, StmtKind::Expression(qualify_expr(e, exported, local)?));
+            push(
+                out,
+                StmtKind::Expression(qualify_expr(e, exported, local, structs, local_structs)?),
+            );
         }
         StmtKind::Return(e) => {
-            push(out, StmtKind::Return(qualify_expr(e, exported, local)?));
+            // A bare `return` has no expression to qualify.
+            let e = e
+                .as_ref()
+                .map(|e| qualify_expr(e, exported, local, structs, local_structs))
+                .transpose()?;
+            push(out, StmtKind::Return(e));
         }
         StmtKind::Let { name, ty, value } => {
-            let value = qualify_expr(value, exported, local)?;
+            let value = qualify_expr(value, exported, local, structs, local_structs)?;
+            // A written annotation is a name that can be a record, so it is
+            // rewritten the same way a parameter's is.
+            let ty = ty
+                .as_ref()
+                .map(|ty| qualify_type(ty, structs, local_structs, stmt.span, &mut Vec::new()));
             push(
                 out,
                 StmtKind::Let {
                     name: name.clone(),
-                    ty: ty.clone(),
+                    ty,
                     value,
                 },
             );
         }
         StmtKind::Assign { name, value } => {
-            let value = qualify_expr(value, exported, local)?;
+            let value = qualify_expr(value, exported, local, structs, local_structs)?;
             push(
                 out,
                 StmtKind::Assign {
@@ -506,9 +808,9 @@ fn qualify_stmt(
             );
         }
         StmtKind::IndexAssign { base, index, value } => {
-            let base = qualify_expr(base, exported, local)?;
-            let index = qualify_expr(index, exported, local)?;
-            let value = qualify_expr(value, exported, local)?;
+            let base = qualify_expr(base, exported, local, structs, local_structs)?;
+            let index = qualify_expr(index, exported, local, structs, local_structs)?;
+            let value = qualify_expr(value, exported, local, structs, local_structs)?;
             push(
                 out,
                 StmtKind::IndexAssign {
@@ -518,7 +820,75 @@ fn qualify_stmt(
                 },
             );
         }
-        other => push(out, other.clone()),
+        // `p.x = double(3)` — same three parts as an index write, one of them
+        // spelled as a name instead of an expression. The field name is fixed by
+        // the record's declaration, so it is carried across as written, while the
+        // base and the value are expressions and both are walked. Leaving this
+        // form to the old catch-all meant an assignment to a field rejected the
+        // same call the line before it accepted, as a missing function.
+        StmtKind::FieldAssign { base, field, value } => {
+            let base = qualify_expr(base, exported, local, structs, local_structs)?;
+            let value = qualify_expr(value, exported, local, structs, local_structs)?;
+            push(
+                out,
+                StmtKind::FieldAssign {
+                    base: Box::new(base),
+                    field: field.clone(),
+                    value,
+                },
+            );
+        }
+        // `panic(double(3))` — the message is an expression like any other. It
+        // is usually a string literal, and that is likely why this one went
+        // unnoticed: the ordinary case has nothing inside it to qualify.
+        StmtKind::Panic(message) => {
+            push(
+                out,
+                StmtKind::Panic(qualify_expr(
+                    message,
+                    exported,
+                    local,
+                    structs,
+                    local_structs,
+                )?),
+            );
+        }
+        // Two bodies rather than one, and the binding is a name the statement
+        // introduces rather than an expression, so it is cloned. A call in
+        // either body is unqualified without this: the arm above copied both
+        // lists wholesale, so `try { println(double(3)) }` failed while the
+        // same call outside a `try` compiled.
+        StmtKind::TryCatch {
+            try_body,
+            catch_var,
+            catch_body,
+        } => {
+            let mut try_inner = Vec::with_capacity(try_body.len());
+            for s in try_body {
+                qualify_stmt(s, exported, local, structs, local_structs, &mut try_inner)?;
+            }
+            let mut catch_inner = Vec::with_capacity(catch_body.len());
+            for s in catch_body {
+                qualify_stmt(s, exported, local, structs, local_structs, &mut catch_inner)?;
+            }
+            push(
+                out,
+                StmtKind::TryCatch {
+                    try_body: try_inner,
+                    catch_var: catch_var.clone(),
+                    catch_body: catch_inner,
+                },
+            );
+        }
+        // These four hold no expression, so there is nothing inside them for a
+        // name to sit in: an import names a file, a struct declares fields, and
+        // break and continue carry nothing at all. Naming them rather than
+        // taking a catch-all is what makes a new statement kind fail to compile
+        // here instead of silently skipping its expressions — which is how the
+        // three arms above went missing.
+        StmtKind::Import(_) | StmtKind::Struct { .. } | StmtKind::Break | StmtKind::Continue => {
+            push(out, stmt.kind.clone())
+        }
     }
     Ok(())
 }
@@ -527,6 +897,8 @@ fn qualify_expr(
     expr: &Expr,
     exported: &HashMap<&str, Vec<String>>,
     local: &[&str],
+    structs: &HashMap<&str, Vec<String>>,
+    local_structs: &[&str],
 ) -> Result<Expr, CompileError> {
     // Every rebuilt node keeps `expr.span`. Qualifying a name does not move the
     // expression - `ai.generate("x")` and `generate("x")` are the same text in
@@ -546,7 +918,13 @@ fn qualify_expr(
                         Some(Ok(qualified)) => {
                             let mut new_args = Vec::with_capacity(args.len());
                             for arg in args {
-                                new_args.push(qualify_expr(arg, exported, local)?);
+                                new_args.push(qualify_expr(
+                                    arg,
+                                    exported,
+                                    local,
+                                    structs,
+                                    local_structs,
+                                )?);
                             }
                             return Ok(Expr::new(ExprKind::Call(qualified, new_args), span));
                         }
@@ -578,33 +956,194 @@ fn qualify_expr(
                 }
                 let mut new_args = Vec::with_capacity(args.len());
                 for arg in args {
-                    new_args.push(qualify_expr(arg, exported, local)?);
+                    new_args.push(qualify_expr(arg, exported, local, structs, local_structs)?);
                 }
                 ExprKind::Call(name.clone(), new_args)
             }
-            ExprKind::Add(a, b) => binary(a, b, exported, local, ExprKind::Add)?,
-            ExprKind::Sub(a, b) => binary(a, b, exported, local, ExprKind::Sub)?,
-            ExprKind::Mul(a, b) => binary(a, b, exported, local, ExprKind::Mul)?,
-            ExprKind::Div(a, b) => binary(a, b, exported, local, ExprKind::Div)?,
-            ExprKind::Mod(a, b) => binary(a, b, exported, local, ExprKind::Mod)?,
-            ExprKind::And(a, b) => binary(a, b, exported, local, ExprKind::And)?,
-            ExprKind::Or(a, b) => binary(a, b, exported, local, ExprKind::Or)?,
+            ExprKind::Add(a, b) => {
+                binary(a, b, exported, local, structs, local_structs, ExprKind::Add)?
+            }
+            ExprKind::Sub(a, b) => {
+                binary(a, b, exported, local, structs, local_structs, ExprKind::Sub)?
+            }
+            ExprKind::Mul(a, b) => {
+                binary(a, b, exported, local, structs, local_structs, ExprKind::Mul)?
+            }
+            ExprKind::Div(a, b) => {
+                binary(a, b, exported, local, structs, local_structs, ExprKind::Div)?
+            }
+            ExprKind::Mod(a, b) => {
+                binary(a, b, exported, local, structs, local_structs, ExprKind::Mod)?
+            }
+            ExprKind::And(a, b) => {
+                binary(a, b, exported, local, structs, local_structs, ExprKind::And)?
+            }
+            ExprKind::Or(a, b) => {
+                binary(a, b, exported, local, structs, local_structs, ExprKind::Or)?
+            }
+            // The comparisons, which used to fall through untouched. `if double(3)
+            // == 6` is an `Eq` wrapping a `Call`, and a pass that only walked
+            // arithmetic and logic left the call as written — so the program
+            // failed with "no function named 'double'" while the same call on its
+            // own line compiled.
+            ExprKind::Eq(a, b) => {
+                binary(a, b, exported, local, structs, local_structs, ExprKind::Eq)?
+            }
+            ExprKind::Ne(a, b) => {
+                binary(a, b, exported, local, structs, local_structs, ExprKind::Ne)?
+            }
+            ExprKind::Lt(a, b) => {
+                binary(a, b, exported, local, structs, local_structs, ExprKind::Lt)?
+            }
+            ExprKind::Le(a, b) => {
+                binary(a, b, exported, local, structs, local_structs, ExprKind::Le)?
+            }
+            ExprKind::Gt(a, b) => {
+                binary(a, b, exported, local, structs, local_structs, ExprKind::Gt)?
+            }
+            ExprKind::Ge(a, b) => {
+                binary(a, b, exported, local, structs, local_structs, ExprKind::Ge)?
+            }
             ExprKind::Index(a, b) => ExprKind::Index(
-                Box::new(qualify_expr(a, exported, local)?),
-                Box::new(qualify_expr(b, exported, local)?),
+                Box::new(qualify_expr(a, exported, local, structs, local_structs)?),
+                Box::new(qualify_expr(b, exported, local, structs, local_structs)?),
             ),
-            ExprKind::Not(inner) => ExprKind::Not(Box::new(qualify_expr(inner, exported, local)?)),
+            ExprKind::Not(inner) => ExprKind::Not(Box::new(qualify_expr(
+                inner,
+                exported,
+                local,
+                structs,
+                local_structs,
+            )?)),
+            // `-double(3)` is a `Neg` around a `Call`, and a prefix minus is the
+            // same kind of container an `if` condition is.
+            ExprKind::Neg(inner) => ExprKind::Neg(Box::new(qualify_expr(
+                inner,
+                exported,
+                local,
+                structs,
+                local_structs,
+            )?)),
             ExprKind::Array(items) => {
                 let mut new_items = Vec::with_capacity(items.len());
                 for item in items {
-                    new_items.push(qualify_expr(item, exported, local)?);
+                    new_items.push(qualify_expr(item, exported, local, structs, local_structs)?);
                 }
                 ExprKind::Array(new_items)
             }
-            other => other.clone(),
+            // `p.x` — the field name is fixed by the record's declaration, so
+            // only the base is an expression that can contain a call.
+            ExprKind::Field(base, name) => ExprKind::Field(
+                Box::new(qualify_expr(base, exported, local, structs, local_structs)?),
+                name.clone(),
+            ),
+            // `P { x: double(3) }` — every field's value is an expression, and
+            // the fields' own names are declarations rather than references, so
+            // they are carried across as written. The *record's* name is a
+            // reference, though: `Point { .. }` in a file that imports `shapes`
+            // means `shapes.Point`, and rewriting it here is what lets the
+            // program construct a record the module declared.
+            ExprKind::RecordLit(name, fields) => {
+                let name =
+                    resolve_struct_name(name, structs, local_structs).map_err(|message| {
+                        CompileError::new(
+                            ErrorKind::Other,
+                            &message,
+                            None,
+                            span.start.line,
+                            span.start.column,
+                        )
+                    })?;
+                let mut qualified = Vec::with_capacity(fields.len());
+                for (field, value) in fields {
+                    qualified.push((
+                        field.clone(),
+                        qualify_expr(value, exported, local, structs, local_structs)?,
+                    ));
+                }
+                ExprKind::RecordLit(name, qualified)
+            }
+            // `math.double(triple(2))` — the qualifier is written out, so the
+            // callee is left exactly as it was; the arguments are ordinary
+            // expressions and one of them is a bare imported name.
+            ExprKind::ModuleCall(module, function, args) => {
+                let mut new_args = Vec::with_capacity(args.len());
+                for arg in args {
+                    new_args.push(qualify_expr(arg, exported, local, structs, local_structs)?);
+                }
+                ExprKind::ModuleCall(module.clone(), function.clone(), new_args)
+            }
+            // Both halves of a `match` are expressions: the scrutinee, and each
+            // arm's body. A pattern is not — it names values, it does not call
+            // them — so it is cloned rather than walked.
+            ExprKind::Match(scrutinee, arms) => {
+                let scrutinee = Box::new(qualify_expr(
+                    scrutinee,
+                    exported,
+                    local,
+                    structs,
+                    local_structs,
+                )?);
+                let mut qualified = Vec::with_capacity(arms.len());
+                for arm in arms {
+                    qualified.push(MatchArm {
+                        pattern: arm.pattern.clone(),
+                        body: qualify_expr(&arm.body, exported, local, structs, local_structs)?,
+                    });
+                }
+                ExprKind::Match(scrutinee, qualified)
+            }
+            // Every remaining variant is a literal or a name: there is nothing
+            // inside them to qualify. Naming them rather than taking a
+            // catch-all is what makes a new expression kind fail to compile
+            // here instead of silently skipping its subexpressions — which is
+            // exactly how the arms above went missing.
+            ExprKind::Number(_)
+            | ExprKind::Float(_)
+            | ExprKind::Bool(_)
+            | ExprKind::String(_)
+            | ExprKind::Identifier(_) => expr.kind.clone(),
         },
         span,
     ))
+}
+
+/// Rewrite a type annotation that may name an imported record.
+///
+/// The name is the only part that moves. `-> Point` in a file that imports
+/// `shapes` becomes `-> shapes.Point`, and a parameter `p: Point` becomes
+/// `p: shapes.Point`, so the type checker sees the same name the loader
+/// registered the declaration under. Anything that is not a record — a
+/// primitive, or a name already written as `module.Struct` — is returned as it
+/// was.
+///
+/// A diagnostic is collected rather than returned, because a type annotation is
+/// not allowed to fail the whole pass: the caller takes the first error and
+/// keeps the rest of the file checking, so one ambiguous name does not hide
+/// every other problem in the program.
+fn qualify_type(
+    ty: &Type,
+    structs: &HashMap<&str, Vec<String>>,
+    local_structs: &[&str],
+    span: Span,
+    errors: &mut Vec<CompileError>,
+) -> Type {
+    let Type::Record(name) = ty else {
+        return ty.clone();
+    };
+    match resolve_struct_name(name, structs, local_structs) {
+        Ok(rewritten) => Type::Record(rewritten),
+        Err(message) => {
+            errors.push(CompileError::new(
+                ErrorKind::Other,
+                &message,
+                None,
+                span.start.line,
+                span.start.column,
+            ));
+            ty.clone()
+        }
+    }
 }
 
 /// Rebuilds a binary node with both operands qualified.
@@ -617,11 +1156,13 @@ fn binary(
     b: &Expr,
     exported: &HashMap<&str, Vec<String>>,
     local: &[&str],
+    structs: &HashMap<&str, Vec<String>>,
+    local_structs: &[&str],
     make: fn(Box<Expr>, Box<Expr>) -> ExprKind,
 ) -> Result<ExprKind, CompileError> {
     Ok(make(
-        Box::new(qualify_expr(a, exported, local)?),
-        Box::new(qualify_expr(b, exported, local)?),
+        Box::new(qualify_expr(a, exported, local, structs, local_structs)?),
+        Box::new(qualify_expr(b, exported, local, structs, local_structs)?),
     ))
 }
 
