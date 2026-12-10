@@ -156,9 +156,10 @@ any of it yourself.
   proposal, or panics lowered to a status code and tail-dispatched in the caller.
   The audit of what every control-flow construct does today, and the options for
   this one, are in `rfcs/0011-control-flow-semantics.md` (Accepted — decisions
-  recorded; §1.2's `return` newline rule and §4.3's rejection have since shipped,
-  while §7's remaining rows — `exit` in `CORE`, the `exit` all-path test — have
-  not)
+  recorded; §1.2's `return` newline rule, §4.3's rejection, and §5.1's ABI change
+  putting `exit` in the `CORE` host set have all shipped, the last one
+  accompanied by the §1.3 test pinning that `exit` does not satisfy the
+  all-paths return rule)
 - ❌ `contract`, `state`, `msg.sender`. See below — the keyword is not recognised
 - ❌ Macros
 

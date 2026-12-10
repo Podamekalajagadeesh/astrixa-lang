@@ -299,11 +299,37 @@ None (initial release)
   reported at the `try` itself. The parser keeps the syntax, so removing the
   check later cannot silently turn `try` into an identifier, and no existing
   program changes meaning — no `.ax` file in the repository has a `try`
-  statement. 9 tests in `tests/try_catch_rejection.rs` — one per spelling of
+  statement.   9 tests in `tests/try_catch_rejection.rs` — one per spelling of
   `catch`, each asserting the message, the `help` and the position, plus
   `try`-still-a-keyword and the parser errors that must not move — and the six
   tests that embedded the construct, rewritten to keep what each was written
   for.
+- **A program that called `exit` could not load on two of the four hosts.** RFC
+  0011 §5.1 puts `exit` in the `CORE` host ABI — the import set the CLI runner
+  and the playground provide, and the set `compiler/tests/host_abi.rs` holds
+  them to. `exit` was already a registered builtin with the one-`i32` signature
+  codegen has always emitted, and `runtime/run.js` and `runtime/run_secure.js`
+  already provided it, but the runner's host object and the playground's import
+  object did not — so `astrixa run` of an unmodified program that called
+  `exit(...)`, or the same program pasted into the playground, died at
+  instantiation with a `LinkError` naming an internal import. Both hosts now
+  register `env.exit` with that signature, in one change with the test
+  expectations, as the RFC's moved §7 row requires. Part 1 of the decision is
+  preserved rather than erased: the *import* now exists everywhere in `CORE`,
+  but what a host *does* when it is called remains the host's policy — the
+  Node runtimes and the CLI runner end the process with the requested code,
+  the playground reports the code and stops the module (a browser has no
+  process to exit), and `run_secure.js` still denies the call by default with
+  a `SecurityError` and exit code 1, granting it only under
+  `ASTRIXA_ALLOW_PROCESS_EXIT`. `exit` still does not satisfy the all-paths
+  return rule — there is no `unreachable` after the call — now pinned by
+  `tests/return_paths_execution.rs::exit_earns_no_credit` rather than read
+  from the code. The tests are `tests/host_abi.rs` (now 8: the two `CORE`
+  text assertions, three that instantiate a real `exit(3)` program under the
+  CLI runner's, the playground's and both Node runtimes' parsed import sets,
+  and one that runs a program without `exit` under all four) plus the
+  host-side `scripts/test_exit_capability.sh`, which runs the real Node
+  processes and checks the exit codes, the default denial, and the grant.
 
 ### Added
 

@@ -44,7 +44,7 @@ test, and the test asserts on behaviour rather than on a substring.
 ## Current status
 
 **Version:** 0.2.0-dev (pre-release)
-**Tests:** 634 compiler (603 integration in `compiler/tests/`, 31 unit in
+**Tests:** 638 compiler (607 integration in `compiler/tests/`, 31 unit in
 `compiler/src/`), 16 language server (11 differential against the compiler, 5
 protocol), 26 CLI — every figure checked by
 `compiler/tests/docs_claims.rs`
@@ -212,7 +212,7 @@ The design exists as a document or a stub. None of it is callable.
 | JSON, networking | `stdlib/json.ax`, `stdlib/net.ax` | interface sketches in files nothing parses. Calling them is a compile error |
 | Broader stdlib surface | `stdlib/*.ax` | 9 files declaring APIs with no host functions behind them. `web.ax` declares handlers as `handler: fn`, and the language has no function type |
 | Package registry | — | `add`/`remove`/`list` work against the local filesystem only. `--version` is recorded and ignored, because there is no registry to resolve it against |
-| Control-flow decisions | `rfcs/0011-control-flow-semantics.md` (Accepted) | One change accepted and **not started**: adding `exit` to the host ABI (§5.1). Each row of that RFC's §7 states the change that implements it. Of the other three decisions, `match`-binding scope shipped as a defect fix, and two shipped on 2026-10-17: the `return` newline rule (§1.2) — a `return` takes a value only when its first token is on the `return`'s own line, tested by the 18 tests in `compiler/tests/bare_return_newline.rs` — and rejecting `try`/`catch` (§4.3) with the diagnostic that names the RFC, tested by the 9 tests in `compiler/tests/try_catch_rejection.rs` |
+| Control-flow decisions | `rfcs/0011-control-flow-semantics.md` (Accepted) | All four behaviour-changing decisions have shipped: `match`-binding scope as a defect fix (§3.3); the `return` newline rule (§1.2) — a `return` takes a value only when its first token is on the `return`'s own line, tested by the 18 tests in `compiler/tests/bare_return_newline.rs` — and rejecting `try`/`catch` (§4.3) with the diagnostic that names the RFC, tested by the 9 tests in `compiler/tests/try_catch_rejection.rs`; and adding `exit` to the host ABI `CORE` set (§5.1) in one change across the CLI runner, the playground and `compiler/tests/host_abi.rs`, with the host-side `scripts/test_exit_capability.sh` checking the real exit codes on both Node runtimes — including the secure runtime's default denial, which §5.1 part 1 preserves. The §7 *Open* table still holds what the RFC refused to decide, including whether `exit` gains an `unreachable` in codegen now that it is in `CORE` |
 
 **All six files in `examples/` compile.** Five more live in `examples/wip/` and
 do not, because of field access, `U256`, `msg.sender`, or a module that does not
@@ -593,9 +593,11 @@ Real and in place:
   it records what `return`, `if`/`else if`/`while`/`for`, `match`, `panic`, `exit`
   and `try`/`catch` actually do, and settles four decisions that change behaviour —
   the `return` newline rule, `match`-binding scope, a rejection of `try`/`catch`,
-  and `exit` in the host ABI. One of the four has shipped, as a defect fix (`match`
-  binding scope, RFC §3.3); the other three are decided and not started, and §7 says
-  what implementing each one means. Its "Preserved" table is binding on later RFCs,
+  and `exit` in the host ABI. All four have shipped: the first two and the
+  rejection, plus `match`-binding scope as a defect fix, on 2026-10-17, and the
+  `exit` ABI change as one coordinated update across the CLI runner, the
+  playground and `compiler/tests/host_abi.rs`, with §7 recording what each
+  implementation means. Its "Preserved" table is binding on later RFCs,
   its "Open" table is the list of questions it refused to answer, and none of them
   is decided by the status above
 

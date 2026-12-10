@@ -390,7 +390,7 @@ without returning". Its rules:
 |---|---|---|
 | `return` | yes, on every path that reaches it | Confirmed |
 | `panic(...)` | **yes** — codegen emits `call $panic; unreachable` | Confirmed (`fn f() -> int { panic("no") }` compiles) |
-| `exit(...)` | **no** — plain call, no `unreachable` after it | Read from code |
+| `exit(...)` | **no** — plain call, no `unreachable` after it | Confirmed (`exit_earns_no_credit`, below) |
 | `if` | yes only if both branches return; an `else` is required | Confirmed (`else_if.rs`) |
 | `while` / `for` | **never** — a loop may run zero times | Confirmed (`while true { return 1 }` rejected; `for i in 0..3 { return i }` rejected) |
 | `try` | credit equals the `try` body's credit | Confirmed (`return_annotations::a_try_catch_credits_only_what_its_try_body_guarantees`) — moot if §4.3's diagnostic ships |
@@ -429,11 +429,11 @@ choice; the RFC's job is to make the set discoverable without reading
 **Compatibility risk:** none. This is documentation of behaviour under test.
 
 **Required regression tests:** the existing `compiler/tests/return_paths_execution.rs`
-and `compiler/tests/else_if.rs` cover the table. **One gap worth adding:**
-`exit(...)` must *not* satisfy the all-paths rule — no test in the repository
-compiles a program that calls `exit` at all (searched: zero hits in
-`compiler/tests/`), which is why that row is `Read from code` rather than
-`Confirmed`.
+and `compiler/tests/else_if.rs` cover the table. **The one gap this section listed
+— `exit(...)` must *not* satisfy the all-paths rule — is now covered**, by
+`return_paths_execution.rs::exit_earns_no_credit` (an `if` whose one arm exits and
+whose other returns is still rejected); it moved with the §5.1 implementation. The
+row is no longer `Read from code`.
 
 The other gap this section once listed — a `try` body that returns must satisfy the
 rule while a `catch` body that returns must not — **is already covered**, by both
@@ -1008,7 +1008,7 @@ hosts deliberately do not provide, and nothing in the test suite compiles a prog
 that calls `exit` and runs it under those hosts.
 
 **Decision — three parts; parts 1 and 3 are documentation this RFC settles, part 2
-is a decided ABI change sequenced in §7 and not started.**
+is the ABI change §7 records as implemented.**
 
 1. *Document the capability difference as a language guarantee.* `exit` is a
    capability-gated operation: under a default-denied runtime it fails, and the
@@ -1024,7 +1024,7 @@ is a decided ABI change sequenced in §7 and not started.**
    changes `host_abi.rs` expectations and both hosts, so this is an ABI change and
    **must ship as one change**: `astrixa-cli/src/commands/run.rs`, the playground's
    import object, and `compiler/tests/host_abi.rs`'s two `CORE` assertions move
-   together, exactly as §7 records it under *Decided, not yet implemented*.
+   together, exactly as §7 records it under *Decided — implemented*.
    Nothing else in this RFC waits on it.
 3. *Record `exit` as not earning return-path credit* (§1.3), because there is no
    `unreachable` after the call.
@@ -1052,6 +1052,26 @@ changes meaning.
 - `exit` does not satisfy the all-paths return rule.
 - `exit(0)` under `run_secure.js` defaults to a denied capability, and succeeds with
   `ASTRIXA_ALLOW_PROCESS_EXIT` set — as a host-side test, not a compiler test.
+
+**Implementation.** Accepted, then **implemented** as the single ABI change part 2
+specifies: the CLI runner's host object (`astrixa-cli/src/commands/run.rs`) and the
+playground's import object (`playground/index.html`) each gained an `env.exit`
+taking one `i32`, and `compiler/tests/host_abi.rs`'s `CORE` table gained the same
+entry, in one change, as §7's moved row required. Both new hosts behave like
+`run.js`: the requested code is reported and the process (or, in the browser, the
+module — a page cannot exit, so the host throws to stop it) ends there. Part 1's
+capability difference is untouched: `run_secure.js` still denies the call by
+default with a `SecurityError` and exit code 1, and grants it under
+`ASTRIXA_ALLOW_PROCESS_EXIT`, pinned by the host-side
+`scripts/test_exit_capability.sh` against the real Node processes. Part 3 is
+pinned by `return_paths_execution.rs::exit_earns_no_credit`. All four required
+tests above exist: the first two and the no-`exit`-program counterpart as
+instantiation tests in `host_abi.rs` (`a_program_calling_exit_runs_under_the_cli_
+runners_import_set`, `…_the_playgrounds_import_set`,
+`…_both_node_runtimes_import_sets`, `a_program_without_exit_runs_under_every_
+hosts_import_set`), the third in `return_paths_execution.rs`, and the fourth in
+`scripts/test_exit_capability.sh`. The "give `exit` an `unreachable`" alternative
+is now unblocked and remains open in §7.
 
 **Cost:** implementation (ABI), plus host changes.
 
@@ -1180,7 +1200,7 @@ and what has shipped, and what it deliberately left open.
 | Behaviour | Evidence |
 |---|---|
 | Valued and bare returns; the `Void`-against-declaration rule | `bare_return.rs`, 13 tests |
-| All-path analysis rules (§1.3), including no loop credit | `return_paths_execution.rs`, `else_if.rs` cover the `Confirmed` rows; `exit`, nested `fn` and `break`/`continue` are `Read from code` (§1.3), and §1.3's one test gap covers the first of those three |
+| All-path analysis rules (§1.3), including no loop credit | `return_paths_execution.rs`, `else_if.rs` cover the `Confirmed` rows; `nested fn` and `break`/`continue` are `Read from code` (§1.3), and `exit` was confirmed by the test added with the §5.1 implementation |
 | `Int` accepted as a condition, `0` false | `diagnostic_quality.rs`, probe |
 | `else if` desugars to nested `else` | `else_if.rs`, 12 tests |
 | Every `match` rule in §3.2 | `match_arms.rs`, 17 tests |
@@ -1195,22 +1215,20 @@ and what has shipped, and what it deliberately left open.
 | Finding | Where it lands |
 |---|---|
 | `try`/`catch` catch body unreachable | *Decided — implemented* — §4.3; implementing propagation is §6 and stays *Open* |
-| `exit` differs across four hosts | *Decided, not yet implemented* — §5.1, ABI change sequenced as one |
+| `exit` differs across four hosts | *Decided — implemented* — §5.1; the ABI change shipped as one, and the host-side denial on `run_secure.js` is its own test |
 | `panic` terminates differently on four hosts | *Open* — §5.2, a host question; two of the four have no portable form |
 | No unreachable-code diagnostic | *Open* — §1.4, needs the warning infrastructure first |
 
 #### Decided — accepted, not yet implemented
 
-These two are settled by this document's status. Until the change in the third
-column lands, the compiler behaves exactly as it did before acceptance, and
-**nothing in this table has started.** Two decisions this table held — the
-`return` newline rule (§1.2) and the `try`/`catch` rejection (§4.3) — moved to
-the table below on 2026-10-17, once their tests existed.
+This table now holds nothing, and is kept only because the heading is part of
+the document's shape (pinned by `docs_stale_claims.rs`). Every decision it held
+has moved to the table below once its tests existed: the `return` newline rule
+(§1.2), the `try`/`catch` rejection (§4.3), `exit` in `CORE` (§5.1), and the
+§1.3 test gap.
 
 | Item | Decision | What implementing it means |
 |---|---|---|
-| `exit` in `CORE` (§5.1) | Add it | One ABI change made together — the CLI runner's host object in `astrixa-cli/src/commands/run.rs`, the playground's import object in `playground/index.html`, and `compiler/tests/host_abi.rs`'s two `CORE` assertions — plus §5.1's four tests. The "give `exit` an `unreachable`" alternative is revisited only after this lands |
-| The all-path table's one missing test (§1.3) | Keep the rules as written; add the test they lack | A test that `exit(...)` does not earn all-path credit. Tests only, no behaviour change, blocked on nothing. The `try`/`catch` rows in that table go moot when §4.3 ships |
 
 #### Decided — implemented
 
@@ -1218,6 +1236,8 @@ the table below on 2026-10-17, once their tests existed.
 |---|---|---|
 | `try`/`catch` (§4.3) | Reject with `ErrorKind::TypeError` at `StmtKind::TryCatch`, message and `help` naming this RFC | **Implemented 2026-10-17**, after acceptance, exactly as the row that moved here specified: the typechecker's `StmtKind::TryCatch` arm pushes `CompileError::type_error(...).help(...)` with the settled wording at the span of the `try`, then walks both bodies as before, so sibling diagnostics are unaffected. The parser keeps the syntax, so removing the check later cannot turn `try` into an identifier. 9 tests in `try_catch_rejection.rs` — one per spelling of `catch`, each asserting message, `help` and position, plus `try`-still-a-keyword, the three parser errors, ordinary statements and `panic` — and §4.3's six migrations: three subsumed into rejection assertions, two rewritten without `try` (`a_return_after_a_guaranteed_path_is_unreachable_but_valid`, `an_imported_call_inside_both_branches_of_an_if_else_is_qualified`), and one losing the exact shape it pinned |
 | Arm-introduced binding used after `match` (§3.3) | Reject at type-check time, naming the pattern that bound it and the line that used it | **Implemented 2026-10-17**, while the document was still `Draft`, as a defect fix: what it replaced was an assembly failure naming `$v` and a silently dropped assignment, so no working program could depend on it. Nine tests in `match_arms.rs` (17 → 26) |
+| `exit` in `CORE` (§5.1) | Add it — one ABI change made together: the CLI runner's host object in `astrixa-cli/src/commands/run.rs`, the playground's import object in `playground/index.html`, and `compiler/tests/host_abi.rs`'s `CORE` table | **Implemented**, exactly as the row that moved here specified. Both hosts gained an `env.exit` with the one-`i32` signature codegen has always emitted; the Node runtimes already had it. Part 1 of §5.1 is preserved rather than erased: the import now exists in `CORE` everywhere, but what a host *does* when it is called stays the host's policy — `run_secure.js` still denies by default (a `SecurityError`, exit code 1) and grants under `ASTRIXA_ALLOW_PROCESS_EXIT`, and the playground stops the module by throwing since a browser has no process to exit. Five tests in `host_abi.rs` — the two `CORE` text assertions, and three that instantiate a real `exit(3)` program under each host's parsed import set (CLI runner, playground, both Node runtimes) plus one that runs a program *without* `exit` under all four — and the host-side `scripts/test_exit_capability.sh`, which runs the real Node processes and checks the exit codes, the denial, and the grant. `exit` still earns no all-path credit (§1.3) and codegen still emits no `unreachable` after it — the Open row that revisits that question stands |
+| The all-path table's one missing test (§1.3) | Keep the rules as written; add the test they lack | **Implemented**: `exit` does not earn all-path credit, pinned by `return_paths_execution.rs::exit_earns_no_credit` — an `if` whose one arm calls `exit(0)` and whose other returns is still rejected, because the import has no `unreachable` after it. No behaviour change; tests only, as the row specified |
 
 #### Open — not decided here, next step named
 
@@ -1232,7 +1252,7 @@ them is decided by this RFC's `Accepted` status, and none is implied by it.**
 | Should `panic` terminate the same way on all four hosts? (§5.2) | Host-side, and the two `throw` hosts have no portable equivalent of Node's print-and-exit | Decide it with the hosts, as a host change |
 | Should the CLI runner and playground adopt the capability model? (§5.3) | All four hosts would have to move together, and that is not a language decision | Set one host capability model for all four, once |
 | A diagnostic for unreachable code (§1.4) | Needs a severity system — `--deny-warnings`, a lint channel — that does not exist | Design the warning infrastructure first; this becomes a check inside it |
-| An `unreachable` after `exit` in codegen (§1.3, §5.1) | Changes what a host observes when its `exit` returns, and should follow the `CORE` change rather than precede it | Revisit once `exit` is in `CORE` |
+| An `unreachable` after `exit` in codegen (§1.3, §5.1) | Changes what a host observes when its `exit` returns; the CORE change was sequenced to precede it | **Now unblocked** — `exit` is in `CORE`; a follow-up RFC or decision can give the call an `unreachable` and revisit the return-path credit |
 
 **The compatibility policy this RFC asks for.** The *Preserved* table is binding: no
 later RFC may change a row without saying so explicitly. *Decided — not yet

@@ -359,52 +359,89 @@ fn read_c_string(caller: &wasmi::Caller<'_, AbiHost>, ptr: i32) -> String {
 /// the test rather than registering a stub, so the text tests above stay the
 /// place that decides which names a host may provide.
 macro_rules! abi_import {
-    ($linker:expr, $name:literal, $f:expr $(,)?) => {
+    ($linker:expr, $name:literal, $f:expr $(,)?) => {{
         $linker
             .func_wrap("env", $name, $f)
             .unwrap_or_else(|e| panic!("host import {name} was rejected: {e}", name = $name));
-    };
+    }};
 }
 
 fn register_host_imports(linker: &mut wasmi::Linker<AbiHost>, provided: &BTreeMap<String, usize>) {
     for (name, arity) in provided {
         match name.as_str() {
-            "print_text" => abi_import!(linker, "print_text", |mut caller: wasmi::Caller<'_, AbiHost>, ptr: i32| {
-                let text = read_c_string(&caller, ptr);
-                caller.data_mut().output.push_str(&text);
-            }),
-            "println_text" => abi_import!(linker, "println_text", |mut caller: wasmi::Caller<'_, AbiHost>, ptr: i32| {
-                let text = read_c_string(&caller, ptr);
-                caller.data_mut().output.push_str(&text);
-                caller.data_mut().output.push('\n');
-            }),
-            "print_int" => abi_import!(linker, "print_int", |mut caller: wasmi::Caller<'_, AbiHost>, value: i32| {
-                caller.data_mut().output.push_str(&value.to_string());
-            }),
-            "println_int" => abi_import!(linker, "println_int", |mut caller: wasmi::Caller<'_, AbiHost>, value: i32| {
-                caller.data_mut().output.push_str(&value.to_string());
-                caller.data_mut().output.push('\n');
-            }),
+            "print_text" => abi_import!(
+                linker,
+                "print_text",
+                |mut caller: wasmi::Caller<'_, AbiHost>, ptr: i32| {
+                    let text = read_c_string(&caller, ptr);
+                    caller.data_mut().output.push_str(&text);
+                }
+            ),
+            "println_text" => abi_import!(
+                linker,
+                "println_text",
+                |mut caller: wasmi::Caller<'_, AbiHost>, ptr: i32| {
+                    let text = read_c_string(&caller, ptr);
+                    caller.data_mut().output.push_str(&text);
+                    caller.data_mut().output.push('\n');
+                }
+            ),
+            "print_int" => abi_import!(
+                linker,
+                "print_int",
+                |mut caller: wasmi::Caller<'_, AbiHost>, value: i32| {
+                    caller.data_mut().output.push_str(&value.to_string());
+                }
+            ),
+            "println_int" => abi_import!(
+                linker,
+                "println_int",
+                |mut caller: wasmi::Caller<'_, AbiHost>, value: i32| {
+                    caller.data_mut().output.push_str(&value.to_string());
+                    caller.data_mut().output.push('\n');
+                }
+            ),
             // The legacy numeric shims `run.js` keeps for scripts loaded by
             // hand. Nothing codegen emits calls them any more.
-            "print" => abi_import!(linker, "print", |mut caller: wasmi::Caller<'_, AbiHost>, value: i32| {
-                caller.data_mut().output.push_str(&value.to_string());
-            }),
-            "println" => abi_import!(linker, "println", |mut caller: wasmi::Caller<'_, AbiHost>, value: i32| {
-                caller.data_mut().output.push_str(&value.to_string());
-                caller.data_mut().output.push('\n');
-            }),
-            "len" => abi_import!(linker, "len", |caller: wasmi::Caller<'_, AbiHost>, ptr: i32| -> i32 {
+            "print" => abi_import!(
+                linker,
+                "print",
+                |mut caller: wasmi::Caller<'_, AbiHost>, value: i32| {
+                    caller.data_mut().output.push_str(&value.to_string());
+                }
+            ),
+            "println" => abi_import!(
+                linker,
+                "println",
+                |mut caller: wasmi::Caller<'_, AbiHost>, value: i32| {
+                    caller.data_mut().output.push_str(&value.to_string());
+                    caller.data_mut().output.push('\n');
+                }
+            ),
+            "len" => abi_import!(linker, "len", |caller: wasmi::Caller<'_, AbiHost>,
+                                                 ptr: i32|
+             -> i32 {
                 read_c_string(&caller, ptr).len() as i32
             }),
-            "string_eq" => abi_import!(linker, "string_eq", |caller: wasmi::Caller<'_, AbiHost>, a: i32, b: i32| -> i32 {
-                i32::from(read_c_string(&caller, a) == read_c_string(&caller, b))
-            }),
-            "panic" => abi_import!(linker, "panic", |_caller: wasmi::Caller<'_, AbiHost>, _ptr: i32| {
-                // None of the programs here panic; the import must merely exist
-                // with the signature codegen declares.
-            }),
-            "exit" => abi_import!(linker, "exit", |caller: wasmi::Caller<'_, AbiHost>, code: i32| -> Result<(), wasmi::Error> {
+            "string_eq" => {
+                abi_import!(linker, "string_eq", |caller: wasmi::Caller<'_, AbiHost>,
+                                                  a: i32,
+                                                  b: i32|
+                 -> i32 {
+                    i32::from(read_c_string(&caller, a) == read_c_string(&caller, b))
+                })
+            }
+            "panic" => abi_import!(
+                linker,
+                "panic",
+                |_caller: wasmi::Caller<'_, AbiHost>, _ptr: i32| {
+                    // None of the programs here panic; the import must merely exist
+                    // with the signature codegen declares.
+                }
+            ),
+            "exit" => abi_import!(linker, "exit", |mut caller: wasmi::Caller<'_, AbiHost>,
+                                                   code: i32|
+             -> Result<(), wasmi::Error> {
                 // The Node hosts never return from `exit`: `process.exit` ends
                 // the process, so nothing the module placed after the call
                 // runs. Returning `Ok` here would let it run, which is not
@@ -419,8 +456,8 @@ fn register_host_imports(linker: &mut wasmi::Linker<AbiHost>, provided: &BTreeMa
             // None of the programs here calls them, so a return of `0` — the
             // pointer to the first byte of memory, or the integer zero — is
             // never observed.
-            "ai_generate" | "ai_embed" | "ai_classify" | "hash" | "keccak" | "sha256"
-            | "sqrt" | "web3_sign" | "web3_keccak" | "web3_send" | "fs_read" | "fs_delete" => {
+            "ai_generate" | "ai_embed" | "ai_classify" | "hash" | "keccak" | "sha256" | "sqrt"
+            | "web3_sign" | "web3_keccak" | "web3_send" | "fs_read" | "fs_delete" => {
                 let name = name.clone();
                 let f = move |_: wasmi::Caller<'_, AbiHost>, _: i32| -> i32 { 0 };
                 match name.as_str() {
@@ -439,7 +476,10 @@ fn register_host_imports(linker: &mut wasmi::Linker<AbiHost>, provided: &BTreeMa
                     _ => unreachable!(),
                 }
             }
-            "fs_write" => abi_import!(linker, "fs_write", |_caller: wasmi::Caller<'_, AbiHost>, _a: i32, _b: i32| -> i32 { 0 }),
+            "fs_write" => abi_import!(linker, "fs_write", |_caller: wasmi::Caller<'_, AbiHost>,
+                                                           _a: i32,
+                                                           _b: i32|
+             -> i32 { 0 }),
             "abs" => abi_import!(linker, "abs", |value: i32| -> i32 { value.abs() }),
             "rand" | "input" | "time" | "web3_wallet" | "web3_balance" => {
                 let name = name.clone();
@@ -465,7 +505,11 @@ fn register_host_imports(linker: &mut wasmi::Linker<AbiHost>, provided: &BTreeMa
                     _ => unreachable!(),
                 }
             }
-            "sleep" => abi_import!(linker, "sleep", |_caller: wasmi::Caller<'_, AbiHost>, _ms: i32| {}),
+            "sleep" => abi_import!(
+                linker,
+                "sleep",
+                |_caller: wasmi::Caller<'_, AbiHost>, _ms: i32| {}
+            ),
             other => panic!(
                 "`{other}` is registered by a host but has no signature here — \
                  either the host grew an import codegen does not emit (the text test \
@@ -504,8 +548,7 @@ fn run_under(host: &str, source: &str) -> (String, Option<i32>) {
     // playground used to fail — an unresolved import, which neither surfaces
     // to a user as anything they can act on.
     let instance = linker
-        .instantiate(&mut store, &module)
-        .start(&mut store)
+        .instantiate_and_start(&mut store, &module)
         .unwrap_or_else(|e| panic!("{host}: the module failed to instantiate: {e}"));
 
     // `main` returns the fabricated `0` every procedure ends with; the exit
@@ -522,8 +565,7 @@ fn run_under(host: &str, source: &str) -> (String, Option<i32>) {
 /// A program that prints, calls `exit`, and would print again if the host let
 /// the module continue past the call. The third line is the whole point: under
 /// every Node host `process.exit` ends the process before it can run.
-const EXIT_PROGRAM: &str =
-    "fn main {\n  println(\"before\")\n  exit(3)\n  println(\"after\")\n}\n";
+const EXIT_PROGRAM: &str = "fn main {\n  println(\"before\")\n  exit(3)\n  println(\"after\")\n}\n";
 
 #[test]
 fn a_program_calling_exit_runs_under_the_cli_runners_import_set() {
@@ -579,4 +621,3 @@ fn a_program_without_exit_runs_under_every_hosts_import_set() {
         assert_eq!(exit_code, None, "{host}: exit was never called");
     }
 }
-
