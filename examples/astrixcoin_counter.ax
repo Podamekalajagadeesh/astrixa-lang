@@ -1,0 +1,18 @@
+contract Counter {
+    state value: u256
+    state owner: Address
+
+    fn init() {
+        owner = msg.sender
+        value = 0
+    }
+
+    fn inc() {
+        require(msg.sender == owner, "only owner")
+        value = value + 1
+    }
+
+    fn get() -> u256 {
+        return value
+    }
+}

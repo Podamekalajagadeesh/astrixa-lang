@@ -33,6 +33,14 @@ pub fn compile_to_wat(source: &str) -> Result<String, JsValue> {
     compile_wat_text(source)
 }
 
+/// Compile and return contract ABI JSON (empty array when no contracts).
+#[wasm_bindgen]
+pub fn compile_contract_abi(source: &str) -> Result<String, JsValue> {
+    let (_, abis) = crate::pipeline::compile_to_wat_and_abis(source, Some("playground.ax"))
+        .map_err(|e| JsValue::from_str(&e.to_string()))?;
+    Ok(crate::pipeline::abis_to_json(&abis))
+}
+
 fn compile_wat_text(source: &str) -> Result<String, JsValue> {
     crate::pipeline::compile_to_wat(source, Some("playground.ax"))
         .map_err(|e| JsValue::from_str(&e.to_string()))

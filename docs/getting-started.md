@@ -107,6 +107,14 @@ program compares the verdict against a string literal with `!=`; because the
 verdict is a string the host returned, the compiler asks the host for its length
 before comparing the bytes.
 
+To run the same workflow as a local regression check (compile + runtime +
+counterfactual + classifier/secure-runtime assertions):
+
+```bash
+./scripts/validate_example.sh
+# or: npm run validate:example
+```
+
 ## AI primitives
 
 Builtins such as `ai.generate` and `ai.classify` return a string that the

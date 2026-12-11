@@ -1,0 +1,23 @@
+contract Wallet {
+    state owner: Address
+    state spent: u256
+
+    fn init() {
+        owner = msg.sender
+        spent = 0
+    }
+
+    fn only_owner() {
+        require(msg.sender == owner, "only owner")
+    }
+
+    fn spend(amount: u256) {
+        only_owner()
+        gas_charge(5)
+        spent = spent + amount
+    }
+
+    fn get_spent() -> u256 {
+        return spent
+    }
+}

@@ -358,6 +358,24 @@ fn generate_import(func_name: &str) -> String {
             // now takes. It was `(ptr, len)`.
             "  (import \"env\" \"panic\" (func $panic (param i32)))\n".to_string()
         }
+        "emit" => {
+            // Contract event hook (MVP): takes the event record/address value; runtime may log/ignore.
+            "  (import \"env\" \"emit\" (func $emit (param i32)))\n".to_string()
+        }
+        "storage_get" => {
+            "  (import \"env\" \"storage_get\" (func $storage_get (param i32) (result i32)))\n".to_string()
+        }
+        "storage_set" => {
+            "  (import \"env\" \"storage_set\" (func $storage_set (param i32 i32)))\n".to_string()
+        }
+        "storage_map_get" => {
+            "  (import \"env\" \"storage_map_get\" (func $storage_map_get (param i32 i32) (result i32)))\n".to_string()
+        }
+        "storage_map_set" => {
+            "  (import \"env\" \"storage_map_set\" (func $storage_map_set (param i32 i32 i32)))\n".to_string()
+        }
+        "gas_left" => "  (import \"env\" \"gas_left\" (func $gas_left (result i32)))\n".to_string(),
+        "gas_charge" => "  (import \"env\" \"gas_charge\" (func $gas_charge (param i32)))\n".to_string(),
 
         // Math functions
         "abs" => "  (import \"env\" \"abs\" (func $abs (param i32) (result i32)))\n".to_string(),

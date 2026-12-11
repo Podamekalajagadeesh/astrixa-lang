@@ -59,6 +59,13 @@ Every implementation step should answer one question: does this improve the proj
 - A documented validation loop.
 - A small but meaningful test suite for the primary workflow.
 
+### Validation loop (current)
+
+1. Run `./scripts/validate_example.sh` (or `npm run validate:example`).
+2. Script compiles `examples/ai_transaction_approval.ax`, checks both decision branches in WAT, runs via `runtime/run.js`, verifies expected approve output.
+3. Script verifies counterfactual (`reason_code=2` -> `40`/`REJECT`) and classifier-driven rejection (`ASTRIXA_AI_MOCK_CLASSIFY=suspicious`) in both `run.js` and `run_secure.js`.
+4. CI runs the same script in the runtime job (`.github/workflows/ci.yml`).
+
 ## Phase 4 — Decide What to Build Next
 
 ### Goals
@@ -72,6 +79,10 @@ Every implementation step should answer one question: does this improve the proj
 ### Deliverables
 - A narrowed roadmap for the next milestone.
 - A list of deferred features that do not support the mission yet.
+
+## Astrixcoin Track (Planned, Not Started)
+
+User-stated direction: build an ETH-like blockchain ("Astrixcoin") using Astrixa. This is separate from the current approval-workflow validation phase and requires contract/chain foundations first. See [ASTRIXCOIN_ROADMAP.md](ASTRIXCOIN_ROADMAP.md) for phased prerequisites (contract semantics/types, deterministic execution/gas, state transition, devnet/node).
 
 ## Immediate Next Steps
 

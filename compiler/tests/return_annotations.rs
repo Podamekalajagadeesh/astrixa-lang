@@ -171,8 +171,8 @@ fn the_repository_has_the_annotations_the_rfc_claims() {
     // grep counts all 270 and this test would be asserting a number the language
     // cannot see.
     assert_eq!(
-        total, 21,
-        "21 return annotations are in files the parser accepts. If this changed, RFC \
+        total, 22,
+        "22 return annotations are in files the parser accepts. If this changed, RFC \
          0008's figures changed with it. The repository has 270 in total; see the RFC for \
          why the difference is 249 and not 0."
     );

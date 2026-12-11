@@ -22,7 +22,7 @@ Instead of stitching together multiple tools for each layer, ASTRIXA aims to giv
 
 The primary problem Astrixa is focused on is this: developers need a clearer way to express secure, auditable AI-assisted decisions in Web3 workflows. A compact transaction-approval example is the best first step toward that goal.
 
-Here is a compact example focused on transaction approval logic:
+Here is the focused transaction-approval workflow (`examples/ai_transaction_approval.ax`):
 
 ```astrixa
 fn analyze_reason(reason_code) {
@@ -30,6 +30,13 @@ fn analyze_reason(reason_code) {
     return 90
   }
   return 40
+}
+
+fn apply_classifier_verdict(score, flagged) {
+  if flagged == 0 {
+    return score
+  }
+  return score - 30
 }
 
 fn should_approve(score) {
@@ -40,20 +47,37 @@ fn should_approve(score) {
 }
 
 fn main {
-  let score = analyze_reason(1)
+  let reason_code = 1
+  let assessment = ai.classify("routine payroll transfer to a known payee")
+
+  let flagged = 0
+  if assessment != "positive" {
+    flagged = 1
+  }
+
+  let base_score = analyze_reason(reason_code)
+  let score = apply_classifier_verdict(base_score, flagged)
   let approved = should_approve(score)
 
+  println("Workflow: AI-assisted transaction approval")
+  print("Transaction reason code: ")
+  println(reason_code)
+  print("AI risk assessment: ")
+  println(assessment)
+  print("Approval score: ")
+  println(score)
+
   if approved {
-    print("Decision: APPROVE")
+    println("Decision: APPROVE")
   } else {
-    print("Decision: REJECT")
+    println("Decision: REJECT")
   }
 }
 ```
 
-That is the kind of workflow ASTRIXA is trying to make easier to express clearly and safely.
+The score and decision are computed from inputs (`reason_code` and classifier verdict), not hardcoded output. Run it with `./scripts/run_primary_example.sh` and validate with `./scripts/validate_example.sh`.
 
-For a full walkthrough of this example, see [../examples/README.md](../examples/README.md). For the broader rationale behind this focus, see [STRATEGY.md](STRATEGY.md) and [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md).
+For a full walkthrough, see [../examples/README.md](../examples/README.md). For rationale, see [STRATEGY.md](STRATEGY.md) and [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md).
 
 ## Why ASTRIXA?
 

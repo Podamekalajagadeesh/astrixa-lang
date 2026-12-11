@@ -44,7 +44,7 @@ test, and the test asserts on behaviour rather than on a substring.
 ## Current status
 
 **Version:** 0.2.0-dev (pre-release)
-**Tests:** 638 compiler (607 integration in `compiler/tests/`, 31 unit in
+**Tests:** 641 compiler (610 integration in `compiler/tests/`, 31 unit in
 `compiler/src/`), 16 language server (11 differential against the compiler, 5
 protocol), 26 CLI — every figure checked by
 `compiler/tests/docs_claims.rs`
@@ -485,6 +485,9 @@ What is honestly still not there:
 
 **6. Async**
 Only after 1–5, and only if a real workflow needs it. RFC 0002 is still Draft.
+
+**Astrixcoin (ETH-like chain, user-requested direction)**
+Not started. Prerequisites and phased plan: [docs/ASTRIXCOIN_ROADMAP.md](ASTRIXCOIN_ROADMAP.md). Draft contract subset: [rfcs/0013-astrixcoin-contract-subset.md](../rfcs/0013-astrixcoin-contract-subset.md).
 
 **7. Type errors carry no line number — fixed, and the editor now uses them**
 

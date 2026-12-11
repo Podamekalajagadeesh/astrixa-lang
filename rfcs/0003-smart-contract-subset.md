@@ -23,6 +23,9 @@
 > intent. The syntax they are written in is not. Treat this as a statement of what
 > a contract subset should be *for*, and expect it to be amended against whatever
 > is actually built rather than implemented as written.
+>
+> Planning successor: `rfcs/0013-astrixcoin-contract-subset.md` (Draft) and
+> `docs/ASTRIXCOIN_ROADMAP.md`.
 
 ## Summary
 

@@ -104,6 +104,12 @@ If you just want the shortest path to the focused example after building the com
 ./scripts/run_primary_example.sh
 ```
 
+To validate the same workflow (compile + runtime + counterfactual/classifier checks):
+
+```bash
+./scripts/validate_example.sh
+```
+
 ---
 
 ## IDE Support

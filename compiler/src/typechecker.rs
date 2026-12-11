@@ -105,6 +105,8 @@ pub struct TypeChecker {
     /// inference and to the declared return check). One walk, one answer,
     /// one diagnostic.
     pending_returns: Vec<(Type, Span)>,
+    /// Whether the function currently being checked is a contract method (Astrixcoin subset).
+    current_contract_method: bool,
     /// Names bound by a `match` pattern whose arm has already ended, mapped to
     /// the pattern that bound them.
     ///
@@ -151,6 +153,7 @@ impl TypeChecker {
             pending_record_refs: Vec::new(),
             locals: std::collections::HashSet::new(),
             pending_returns: Vec::new(),
+            current_contract_method: false,
             pattern_retired: HashMap::new(),
         }
     }
@@ -328,12 +331,27 @@ impl TypeChecker {
             if self.records.contains_key(&target) {
                 continue;
             }
-            self.errors.push(CompileError::type_error(
-                &format!("unknown type '{target}' in {where_written}; expected one of {known}"),
+            let lower = target.to_ascii_lowercase();
+            let planned = matches!(lower.as_str(), "bytes");
+            let msg = if planned {
+                format!(
+                    "unknown type '{target}' in {where_written}; '{target}' is planned for Astrixcoin contracts but is not implemented yet (expected one of {known})"
+                )
+            } else {
+                format!("unknown type '{target}' in {where_written}; expected one of {known}")
+            };
+            let mut err = CompileError::type_error(
+                &msg,
                 self.file.clone(),
                 span.start.line,
                 span.start.column,
-            ));
+            );
+            if planned {
+                err = err.help(
+                    "See docs/ASTRIXCOIN_ROADMAP.md and rfcs/0013-astrixcoin-contract-subset.md",
+                );
+            }
+            self.errors.push(err);
         }
     }
 
@@ -606,6 +624,10 @@ impl TypeChecker {
 
                 let previous_module = self.current_module.clone();
                 self.current_module = name.split_once('.').map(|(m, _)| m.to_string());
+                let prev_contract_method = std::mem::replace(
+                    &mut self.current_contract_method,
+                    name.contains("__") && param_types.first().map(|t| matches!(t, Type::Record(r) if r.ends_with("__State"))).unwrap_or(false),
+                );
 
                 // Visible to every `return` in the body, so one that carries a
                 // value the backend cannot represent can tell whether the
@@ -633,6 +655,7 @@ impl TypeChecker {
                 let returns = std::mem::replace(&mut self.pending_returns, enclosing_returns);
                 self.current_module = previous_module;
                 self.current_declared_return = previous_declared_return;
+                self.current_contract_method = prev_contract_method;
                 self.loop_depth = caller_loop_depth;
                 let return_types: Vec<Type> = returns.iter().map(|(t, _)| t.clone()).collect();
                 // The first return whose type is *known*, which is what every
@@ -954,6 +977,25 @@ impl TypeChecker {
                 // has to agree with the element type, or `xs[0] = "x"` would put
                 // text where an array of integers is read back from.
                 let base_type = self.check_expr(base);
+                if base_type == Type::Map {
+                    let index_type = self.check_expr(index);
+                    if index_type != Type::Unknown
+                        && !matches!(index_type, Type::Int | Type::U256 | Type::U64 | Type::Address | Type::Bytes32 | Type::Bytes | Type::Bool | Type::String)
+                    {
+                        self.errors.push(CompileError::type_error(
+                            &format!("map key must be an integer/address/bytes32/bytes/string-compatible value, got {}", Self::type_to_readable_name(&index_type)),
+                            self.file.clone(), span.start.line, span.start.column,
+                        ));
+                    }
+                    let value_type = self.check_expr(value);
+                    if value_type != Type::Unknown && !matches!(value_type, Type::Int | Type::U256 | Type::U64 | Type::Address | Type::Bytes32 | Type::Bool) {
+                        self.errors.push(CompileError::type_error(
+                            &format!("map value must be an integer/address/bytes32-compatible value (MVP), got {}", Self::type_to_readable_name(&value_type)),
+                            self.file.clone(), span.start.line, span.start.column,
+                        ));
+                    }
+                    return;
+                }
                 if !base_type.is_array() && base_type != Type::Unknown {
                     self.errors.push(CompileError::type_error(
                         &format!(
@@ -1596,6 +1638,18 @@ impl TypeChecker {
                 let base_type = self.check_expr(base);
                 let index_type = self.check_expr(index);
 
+                if base_type == Type::Map {
+                    if index_type != Type::Unknown
+                        && !matches!(index_type, Type::Int | Type::U256 | Type::U64 | Type::Address | Type::Bytes32 | Type::Bytes | Type::Bool | Type::String)
+                    {
+                        self.errors.push(CompileError::type_error(
+                            &format!("map key must be an integer/address/bytes32/bytes/string-compatible value, got {}", Self::type_to_readable_name(&index_type)),
+                            self.file.clone(), span.start.line, span.start.column,
+                        ));
+                    }
+                    return Type::Int; // MVP: map values are integer/word slots
+                }
+
                 if !base_type.is_array() && base_type != Type::Unknown {
                     self.errors.push(CompileError::type_error(
                         &format!(
@@ -1711,6 +1765,22 @@ impl TypeChecker {
                 Type::Record(name.clone())
             }
             ExprKind::Field(base, field) => {
+                if let ExprKind::Identifier(base_name) = &base.kind {
+                    if matches!(base_name.as_str(), "msg" | "tx" | "block") {
+                        let supported = match base_name.as_str() {
+                            "msg" => "msg.sender, msg.value",
+                            "tx" => "tx.origin, tx.gas_price",
+                            "block" => "block.number, block.timestamp, block.coinbase",
+                            _ => "",
+                        };
+                        self.errors.push(CompileError::type_error(
+                            &format!("'{}.{}' is not supported", base_name, field),
+                            self.file.clone(), span.start.line, span.start.column,
+                        ).help(&format!("Supported contract context fields: {}. See rfcs/0013-astrixcoin-contract-subset.md", supported)));
+                        return Type::Unknown;
+                    }
+                }
+
                 let base_type = self.check_expr(base);
 
                 let Some(record_name) = self.record_name_of(&base_type) else {
@@ -1737,12 +1807,18 @@ impl TypeChecker {
                 }) {
                     Some(field_type) => field_type,
                     None => {
-                        self.errors.push(CompileError::type_error(
-                            &format!("'{record_name}' has no field '{field}'"),
+                        let display_name = record_name.strip_suffix("__State").unwrap_or(&record_name).to_string();
+                        let help = if record_name.ends_with("__State") {
+                            Some("Declare the field in `state ...` inside the contract.".to_string())
+                        } else { None };
+                        let mut err = CompileError::type_error(
+                            &format!("'{}' has no field '{}'", display_name, field),
                             self.file.clone(),
                             span.start.line,
                             span.start.column,
-                        ));
+                        );
+                        if let Some(h) = help { err = err.help(&h); }
+                        self.errors.push(err);
                         Type::Unknown
                     }
                 }
@@ -1837,18 +1913,39 @@ impl TypeChecker {
                     return found;
                 }
 
-                self.errors.push(CompileError::type_error(
+                let mut err = CompileError::type_error(
                     &format!("'{name}' is not declared"),
                     self.file.clone(),
                     span.start.line,
                     span.start.column,
-                ));
+                );
+                if matches!(name.as_str(), "msg" | "tx" | "block" | "state") {
+                    err = err.help(
+                        "contract context is only available inside `contract` methods (supported: `msg.sender`, `msg.value`, `tx.origin`, `tx.gas_price`, `block.number`, `block.timestamp`, `block.coinbase`, `state.<field>`). Other tx/block fields are not implemented yet. See docs/ASTRIXCOIN_ROADMAP.md and rfcs/0013-astrixcoin-contract-subset.md",
+                    );
+                }
+                self.errors.push(err);
                 Type::Unknown
             }
             ExprKind::Call(name, args) => {
                 // STEP 46: Check function call arguments
                 // Clone the signature to avoid borrowing issues
                 let sig = self.functions.get(name).cloned();
+
+                if self.current_contract_method {
+                    let forbidden = matches!(name.as_str(), "rand" | "time" | "sleep" | "input" | "println" | "print" | "exit");
+                    if forbidden {
+                        self.errors.push(CompileError::type_error(
+                            &format!("'{}' is not allowed in contract methods (nondeterministic or host I/O)", name),
+                            self.file.clone(), span.start.line, span.start.column,
+                        ).help("Astrixcoin contracts must be deterministic. Use pure logic/state/chain context only."));
+                    }
+                } else if matches!(name.as_str(), "emit" | "storage_get" | "storage_set" | "storage_map_get" | "storage_map_set") {
+                    self.errors.push(CompileError::type_error(
+                        &format!("'{}' is only valid inside contract methods", name),
+                        self.file.clone(), span.start.line, span.start.column,
+                    ).help("Storage/event hooks are contract-only in the Astrixcoin subset."));
+                }
 
                 // A builtin's arity used to go unchecked. The registry has carried
                 // a `param_count` throughout and nothing read it.
@@ -1900,13 +1997,23 @@ impl TypeChecker {
                     }
 
                     if let Some(arity) = crate::stdlib::builtin_arity(name) {
-                        if args.len() != arity {
+                        let ok = match name.as_str() {
+                            "require" => args.len() == 1 || args.len() == 2,
+                            "revert" => args.len() == 0 || args.len() == 1,
+                            _ => args.len() == arity,
+                        };
+                        if !ok {
+                            let expected = match name.as_str() {
+                                "require" => "1 or 2".to_string(),
+                                "revert" => "0 or 1".to_string(),
+                                _ => arity.to_string(),
+                            };
                             self.errors.push(CompileError::type_error(
                                 &format!(
                                     "'{}' expects {} argument{}, got {}",
                                     name,
-                                    arity,
-                                    if arity == 1 { "" } else { "s" },
+                                    expected,
+                                    if expected == "1" { "" } else { "s" },
                                     args.len()
                                 ),
                                 self.file.clone(),
@@ -1918,7 +2025,47 @@ impl TypeChecker {
 
                     for (i, arg) in args.iter().enumerate() {
                         let arg_type = self.check_expr(arg);
-                        if let Some(kind) = crate::stdlib::builtin_arg_kind(name, i) {
+                        if (name == "require" || name == "assert") && i == 0 {
+                            if arg_type != Type::Unknown && arg_type != Type::Bool && arg_type != Type::Int {
+                                self.errors.push(CompileError::type_error(
+                                    &format!(
+                                        "'{}' expects Bool or Int condition, got {} (argument 0)",
+                                        name,
+                                        Self::type_to_readable_name(&arg_type)
+                                    ),
+                                    self.file.clone(),
+                                    span.start.line,
+                                    span.start.column,
+                                ));
+                            }
+                        } else if name == "emit" && i == 0 {
+                            match &arg_type {
+                                Type::Record(r) if r.contains("__Event__") => {}
+                                Type::Unknown => {}
+                                Type::Record(_) => {
+                                    self.errors.push(CompileError::type_error(
+                                        &format!("'emit' expects a declared contract event record, got {}", Self::type_to_readable_name(&arg_type)),
+                                        self.file.clone(), span.start.line, span.start.column,
+                                    ).help("Declare an event in the contract and emit it as: emit(Name { field: value })"));
+                                }
+                                _ => {
+                                    self.errors.push(CompileError::type_error(
+                                        &format!("'emit' expects an event record value, got {}", Self::type_to_readable_name(&arg_type)),
+                                        self.file.clone(), span.start.line, span.start.column,
+                                    ).help("Declare an event in the contract and emit it as: emit(Name { field: value })"));
+                                }
+                            }
+                        } else if (name == "storage_get" && i == 0)
+                            || (name == "storage_set" && (i == 0 || i == 1))
+                            || (name == "storage_map_get" && (i == 0 || i == 1))
+                            || (name == "storage_map_set" && (i == 0 || i == 1 || i == 2)) {
+                            if arg_type != Type::Unknown && !matches!(arg_type, Type::Int | Type::U256 | Type::U64 | Type::Address | Type::Bytes32 | Type::Bytes | Type::String | Type::Bool) {
+                                self.errors.push(CompileError::type_error(
+                                    &format!("'{}' expects an integer/address/bytes/string-compatible key/value, got {} (argument {})", name, Self::type_to_readable_name(&arg_type), i),
+                                    self.file.clone(), span.start.line, span.start.column,
+                                ));
+                            }
+                        } else if let Some(kind) = crate::stdlib::builtin_arg_kind(name, i) {
                             if arg_type != Type::Unknown && !kind.accepts(&arg_type) {
                                 self.errors.push(CompileError::type_error(
                                     &format!(
@@ -2076,6 +2223,9 @@ impl TypeChecker {
 
                 if left_type == Type::Int && right_type == Type::Int {
                     Type::Int
+                } else if is_numeric(&left_type) && is_numeric(&right_type) && (left_type == Type::U256 || right_type == Type::U256) {
+                    // MVP numeric path for Astrixcoin contract subset (u256 modeled as i32/i64 backend value).
+                    Type::U256
                 } else if left_type == Type::String && right_type == Type::String {
                     // A literal string reaches the host as a `(ptr, len)` pair
                     // but a local holds one slot, so the pair is not something
@@ -2131,12 +2281,14 @@ impl TypeChecker {
 
                 if left_type == Type::Int && right_type == Type::Int {
                     Type::Int
+                } else if is_numeric(&left_type) && is_numeric(&right_type) && (left_type == Type::U256 || right_type == Type::U256) {
+                    Type::U256
                 } else if left_type == Type::Unknown || right_type == Type::Unknown {
                     Type::Unknown
                 } else {
                     self.errors.push(CompileError::type_error(
                         &format!(
-                            "arithmetic operator requires Int operands, got {} and {}",
+                            "arithmetic operator requires numeric operands, got {} and {}",
                             Self::type_to_readable_name(&left_type),
                             Self::type_to_readable_name(&right_type)
                         ),
@@ -2219,6 +2371,7 @@ impl TypeChecker {
                 // once, by the sub-expression that produced it, rather than
                 // twice: once there and again here as a bad comparison.
                 if (left_type == Type::Int && right_type == Type::Int)
+                    || (is_numeric(&left_type) && is_numeric(&right_type))
                     || left_type == Type::Unknown
                     || right_type == Type::Unknown
                 {
@@ -2226,7 +2379,7 @@ impl TypeChecker {
                 } else {
                     self.errors.push(CompileError::type_error(
                         &format!(
-                            "comparison operator requires Int operands, got {} and {}",
+                            "comparison operator requires numeric operands, got {} and {}",
                             Self::type_to_readable_name(&left_type),
                             Self::type_to_readable_name(&right_type)
                         ),
@@ -2317,13 +2470,23 @@ impl TypeChecker {
                     // separate path because the import resolver has already
                     // rewritten an imported call to its qualified name, so
                     // `ai.classify("a", "b")` arrives here and not at `ExprKind::Call`.
-                    if args.len() != arity {
+                    let ok = match qualified.as_str() {
+                        "require" => args.len() == 1 || args.len() == 2,
+                        "revert" => args.len() == 0 || args.len() == 1,
+                        _ => args.len() == arity,
+                    };
+                    if !ok {
+                        let expected = match qualified.as_str() {
+                            "require" => "1 or 2".to_string(),
+                            "revert" => "0 or 1".to_string(),
+                            _ => arity.to_string(),
+                        };
                         self.errors.push(CompileError::type_error(
                             &format!(
                                 "'{}' expects {} argument{}, got {}",
                                 qualified,
-                                arity,
-                                if arity == 1 { "" } else { "s" },
+                                expected,
+                                if expected == "1" { "" } else { "s" },
                                 args.len()
                             ),
                             self.file.clone(),
@@ -2338,7 +2501,41 @@ impl TypeChecker {
                 // without it the qualified spelling would be the one that lets a
                 // number reach a model.
                 for (i, arg_type) in arg_types.iter().enumerate() {
-                    if let Some(kind) = crate::stdlib::builtin_arg_kind(&qualified, i) {
+                    if (qualified == "require" || qualified == "assert") && i == 0 {
+                        if *arg_type != Type::Unknown && *arg_type != Type::Bool && *arg_type != Type::Int {
+                            self.errors.push(CompileError::type_error(
+                                &format!("'{}' expects Bool or Int condition, got {} (argument 0)", qualified, Self::type_to_readable_name(arg_type)),
+                                self.file.clone(), span.start.line, span.start.column,
+                            ));
+                        }
+                    } else if (qualified == "storage_get" && i == 0)
+                        || (qualified == "storage_set" && (i == 0 || i == 1))
+                        || (qualified == "storage_map_get" && (i == 0 || i == 1))
+                        || (qualified == "storage_map_set" && (i == 0 || i == 1 || i == 2)) {
+                        if *arg_type != Type::Unknown && !matches!(arg_type, Type::Int | Type::U256 | Type::U64 | Type::Address | Type::Bytes32 | Type::Bytes | Type::String | Type::Bool) {
+                            self.errors.push(CompileError::type_error(
+                                &format!("'{}' expects an integer/address/bytes/string-compatible key/value, got {} (argument {})", qualified, Self::type_to_readable_name(arg_type), i),
+                                self.file.clone(), span.start.line, span.start.column,
+                            ));
+                        }
+                    } else if qualified == "emit" && i == 0 {
+                        match arg_type {
+                            Type::Record(r) if r.contains("__Event__") => {}
+                            Type::Unknown => {}
+                            Type::Record(_) => {
+                                self.errors.push(CompileError::type_error(
+                                    &format!("'emit' expects a declared contract event record, got {}", Self::type_to_readable_name(arg_type)),
+                                    self.file.clone(), span.start.line, span.start.column,
+                                ).help("Declare an event in the contract and emit it as: emit(Name { field: value })"));
+                            }
+                            _ => {
+                                self.errors.push(CompileError::type_error(
+                                    &format!("'emit' expects an event record value, got {}", Self::type_to_readable_name(arg_type)),
+                                    self.file.clone(), span.start.line, span.start.column,
+                                ).help("Declare an event in the contract and emit it as: emit(Name { field: value })"));
+                            }
+                        }
+                    } else if let Some(kind) = crate::stdlib::builtin_arg_kind(&qualified, i) {
                         if *arg_type != Type::Unknown && !kind.accepts(arg_type) {
                             self.errors.push(CompileError::type_error(
                                 &format!(
@@ -2714,6 +2911,12 @@ impl TypeChecker {
             Type::Bool => "Bool".to_string(),
             Type::String => "String".to_string(),
             Type::Record(name) => name.clone(),
+            Type::Address => "Address".to_string(),
+            Type::U256 => "U256".to_string(),
+            Type::U64 => "U64".to_string(),
+            Type::Bytes32 => "Bytes32".to_string(),
+            Type::Bytes => "Bytes".to_string(),
+            Type::Map => "Map".to_string(),
             Type::Void => "Void".to_string(),
             Type::Unknown => "Unknown".to_string(),
         }
@@ -2794,6 +2997,15 @@ impl TypeChecker {
         // Same tolerance for an unknown operand as the ordering operators use.
         if (left_type == Type::Int && right_type == Type::Int)
             || (left_type == Type::Bool && right_type == Type::Bool)
+            || (left_type == Type::Address && right_type == Type::Address)
+            || ((left_type == Type::Address && right_type == Type::Int)
+                || (left_type == Type::Int && right_type == Type::Address))
+            || (left_type == Type::Bytes32 && right_type == Type::Bytes32)
+            || ((left_type == Type::Bytes32 && right_type == Type::Int)
+                || (left_type == Type::Int && right_type == Type::Bytes32))
+            || ((left_type == Type::Bytes32 && right_type.is_text())
+                || (left_type.is_text() && right_type == Type::Bytes32))
+            || (is_numeric(&left_type) && is_numeric(&right_type))
             || (left_type.is_text() && right_type.is_text())
             || left_type == Type::Unknown
             || right_type == Type::Unknown
@@ -2802,7 +3014,7 @@ impl TypeChecker {
         } else {
             self.errors.push(CompileError::type_error(
                 &format!(
-                    "'{}' requires two Int, Bool or text operands, got {} and {}",
+                    "'{}' requires two Int, Bool, Address or text operands, got {} and {}",
                     operator,
                     Self::type_to_readable_name(&left_type),
                     Self::type_to_readable_name(&right_type)
@@ -3390,6 +3602,10 @@ fn array_element_of(expr: &Expr, locals: &HashMap<String, Type>) -> Option<Type>
 /// host string was not a string, and `fn s(m: string)` could not be called with
 /// `ai.classify(...)` even though both were text. Making a literal NUL-terminated
 /// left one representation and the distinction had nothing left to distinguish.
+fn is_numeric(t: &Type) -> bool {
+    matches!(t, Type::Int | Type::U256 | Type::U64)
+}
+
 fn types_agree(value: &Type, declared: &Type) -> bool {
     if value == declared {
         return true;
@@ -3398,6 +3614,13 @@ fn types_agree(value: &Type, declared: &Type) -> bool {
         (Type::Array(value_element), Type::Array(declared_element)) => {
             **value_element == Type::Unknown || **declared_element == Type::Unknown
         }
+        // MVP: allow Int literals/ints where u256/u64/Address are expected (Astrixcoin contract subset).
+        (Type::Int, Type::U256) | (Type::U256, Type::Int) => true,
+        (Type::Int, Type::U64) | (Type::U64, Type::Int) => true,
+        (Type::Int, Type::Address) | (Type::Address, Type::Int) => true,
+        (Type::Int, Type::Bytes32) | (Type::Bytes32, Type::Int) => true,
+        (Type::String, Type::Bytes32) | (Type::Bytes32, Type::String) => true,
+        (Type::Int, Type::Map) | (Type::Map, Type::Int) => true,
         _ => false,
     }
 }

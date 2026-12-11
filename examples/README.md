@@ -17,6 +17,11 @@ deterministic reason score with an AI classifier's verdict.
 ./scripts/run_primary_example.sh
 ```
 
+**Validate (compile + runtime + counterfactual + classifier checks):**
+```bash
+./scripts/validate_example.sh
+```
+
 Or by hand — the compiler emits WebAssembly *text*, so `wat2wasm` sits between
 it and the runtime:
 ```bash

@@ -282,6 +282,24 @@ impl Lexer {
         let start = self.position;
         let mut is_float = false;
 
+        // Hex integer literal: 0xFF
+        if self.position + 2 < self.input.len()
+            && self.input[self.position] == '0'
+            && (self.input[self.position + 1] == 'x' || self.input[self.position + 1] == 'X')
+            && self.input[self.position + 2].is_ascii_hexdigit()
+        {
+            self.advance(); // 0
+            self.advance(); // x/X
+            while self.position < self.input.len() && self.input[self.position].is_ascii_hexdigit() {
+                self.advance();
+            }
+            let text: String = self.input[start + 2..self.position].iter().collect();
+            return match i64::from_str_radix(&text, 16) {
+                Ok(num) => Token::Number(num),
+                Err(_) => Token::Identifier(self.input[start..self.position].iter().collect()),
+            };
+        }
+
         // Read integer part
         while self.position < self.input.len() && self.input[self.position].is_numeric() {
             self.advance();

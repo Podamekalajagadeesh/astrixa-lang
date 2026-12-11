@@ -103,7 +103,7 @@
 </main>
 
 <script type="module">
-import init, { compile, compile_to_wat, version } from './static/astrixa_compiler.js';
+import init, { compile, compile_to_wat, compile_contract_abi, version } from './static/astrixa_compiler.js';
 
 const $ = (id) => document.getElementById(id);
 const out = $('output'), watPane = $('wat'), source = $('source');
@@ -289,6 +289,15 @@ function buildImports(classification) {
         line('[ai.embed] ' + readCString(ptr));
         return allocHostString('[0.1, 0.2, 0.3, ...]');
       },
+
+      // Astrixcoin contract hooks (MVP, in-browser)
+      gas_left: () => ((window.__ax_gas_left ?? 1000000) | 0),
+      gas_charge: (amount) => { window.__ax_gas_left = ((window.__ax_gas_left ?? 1000000) | 0) - (amount|0); if ((window.__ax_gas_left|0) < 0) throw new Error('out of gas'); },
+      emit: (ptr) => { line('[event] ptr=' + ptr); },
+      storage_get: (key) => { window.__ax_storage = window.__ax_storage || new Map(); return (window.__ax_storage.get(key) | 0); },
+      storage_set: (key, value) => { window.__ax_storage = window.__ax_storage || new Map(); window.__ax_storage.set(key, value | 0); },
+      storage_map_get: (mapId, key) => { window.__ax_storage_maps = window.__ax_storage_maps || new Map(); const m = window.__ax_storage_maps.get(mapId) || new Map(); return (m.get(key) | 0); },
+      storage_map_set: (mapId, key, value) => { window.__ax_storage_maps = window.__ax_storage_maps || new Map(); let m = window.__ax_storage_maps.get(mapId); if (!m) { m = new Map(); window.__ax_storage_maps.set(mapId, m); } m.set(key, value | 0); },
     },
   };
 }
@@ -314,8 +323,10 @@ async function run() {
 
   try {
     const binary = compile(source.value);
+    const abi = compile_contract_abi(source.value);
     if ($('showWat').checked) {
       watPane.textContent = compile_to_wat(source.value);
+      if (abi && abi !== '[]') watPane.textContent += "\n\n// Contract ABI\n" + abi;
     }
 
     const module = await WebAssembly.instantiate(binary, buildImports($('verdict').value));

@@ -25,3 +25,5 @@ when someone intends to get to it.
 | `package_usage_example.ax` | Calls `factorial`, which no module defines, and `print`s with several arguments at once. |
 | `smart_contract_token.ax` | A `u256` type. There is no 32- or 64-bit integer in the language yet. |
 | `defi_portfolio_demo.ax` | `import "ai-tools"`, which no module provides. |
+
+Planned direction (not implemented): [docs/ASTRIXCOIN_ROADMAP.md](../../docs/ASTRIXCOIN_ROADMAP.md) and [rfcs/0013-astrixcoin-contract-subset.md](../../rfcs/0013-astrixcoin-contract-subset.md).

@@ -33,6 +33,8 @@ fi
 WAT2WASM=""
 if command -v wat2wasm >/dev/null 2>&1; then
   WAT2WASM="wat2wasm"
+elif [ -x "$ROOT_DIR/node_modules/.bin/wat2wasm" ]; then
+  WAT2WASM="$ROOT_DIR/node_modules/.bin/wat2wasm"
 elif npx --no-install wat2wasm --version >/dev/null 2>&1; then
   WAT2WASM="npx --no-install wat2wasm"
 else
@@ -52,3 +54,6 @@ echo
 echo "Running example with the ASTRIXA runtime..."
 echo
 node "$ROOT_DIR/runtime/run.js" "$EXAMPLE_WASM"
+
+echo
+echo "Tip: run ./scripts/validate_example.sh for compile+runtime regression checks."

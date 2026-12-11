@@ -225,6 +225,12 @@ function cStringBytes(ptr) {
   return bytes.subarray(ptr, end);
 }
 
+function axStorageKey(key, memoryInstance) {
+  // MVP: Astrixcoin contract values/keys are i32 handles. Use numeric identity.
+  // (Pointer-string hashing caused collisions with small numeric keys like addresses.)
+  return `i:${key | 0}`;
+}
+
 /**
  * Hand out a NUL-terminated region of the module's memory for the host to
  * return a string in, and return its address.
@@ -389,6 +395,19 @@ const astrixaStdlib = {
       console.error(`\n❌ ASTRIXA PANIC: ${message}`);
       process.exit(1);
     },
+
+    // Astrixcoin contract hooks (MVP)
+    gas_left: () => ((global.__ax_gas_left ?? 1000000) | 0),
+    gas_charge: (amount) => {
+      const a = amount | 0;
+      global.__ax_gas_left = ((global.__ax_gas_left ?? 1000000) | 0) - a;
+      if ((global.__ax_gas_left | 0) < 0) throw new Error("out of gas");
+    },
+    emit: (ptr) => { console.log(`🧾 EVENT ptr=${ptr}`); },
+    storage_get: (key) => { global.__ax_storage = global.__ax_storage || new Map(); return (global.__ax_storage.get(key) | 0); },
+    storage_set: (key, value) => { global.__ax_storage = global.__ax_storage || new Map(); global.__ax_storage.set(key, value | 0); },
+    storage_map_get: (mapId, key) => { global.__ax_storage_maps = global.__ax_storage_maps || new Map(); const m = global.__ax_storage_maps.get(mapId) || new Map(); return (m.get(key) | 0); },
+    storage_map_set: (mapId, key, value) => { global.__ax_storage_maps = global.__ax_storage_maps || new Map(); let m = global.__ax_storage_maps.get(mapId); if (!m) { m = new Map(); global.__ax_storage_maps.set(mapId, m); } m.set(key, value | 0); },
 
     // ==========================================
     // FILE SYSTEM FUNCTIONS (WITH SECURITY)

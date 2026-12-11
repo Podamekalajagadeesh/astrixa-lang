@@ -88,7 +88,7 @@ impl ArgKind {
         match self {
             ArgKind::Int => "an integer",
             ArgKind::Text => "text",
-            ArgKind::TextOrArray => "text or an array",
+            ArgKind::TextOrArray => "text, bytes, or an array",
         }
     }
 
@@ -101,7 +101,7 @@ impl ArgKind {
         match self {
             ArgKind::Int => *ty == crate::types::Type::Int,
             ArgKind::Text => ty.is_text(),
-            ArgKind::TextOrArray => ty.is_text() || ty.is_array(),
+            ArgKind::TextOrArray => ty.is_text() || ty.is_array() || *ty == crate::types::Type::Bytes,
         }
     }
 }
@@ -131,6 +131,23 @@ pub fn builtin_arg_kind(name: &str, index: usize) -> Option<ArgKind> {
         ("web3.sign", 0) | ("web3.keccak", 0) | ("web3.balance", 0) | ("web3.send", 0) => {
             Some(Text)
         }
+        // storage hooks are MVP numeric-slot based; typechecker special-cases these.
+        ("storage_get", 0) => Some(Int),
+        ("storage_set", 0) => Some(Int),
+        ("storage_set", 1) => Some(Int),
+        ("storage_map_get", 0) => Some(Int),
+        ("storage_map_get", 1) => Some(Int),
+        ("storage_map_set", 0) => Some(Int),
+        ("storage_map_set", 1) => Some(Int),
+        ("storage_map_set", 2) => Some(Int),
+        // Contract guard / gas hooks
+        ("require", 0) => Some(Int),
+        ("require", 1) => Some(Text),
+        ("assert", 0) => Some(Int),
+        ("revert", 0) => Some(Text),
+        ("gas_charge", 0) => Some(Int),
+        // emit arg is checked specially (must be event record)
+        
         // `print`/`println`/`panic` are walked by `is_string_param_builtin`,
         // and `time`/`input`/`web3.wallet` take no arguments at all.
         _ => None,
@@ -316,6 +333,76 @@ pub static STDLIB_FUNCTIONS: &[StdlibFunction] = &[
         name: "panic",
         category: StdlibCategory::Core,
         description: "Abort with a message",
+        param_count: 1,
+        return_type: "void",
+    },
+    StdlibFunction {
+        name: "require",
+        category: StdlibCategory::Core,
+        description: "Abort if condition is false (contract guard); optional message",
+        param_count: 2,
+        return_type: "void",
+    },
+    StdlibFunction {
+        name: "assert",
+        category: StdlibCategory::Core,
+        description: "Abort if condition is false (contract guard alias)",
+        param_count: 1,
+        return_type: "void",
+    },
+    StdlibFunction {
+        name: "revert",
+        category: StdlibCategory::Core,
+        description: "Abort execution (optional message)",
+        param_count: 1,
+        return_type: "void",
+    },
+    StdlibFunction {
+        name: "emit",
+        category: StdlibCategory::Core,
+        description: "Emit a contract event/log (MVP no-op in WASM; ABI metadata only)",
+        param_count: 1,
+        return_type: "void",
+    },
+    StdlibFunction {
+        name: "storage_get",
+        category: StdlibCategory::Web3,
+        description: "Read a storage slot by key (Astrixcoin contract runtime hook)",
+        param_count: 1,
+        return_type: "int",
+    },
+    StdlibFunction {
+        name: "storage_set",
+        category: StdlibCategory::Web3,
+        description: "Write a storage slot by key/value (Astrixcoin contract runtime hook)",
+        param_count: 2,
+        return_type: "void",
+    },
+    StdlibFunction {
+        name: "storage_map_get",
+        category: StdlibCategory::Web3,
+        description: "Read a map storage slot by map/key (Astrixcoin contract runtime hook)",
+        param_count: 2,
+        return_type: "int",
+    },
+    StdlibFunction {
+        name: "storage_map_set",
+        category: StdlibCategory::Web3,
+        description: "Write a map storage slot by map/key/value (Astrixcoin contract runtime hook)",
+        param_count: 3,
+        return_type: "void",
+    },
+    StdlibFunction {
+        name: "gas_left",
+        category: StdlibCategory::Core,
+        description: "Remaining gas units (Astrixcoin runtime hook; MVP host-provided)",
+        param_count: 0,
+        return_type: "int",
+    },
+    StdlibFunction {
+        name: "gas_charge",
+        category: StdlibCategory::Core,
+        description: "Charge gas units (Astrixcoin runtime hook; MVP host-provided)",
         param_count: 1,
         return_type: "void",
     },

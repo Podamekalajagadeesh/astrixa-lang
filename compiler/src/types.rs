@@ -47,6 +47,16 @@ pub enum Type {
     /// RFC 0010 removed the line that outlived it. See RFC 0004 for the record
     /// and RFC 0009 for the representation.
     Record(String),
+    /// An account/contract address (Astrixcoin). Represented as an i32 handle for now.
+    Address,
+    /// An unsigned 256-bit integer (Astrixcoin). Represented as i64 in current WASM MVP.
+    U256,
+    U64,
+    Bytes32,
+    /// Dynamic bytes/blob value (MVP: pointer-sized handle).
+    Bytes,
+    /// Opaque storage map handle (Astrixcoin MVP). Backed by i32 handle/slot id.
+    Map,
     Void,
     Unknown,
 }
@@ -96,6 +106,12 @@ impl Type {
             Type::String => Some("String"),
             Type::Array(_) => Some("Array"),
             Type::Record(name) => Some(name),
+            Type::Address => Some("Address"),
+            Type::U256 => Some("U256"),
+            Type::U64 => Some("U64"),
+            Type::Bytes32 => Some("Bytes32"),
+            Type::Bytes => Some("Bytes"),
+            Type::Map => Some("Map"),
             Type::Void => Some("Void"),
             Type::Unknown => None,
         }
@@ -118,13 +134,16 @@ impl Type {
             "bool" => Some(Type::Bool),
             "string" => Some(Type::String),
             // An array of integers. That is what every array in this language
-            // was for as long as the annotation has existed, so `array` means
-            // what it has always meant rather than becoming a type nothing can
-            // index. A text array is passed to a parameter left unannotated,
-            // where the call sites say what arrives — and passing one where
-            // `array` is written is a type error naming both element types,
-            // rather than a body that prints a pointer as a number.
+            // is until array elements carry a type as records will; so the
+            // annotation means exactly that, and an array of text is not something
+            // this name promises.
             "array" => Some(Type::Array(Box::new(Type::Int))),
+            "address" => Some(Type::Address),
+            "u256" => Some(Type::U256),
+            "u64" => Some(Type::U64),
+            "bytes32" => Some(Type::Bytes32),
+            "bytes" => Some(Type::Bytes),
+            "map" => Some(Type::Map),
             _ => None,
         }
     }
@@ -133,7 +152,7 @@ impl Type {
     pub fn parse(name: &str) -> Result<Type, String> {
         Type::from_name(name).ok_or_else(|| {
             let mut known = String::new();
-            for candidate in ["int", "float", "bool", "string", "array"] {
+            for candidate in ["int", "float", "bool", "string", "array", "address", "u256", "u64", "bytes32", "bytes", "map"] {
                 if !known.is_empty() {
                     known.push_str(", ");
                 }
@@ -166,7 +185,7 @@ impl Type {
     /// "unknown type" message is written once, and so adding a primitive is a
     /// single change.
     pub fn known_type_names(records: &[String]) -> String {
-        let mut names: Vec<&str> = vec!["int", "float", "bool", "string", "array"];
+        let mut names: Vec<&str> = vec!["int", "float", "bool", "string", "array", "address", "u256", "u64", "bytes32", "bytes", "map"];
         names.extend(records.iter().map(String::as_str));
         names.join(", ")
     }

@@ -1,0 +1,19 @@
+contract AstrixCoin {
+    state total_supply: u256
+    state owner: Address
+
+    fn init() {
+        owner = msg.sender
+        total_supply = 0
+    }
+
+    fn mint(to: Address, amount: u256) {
+        require(msg.sender == owner, "only owner")
+        total_supply = total_supply + amount
+        to = to
+    }
+
+    fn supply() -> u256 {
+        return total_supply
+    }
+}

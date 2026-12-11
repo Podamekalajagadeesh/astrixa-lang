@@ -18,7 +18,8 @@ any of it yourself.
 | **Type System** | ✅ Working | ⚠️ Alpha | Static typing with inference; records with field access; no generics |
 | **WebAssembly** | ✅ Working | ✅ Yes | Full compilation pipeline |
 | **Standard Library** | ✅ Partial | ⚠️ Basic only | 29 host builtins; 2 of 11 `.ax` modules parse |
-| **Smart Contracts** | 🚧 Not implemented | ❌ No | No `contract`, no `state`, no `msg.sender`, no EVM |
+| **Smart Contracts (Astrixcoin subset)** | 🚧 MVP (compiler+local runner) | ❌ No | `contract/state/event/fn`, `Address/u256/u64/bytes32/bytes/map`, `msg/tx/block`, `require/assert/revert/emit`, internal contract calls, hex literals, storage/map hooks, `gas_left/gas_charge`, ABI JSON (wasm/signature/selector/slots); `runtime/run_contract.js` runs/inspects/exec-batches methods (selector dispatch, dry-run, receipts, JSON state); no real 256-bit ABI/storage layout/instruction gas/VM/tx/chain |
+| **Astrixcoin (ETH-like chain)** | 🚧 Planned | ❌ No | Not started; see [ASTRIXCOIN_ROADMAP.md](ASTRIXCOIN_ROADMAP.md) |
 | **AI Operations** | ✅ Mock + live provider | ⚠️ Limited | OpenAI-compatible; mock when offline, and it says so |
 | **Web Server Runtime** | 🚧 Not implemented | ❌ No | Design only; `stdlib/web.ax` does not parse |
 | **Package Manager** | ⚠️ Local only | ❌ No | `add`/`remove`/`list` work; no registry, version ignored |
@@ -536,35 +537,23 @@ not exist, and none of the three parses.
 
 ---
 
-## 🚧 Smart Contracts — not implemented
+## 🚧 Smart Contracts (Astrixcoin subset) — compiler MVP
 
-There is no contract language. `contract`, `state`, `msg.sender`, `U256` and
-`Address` are all absent, and nothing emits EVM bytecode. Contract-shaped source
-is a compile error rather than a module that looks like a contract:
+Implemented (compiler/language MVP, no chain/node/VM):
+- `contract` declarations with `state`, `event`, and methods.
+- Types: `Address`, `u256`, `u64`, `bytes32` (MVP; current backend stores values as i32 slots). `bytes` is still not implemented.
+- Context in methods: `msg.sender`, `msg.value`, `tx.origin`, `tx.gas_price`, `block.number`, `block.timestamp`, `block.coinbase`.
+- `require(cond, msg)`, `revert(msg)`, `emit(Event { ... })` (emit is a runtime hook / ABI metadata; no on-chain log system).
+- Determinism guard: nondeterministic/host I/O builtins rejected in contract methods.
+- Compiler emits `.wat` and `.abi.json` for contracts.
 
-```text
-SyntaxError in transfer.ax:1
-'contract' cannot start a declaration
-help: there is no contract language: 'contract', 'state' and 'msg.sender' are not
-implemented, so a contract body is not read as declarations. The examples that
-need them are in examples/wip/, each with what it waits on
-```
+Not implemented (still required for real Astrixcoin contracts/chain):
+- true 256-bit arithmetic/overflow semantics and real address/bytes32 encoding
+- mappings/string-keyed state, persistent storage layout/state transition engine
+- call/tx ABI encoding/decoding, event log encoding, gas metering, deterministic VM/runtime
+- deployment/calls, accounts/ledger/consensus/P2P/RPC (chain is separate)
 
-It used to compile. The parser had no `contract` rule and skipped unrecognised
-top-level tokens, so `contract C { fn f() {} }` produced the same module as
-`fn f() {}` at the top level. The failure was silent and the output was
-indistinguishable from a real contract, which is how an earlier version of this
-document came to describe the contract language as a proof-of-concept.
-
-**The five examples that want this are quarantined** in
-[`examples/wip/`](../examples/wip/README.md), each with the specific missing
-feature, and `KNOWN_UNCOMPILABLE_EXAMPLES` in `compiler/tests/wat_validity.rs`
-fails both when an unlisted example breaks and when a listed one starts
-compiling — so the gap is tracked rather than hidden.
-
-There was gas metering in earlier versions. It was removed, because it measured an
-interpreter that was also removed; `docs/GAS_MODEL.md` is kept and marked
-historical.
+Examples: `examples/astrixcoin_counter.ax`, `examples/astrixcoin_token.ax`.
 
 ---
 

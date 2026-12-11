@@ -8,13 +8,19 @@ fn compile_source(
     input_file: Option<String>,
     output_file: Option<String>,
 ) -> Result<String, String> {
-    let wasm_module =
-        pipeline::compile_to_wat(source, input_file.as_deref()).map_err(|e| e.to_string())?;
+    let (wasm_module, abis) =
+        pipeline::compile_to_wat_and_abis(source, input_file.as_deref()).map_err(|e| e.to_string())?;
 
     if let Some(input) = input_file {
         let output = output_file.unwrap_or_else(|| default_output_path(&input));
         fs::write(&output, &wasm_module)
             .map_err(|e| format!("Error writing output file: {}", e))?;
+        if !abis.is_empty() {
+            let abi_path = format!("{}.abi.json", output.strip_suffix(".wat").unwrap_or(&output));
+            fs::write(&abi_path, pipeline::abis_to_json(&abis))
+                .map_err(|e| format!("Error writing ABI file: {}", e))?;
+            println!("📄 ABI output saved to: {}", abi_path);
+        }
     }
 
     Ok(wasm_module)

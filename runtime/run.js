@@ -78,6 +78,16 @@ function cStringBytes(ptr) {
   }
   return bytes.subarray(ptr, end);
 }
+
+function cString(ptr) {
+  return new TextDecoder("utf-8").decode(cStringBytes(ptr));
+}
+
+function axStorageKey(key, memoryInstance) {
+  // MVP: Astrixcoin contract values/keys are i32 handles. Use numeric identity.
+  // (Pointer-string hashing caused collisions with small numeric keys like addresses.)
+  return `i:${key | 0}`;
+}
 /**
  * Hand out a NUL-terminated region of the module's memory for a builtin to
  * return a string in, and return its address.
@@ -247,6 +257,43 @@ const astrixaStdlib = {
       console.error(`\n❌ ASTRIXA PANIC: ${message}`);
       console.error("Program terminated.\n");
       process.exit(1);
+    },
+
+    // Astrixcoin contract hooks (MVP)
+    gas_left: () => ((global.__ax_gas_left ?? 1000000) | 0),
+    gas_charge: (amount) => {
+      const a = amount | 0;
+      global.__ax_gas_left = ((global.__ax_gas_left ?? 1000000) | 0) - a;
+      if ((global.__ax_gas_left | 0) < 0) throw new Error("out of gas");
+    },
+    emit: (ptr) => {
+      let msg = `ptr=${ptr}`;
+      try { if (memoryInstance && ptr) msg = cString(ptr); } catch {}
+      console.log(`🧾 EVENT ${msg}`);
+    },
+
+    // Storage hooks (MVP in-memory). Pointer-like keys are hashed as NUL-terminated bytes when possible.
+    storage_get: (key) => {
+      global.__ax_storage = global.__ax_storage || new Map();
+      const k = axStorageKey(key, memoryInstance);
+      return (global.__ax_storage.get(k) | 0);
+    },
+    storage_set: (key, value) => {
+      global.__ax_storage = global.__ax_storage || new Map();
+      const k = axStorageKey(key, memoryInstance);
+      global.__ax_storage.set(k, value | 0);
+    },
+    storage_map_get: (mapId, key) => {
+      global.__ax_storage_maps = global.__ax_storage_maps || new Map();
+      const m = global.__ax_storage_maps.get(mapId | 0) || new Map();
+      return (m.get(axStorageKey(key, memoryInstance)) | 0);
+    },
+    storage_map_set: (mapId, key, value) => {
+      global.__ax_storage_maps = global.__ax_storage_maps || new Map();
+      const id = mapId | 0;
+      let m = global.__ax_storage_maps.get(id);
+      if (!m) { m = new Map(); global.__ax_storage_maps.set(id, m); }
+      m.set(axStorageKey(key, memoryInstance), value | 0);
     },
 
     // ==========================================

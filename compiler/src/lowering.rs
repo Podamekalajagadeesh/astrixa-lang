@@ -420,12 +420,20 @@ fn lower_statement(stmt: &Stmt, function: &mut IRFunction, ctx: &mut LowerCtx) {
             ctx.close(1);
         }
         StmtKind::IndexAssign { base, index, value } => {
-            // Order matters: codegen's store reads base, then index, then
-            // value, which is the order the three are pushed here.
-            lower_expression(base, function, ctx);
-            lower_expression(index, function, ctx);
-            lower_expression(value, function, ctx);
-            function.add_instruction(IRInstr::StoreElem);
+            let base_type = crate::typechecker::infer_type_in(&ctx.types, ctx.scope.as_deref(), base);
+            if base_type == crate::types::Type::Map {
+                lower_expression(base, function, ctx);
+                lower_expression(index, function, ctx);
+                lower_expression(value, function, ctx);
+                function.add_instruction(IRInstr::CallStd("storage_map_set".to_string()));
+            } else {
+                // Order matters: codegen's store reads base, then index, then
+                // value, which is the order the three are pushed here.
+                lower_expression(base, function, ctx);
+                lower_expression(index, function, ctx);
+                lower_expression(value, function, ctx);
+                function.add_instruction(IRInstr::StoreElem);
+            }
         }
 
         StmtKind::FieldAssign { base, field, value } => {
@@ -466,6 +474,10 @@ fn lower_statement(stmt: &Stmt, function: &mut IRFunction, ctx: &mut LowerCtx) {
 
             lower_expression(condition, function, ctx);
             function.add_instruction(IRInstr::BrIfFalse(1));
+
+            // MVP gas metering: charge per loop iteration (prevents unbounded loops).
+            function.add_instruction(IRInstr::LoadConstInt(1));
+            function.add_instruction(IRInstr::CallStd("gas_charge".to_string()));
 
             // A nested loop records its own target, and this one is restored
             // after, so `break` inside the inner loop leaves the inner one.
@@ -788,6 +800,39 @@ fn lower_expression(expr: &Expr, function: &mut IRFunction, ctx: &mut LowerCtx) 
                 }
             }
 
+            // Contract guard: require(cond, msg) => if not cond { panic(msg) }
+            // Also supports require(cond) / assert(cond) with default message.
+            if (name == "require" && (args.len() == 1 || args.len() == 2)) || (name == "assert" && args.len() == 1) {
+                lower_expression(&args[0], function, ctx);
+                function.add_instruction(IRInstr::IfStart);
+                // condition true => no-op
+                function.add_instruction(IRInstr::ElseStart);
+                if args.len() == 2 {
+                    lower_expression(&args[1], function, ctx);
+                } else {
+                    function.add_instruction(IRInstr::LoadConstString("require failed".to_string()));
+                }
+                function.add_instruction(IRInstr::Panic);
+                function.add_instruction(IRInstr::IfEnd);
+                return;
+            }
+            // revert(msg?) => panic(msg/default)
+            if name == "revert" && (args.is_empty() || args.len() == 1) {
+                if let Some(arg) = args.first() {
+                    lower_expression(arg, function, ctx);
+                } else {
+                    function.add_instruction(IRInstr::LoadConstString("revert".to_string()));
+                }
+                function.add_instruction(IRInstr::Panic);
+                return;
+            }
+            // emit(event_value) => call host hook (runtime may log; ABI carries event metadata)
+            if name == "emit" && args.len() == 1 {
+                lower_expression(&args[0], function, ctx);
+                function.add_instruction(IRInstr::CallStd("emit".to_string()));
+                return;
+            }
+
             // Lower arguments first (left to right)
             for arg in args {
                 lower_expression(arg, function, ctx);
@@ -860,9 +905,16 @@ fn lower_expression(expr: &Expr, function: &mut IRFunction, ctx: &mut LowerCtx) 
             }
         }
         ExprKind::Index(base, index) => {
-            lower_expression(base, function, ctx);
-            lower_expression(index, function, ctx);
-            function.add_instruction(IRInstr::LoadElem);
+            let base_type = crate::typechecker::infer_type_in(&ctx.types, ctx.scope.as_deref(), base);
+            if base_type == crate::types::Type::Map {
+                lower_expression(base, function, ctx);
+                lower_expression(index, function, ctx);
+                function.add_instruction(IRInstr::CallStd("storage_map_get".to_string()));
+            } else {
+                lower_expression(base, function, ctx);
+                lower_expression(index, function, ctx);
+                function.add_instruction(IRInstr::LoadElem);
+            }
         }
         ExprKind::RecordLit(name, fields) => {
             // Allocate, then store each field, then leave the address on the

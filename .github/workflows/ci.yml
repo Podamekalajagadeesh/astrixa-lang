@@ -225,128 +225,17 @@ jobs:
       - name: Build compiler
         run: cargo build --manifest-path compiler/Cargo.toml --bin astrixa
 
-      # This step is the compiler/runtime contract test. Every host function the
-      # compiler imports has to exist in `runtime/run.js` with a matching
-      # signature, and nothing in the Rust test suite can check that: `wasmi`
-      # gets its own imports. A missing `print_int` would slip through unit
-      # tests and only fail here.
-      - name: Compile the flagship example
-        run: ./compiler/target/debug/astrixa examples/ai_transaction_approval.ax
+      # Single-command guard for the primary workflow (compile + runtime +
+      # counterfactual + classifier checks). Kept in scripts/ so local
+      # validation matches CI.
+      - name: Validate primary workflow script
+        run: ./scripts/validate_example.sh
 
-      - name: Encode to binary
-        run: npx wat2wasm examples/ai_transaction_approval.wat -o /tmp/approval.wasm
-
-      - name: Run it
-        run: node runtime/run.js /tmp/approval.wasm
-
-      # The example prints the score and decision it computed, so these
-      # assertions are on real output. `grep -F` matches substrings, which is
-      # what we want: the runtime adds its own banner and exit line around the
-      # program's output.
-      - name: Assert the output
-        run: |
-          node runtime/run.js /tmp/approval.wasm > /tmp/out.txt
-          for expected in \
-            "Workflow: AI-assisted transaction approval" \
-            "Transaction reason code: 1" \
-            "AI risk assessment: positive" \
-            "Approval score: 90" \
-            "Decision: APPROVE"
-          do
-            grep -qF "$expected" /tmp/out.txt \
-              || { echo "missing from output: $expected"; cat /tmp/out.txt; exit 1; }
-          done
-          grep -qF "Decision: REJECT" /tmp/out.txt \
-            && { echo "approved workflow printed REJECT"; exit 1; }
-          echo "flagship example output verified"
-
-      # The example used to print the strings "Transaction reason code: 1" and
-      # "Approval score: 90" as literals. Every assertion above compared a
-      # literal against a literal, so they all passed even with the computation
-      # removed. This step closes that hole: reason code 2 is not the case
-      # `analyze_reason` special-cases, so it scores 40 and the decision must
-      # flip. A hardcoded transcript cannot satisfy both runs.
-      #
-      # It runs through the Node runtime rather than `wasmi` so it also proves
-      # the integer values survive the real `println_int` host function.
-      - name: Assert the output follows the computation
-        run: |
-          sed 's/let reason_code = 1/let reason_code = 2/' \
-            examples/ai_transaction_approval.ax > /tmp/counterfactual.ax
-          ./compiler/target/debug/astrixa /tmp/counterfactual.ax
-          npx wat2wasm /tmp/counterfactual.wat -o /tmp/counterfactual.wasm
-          node runtime/run.js /tmp/counterfactual.wasm > /tmp/cf.txt
-          for expected in "Transaction reason code: 2" "Approval score: 40" "Decision: REJECT"
-          do
-            grep -qF "$expected" /tmp/cf.txt \
-              || { echo "missing from output: $expected"; cat /tmp/cf.txt; exit 1; }
-          done
-          grep -qF "Decision: APPROVE" /tmp/cf.txt \
-            && { echo "score 40 was approved; the decision is not being computed"; exit 1; }
-          echo "flagship example output tracks its input"
-
-      # The step above varies the reason code, which is one of the two inputs to
-      # the score. This one varies the other. The example is advertised as
-      # "AI-assisted", and it now genuinely is: `ai.classify` returns a verdict
-      # and the score is only left alone while that verdict is "positive".
-      #
-      # Changing only the verdict has to change the transcript, with the reason
-      # code still 1. A version that printed its verdict and then ignored it -
-      # which is what the example used to do, since it never asked the host
-      # anything - would score 90 and approve here, and fail. The comparison also
-      # has to be a real one: the verdict is a host string and "positive" a
-      # literal, so the compiler asks the host for the length and `string_eq`
-      # compares the bytes.
-      #
-      # This sets an environment variable rather than editing a copy of the
-      # runtime. An earlier version of this step did the latter, which broke as
-      # soon as `run.js` started requiring a sibling module.
-      - name: Assert the decision follows the classifier verdict
-        run: |
-          ASTRIXA_AI_MOCK_CLASSIFY=suspicious \
-            node runtime/run.js /tmp/approval.wasm > /tmp/flagged.txt
-          for expected in "AI risk assessment: suspicious" "Approval score: 60" "Decision: REJECT"
-          do
-            grep -qF "$expected" /tmp/flagged.txt \
-              || { echo "missing from output: $expected"; cat /tmp/flagged.txt; exit 1; }
-          done
-          grep -qF "Decision: APPROVE" /tmp/flagged.txt \
-            && { echo "a flagged verdict was approved; the classifier is not on the decision path"; exit 1; }
-          echo "flagship example decision tracks the classifier verdict"
-
-      # The same module through `run_secure.js`. That runtime is a separate
-      # implementation of every host function, so an import the flagship needs
-      # can be present in `run.js` and missing here - and nothing in the Rust
-      # suite would notice, because `wasmi` supplies its own imports. This step
-      # is what makes the security runtime a tested claim rather than a
-      # documented one.
-      - name: Run the flagship through the secure runtime
-        run: |
-          node runtime/run_secure.js /tmp/approval.wasm > /tmp/secure.txt
-          for expected in \
-            "AI risk assessment: positive" \
-            "Approval score: 90" \
-            "Decision: APPROVE"
-          do
-            grep -qF "$expected" /tmp/secure.txt \
-              || { echo "missing from secure output: $expected"; cat /tmp/secure.txt; exit 1; }
-          done
-          echo "flagship example runs under the secure runtime"
-
-      # The classifier counterfactual again, this time under the secure runtime:
-      # `string_eq` there is a separate bounds-checked implementation, and a
-      # verifier that compared pointers instead of contents would only be caught
-      # by actually running it.
-      - name: Assert the secure runtime agrees on a flagged verdict
-        run: |
-          ASTRIXA_AI_MOCK_CLASSIFY=suspicious \
-            node runtime/run_secure.js /tmp/approval.wasm > /tmp/secure_flagged.txt
-          for expected in "AI risk assessment: suspicious" "Approval score: 60" "Decision: REJECT"
-          do
-            grep -qF "$expected" /tmp/secure_flagged.txt \
-              || { echo "missing from output: $expected"; cat /tmp/secure_flagged.txt; exit 1; }
-          done
-          echo "secure runtime comparison verified"
+      # Reuse the validated artifact for the additional runtime/security/live
+      # provider checks below (core approve/reject/counterfactual/classifier
+      # checks are covered by scripts/validate_example.sh above).
+      - name: Prepare validated wasm
+        run: cp examples/ai_transaction_approval.wasm /tmp/approval.wasm
 
       # The same example against a real HTTP provider, with a local stub standing
       # in for one. The `ai.*` builtins used to return constants from the runtime

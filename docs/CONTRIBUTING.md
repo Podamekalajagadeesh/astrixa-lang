@@ -239,28 +239,15 @@ Closes #123
 cargo test
 ```
 
-### 4. Rebuild the Focused Example
+### 4. Validate the Focused Example
 
-After meaningful changes to the compiler, CLI, or example flow, rebuild and run the transaction approval example to keep the primary scenario validated:
-
-```bash
-cd /workspaces/astrixa-lang
-./compiler/target/release/astrixa examples/ai_transaction_approval.ax
-```
-
-When you change the core example or onboarding flow, also rebuild and run the focused transaction-approval example to confirm the documented workflow still works:
+After meaningful changes to the compiler, CLI, runtime, or onboarding flow, run the primary workflow validation:
 
 ```bash
-cd /workspaces/astrixa-lang
-./compiler/target/release/astrixa examples/ai_transaction_approval.ax
-npx wat2wasm examples/ai_transaction_approval.wat -o /tmp/approval.wasm
-node runtime/run.js /tmp/approval.wasm
+./scripts/validate_example.sh
 ```
 
-The `wat2wasm` step is not optional. `astrixa` emits WebAssembly text and the
-runtime executes binary, and no `.wasm` is committed — running one directly
-works only if a previous build left the artifact lying around, which is a
-misleading way to confirm a change.
+It compiles `examples/ai_transaction_approval.ax`, checks both decision branches exist in generated WAT, runs the workflow through the Node runtime, and verifies a counterfactual (`reason_code` changed to `2`) flips score/decision. This keeps the primary scenario from drifting.
 
 # Check formatting
 cargo fmt --check

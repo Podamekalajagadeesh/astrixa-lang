@@ -23,6 +23,8 @@
 - **[../TYPE_SYSTEM_TESTING.md](../TYPE_SYSTEM_TESTING.md)** - Type system test guide
 
 ### Web3 & Blockchain
+- **[ASTRIXCOIN_ROADMAP.md](ASTRIXCOIN_ROADMAP.md)** - Planned ETH-like Astrixcoin chain roadmap (not started)
+- **[../rfcs/0013-astrixcoin-contract-subset.md](../rfcs/0013-astrixcoin-contract-subset.md)** - Draft contract-subset RFC for Astrixcoin (planning)
 
 ### AI Features
 - **[AI_PRIMITIVES.md](AI_PRIMITIVES.md)** - AI primitive operations

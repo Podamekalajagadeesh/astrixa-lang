@@ -78,6 +78,11 @@ functions take integer parameters only.
 ./scripts/run_primary_example.sh
 ```
 
+**Validate it (compile + runtime + counterfactual + classifier checks):**
+```bash
+./scripts/validate_example.sh
+```
+
 **Expected output:**
 ```text
 Workflow: AI-assisted transaction approval

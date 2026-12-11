@@ -1,0 +1,20 @@
+contract Ledger {
+    state owner: Address
+    state balances: map
+
+    event Transfer(from: Address, to: Address, amount: u256)
+
+    fn init() {
+        owner = msg.sender
+    }
+
+    fn mint(to: Address, amount: u256) {
+        require(msg.sender == owner, "only owner")
+        balances[to] = balances[to] + amount
+        emit(Transfer { from: msg.sender, to: to, amount: amount })
+    }
+
+    fn balance_of(addr: Address) -> int {
+        return balances[addr]
+    }
+}
