@@ -3,8 +3,15 @@
 use super::build;
 use crate::config::{find_project_root, Config};
 use colored::*;
-use std::path::Path;
-use std::process::{Command, Stdio};
+use std::fs;
+use std::fs::OpenOptions;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+static RUNNER_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 pub fn run_project(release: bool) -> Result<(), String> {
     let root = find_project_root()?;
@@ -16,14 +23,21 @@ pub fn run_project(release: bool) -> Result<(), String> {
     // Build the project first
     build::build_project(release, None)?;
 
-    // Determine WASM file path
-    let wasm_file = root
+    let wat_file = root
         .join("build")
         .join(format!("{}.wat", config.package.name));
-
-    if !wasm_file.exists() {
+    if !wat_file.exists() {
         return Err("Build artifact not found. Build may have failed.".to_string());
     }
+
+    let wasm_file = root
+        .join("build")
+        .join(format!("{}.wasm", config.package.name));
+    let wat = fs::read_to_string(&wat_file)
+        .map_err(|e| format!("Failed to read build artifact: {}", e))?;
+    let bytes = astrixa::pipeline::assemble_wasm_bytes(&wat, astrixa::abi::CompileOptions::v0())
+        .map_err(|e| format!("Failed to assemble ABI v0 WASM: {}", e))?;
+    fs::write(&wasm_file, bytes).map_err(|e| format!("Failed to write WASM artifact: {}", e))?;
 
     println!();
     println!("{}", "─".repeat(50).dimmed());
@@ -44,23 +58,10 @@ pub fn run_project(release: bool) -> Result<(), String> {
 }
 
 fn execute_wasm(wasm_file: &Path) -> Result<(), String> {
-    // `wabt` encodes the WebAssembly text the compiler emits, and Node resolves
-    // it from the *project*, not from this toolchain. Without this check a
-    // project that has not installed it gets a Node stack trace about
-    // MODULE_NOT_FOUND from inside a generated file, which says nothing about
-    // the fix. Asking Node to resolve it first turns that into one line.
-    if !wabt_is_available(wasm_file) {
-        return Err(
-            "Running a program needs the `wabt` package, and Node cannot find it.\n\
-             Install it in this project:\n\n    npm install --save-dev wabt\n\n\
-             (Node resolves it from the project directory, so installing it \
-             globally is not enough.)"
-                .to_string(),
-        );
-    }
+    check_node_version()?;
 
     // The runner is a fixed script: nothing about it varies with the program, so
-    // the WAT path is passed as an argument instead of interpolated. That keeps
+    // the WASM path is passed as an argument instead of interpolated. That keeps
     // the script readable - every brace in a `format!` has to be doubled, which
     // is exactly the sort of thing that gets one wrong silently - and it leaves
     // no path-escaping question to get wrong on Windows.
@@ -73,14 +74,8 @@ fn execute_wasm(wasm_file: &Path) -> Result<(), String> {
     let js_runner = r#"
 const fs = require('fs');
 
-// The `wabt` package exports a factory that resolves asynchronously, because it
-// loads a WebAssembly build of itself. Calling it without awaiting yields a
-// Promise, so `parseWat` is undefined and every run dies with
-// "wabt.parseWat is not a function".
-const wabtReady = require('wabt')();
-
 async function run() {
-    const watPath = process.argv[2];
+    const wasmPath = process.argv[2];
 
     // Filled in once the module is instantiated. The imports have to exist
     // first, so the host functions close over this rather than over a memory
@@ -93,7 +88,6 @@ async function run() {
         }
         return new Uint8Array(memory.buffer);
     }
-
     // Where the next host-written string goes. The module exports its own bump
     // allocator as `__alloc`, and that export is the single authority over the
     // heap: the host used to keep a second cursor starting at the end of
@@ -217,12 +211,8 @@ async function run() {
     };
 
     try {
-        const wabt = await wabtReady;
-
-        const parsed = wabt.parseWat('module.wat', fs.readFileSync(watPath, 'utf8'));
-        const { buffer } = parsed.toBinary({});
-
-        const instantiated = await WebAssembly.instantiate(buffer, imports);
+        const wasmBuffer = fs.readFileSync(wasmPath);
+        const instantiated = await WebAssembly.instantiate(wasmBuffer, imports);
         memory = instantiated.instance.exports.memory;
 
         // The module's own allocator, if it exports one (every module compiled
@@ -236,7 +226,7 @@ async function run() {
 
         const main = instantiated.instance.exports.main;
         if (typeof main !== 'function') {
-            console.error('No main function found in ' + watPath);
+            console.error('No main function found in ' + wasmPath);
             process.exit(1);
         }
 
@@ -267,15 +257,19 @@ async function run() {
 run();
 "#;
 
-    // Write an ephemeral JS runner file
-    let temp_js = wasm_file.parent().unwrap().join("_run_ephemeral.js");
-    std::fs::write(&temp_js, js_runner).map_err(|e| format!("Failed to create runner: {}", e))?;
+    let runner_dir = wasm_file
+        .parent()
+        .ok_or_else(|| "WASM artifact has no parent directory.".to_string())?;
+    let mut temp_runner = TemporaryRunner::create(runner_dir, js_runner)?;
 
-    // Execute with Node.js, passing the program as an argument
-    let output = Command::new("node").arg(&temp_js).arg(wasm_file).output();
+    let output = Command::new("node")
+        .arg(temp_runner.path())
+        .arg(wasm_file)
+        .output();
 
-    // Clean up runner file
-    let _ = std::fs::remove_file(&temp_js);
+    temp_runner
+        .cleanup()
+        .map_err(|e| format!("Failed to remove temporary runner: {}", e))?;
 
     match output {
         Ok(output) => {
@@ -295,29 +289,121 @@ run();
 
             Ok(())
         }
-        Err(e) => Err(format!("Failed to execute: {}. Is Node.js installed?", e)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(
+            "Node.js is required for `astrixa run`, but `node` was not found on PATH. \
+             Install Node.js from https://nodejs.org/ and try again."
+                .to_string(),
+        ),
+        Err(e) => Err(format!("Failed to start Node.js: {}", e)),
     }
 }
 
-/// Whether Node can resolve `wabt` from the directory the program will run in.
-///
-/// Resolution is relative to the runner, which sits in the build output next to
-/// the program, so the project is what decides the answer - not wherever the
-/// toolchain happens to be installed.
-fn wabt_is_available(wasm_file: &Path) -> bool {
-    let project_dir = match wasm_file.parent().and_then(|p| p.parent()) {
-        Some(dir) => dir,
-        None => return false,
-    };
+fn check_node_version() -> Result<(), String> {
+    let output = Command::new("node")
+        .arg("--version")
+        .output()
+        .map_err(|e| {
+            if e.kind() == io::ErrorKind::NotFound {
+                "Node.js 16 or newer is required for `astrixa run`, but `node` was not found on PATH. \
+                 Install Node.js from https://nodejs.org/ and try again."
+                    .to_string()
+            } else {
+                format!("Could not check the Node.js version: {}", e)
+            }
+        })?;
 
-    Command::new("node")
-        .arg("-e")
-        // Exit status is what matters, so the resolved path is discarded.
-        .arg("require.resolve('wabt')")
-        .current_dir(project_dir)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|status| status.success())
-        .unwrap_or(false)
+    if !output.status.success() {
+        return Err(format!(
+            "Could not check the Node.js version: {}. Install Node.js 16 or newer from https://nodejs.org/.",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+
+    let version = String::from_utf8_lossy(&output.stdout);
+    let version = version.trim();
+    let major = version
+        .strip_prefix('v')
+        .unwrap_or(version)
+        .split('.')
+        .next()
+        .and_then(|major| major.parse::<u32>().ok())
+        .ok_or_else(|| {
+            format!("Could not parse Node.js version '{version}'. Install Node.js 16 or newer from https://nodejs.org/.")
+        })?;
+
+    if major < 16 {
+        return Err(format!(
+            "Node.js 16 or newer is required for `astrixa run`; found {version}. \
+             Update Node.js from https://nodejs.org/."
+        ));
+    }
+
+    Ok(())
+}
+
+struct TemporaryRunner {
+    path: Option<PathBuf>,
+}
+
+impl TemporaryRunner {
+    fn create(directory: &Path, contents: &str) -> Result<Self, String> {
+        let timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|e| format!("Could not create temporary runner name: {}", e))?
+            .as_nanos();
+
+        for _ in 0..32 {
+            let sequence = RUNNER_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+            let path = directory.join(format!(
+                ".astrixa-runner-{}-{timestamp}-{sequence}.js",
+                std::process::id()
+            ));
+
+            match OpenOptions::new().write(true).create_new(true).open(&path) {
+                Ok(mut file) => {
+                    let runner = Self { path: Some(path) };
+                    let write_result = file.write_all(contents.as_bytes());
+                    drop(file);
+                    write_result.map_err(|e| format!("Failed to write temporary runner: {}", e))?;
+                    return Ok(runner);
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => {
+                    return Err(format!("Failed to create temporary runner: {}", error));
+                }
+            }
+        }
+
+        Err("Could not allocate a unique temporary runner file.".to_string())
+    }
+
+    fn path(&self) -> &Path {
+        self.path
+            .as_deref()
+            .expect("runner path exists until cleanup")
+    }
+
+    fn cleanup(&mut self) -> io::Result<()> {
+        let Some(path) = self.path.as_deref() else {
+            return Ok(());
+        };
+
+        match fs::remove_file(path) {
+            Ok(()) => {
+                self.path = None;
+                Ok(())
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                self.path = None;
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
+
+impl Drop for TemporaryRunner {
+    fn drop(&mut self) {
+        let _ = self.cleanup();
+    }
 }

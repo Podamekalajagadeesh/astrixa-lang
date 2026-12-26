@@ -10,8 +10,10 @@ pub mod token;
 pub mod typechecker;
 pub mod types;
 pub mod codegen {
+    pub mod abi_marker;
     pub mod wasm;
 }
+pub mod abi;
 pub mod loader;
 pub mod pipeline;
 pub mod stdlib;

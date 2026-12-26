@@ -16,6 +16,7 @@ astrixa-lang/
 ├── examples/                     📚 Example programs (+ wip/ quarantine)
 ├── tests/                        🗂️  Scratch test programs — see the note below
 ├── docs/                         📖 Documentation
+├── spec/                         📐 M1 specs (legacy ABI v0 baseline, non-normative string/memory draft)
 ├── rfcs/                         📝 Language change proposals
 ├── design/                       🏗️  Design notes
 ├── scripts/                      🛠️  Build and verification scripts
@@ -41,8 +42,8 @@ modules that failed WebAssembly validation while reporting success.
 - `lowering.rs` → IR (`ir.rs`), using the checker's type information
 - `opt/` → constant folding, dead-code elimination, inlining (always on)
 - `codegen/wasm.rs` → WebAssembly **text**
-- `stdlib.rs` → the 29 host builtins, as a registry
-- `tests/*.rs` → 149 integration tests; 28 unit tests live in `src/`
+- `stdlib.rs` → host-builtin registry/metadata (`STDLIB_FUNCTIONS`; category-specific counts are provisional pending automated parity checks; see `../spec/host-abi-v0.md`)
+- `tests/*.rs` → integration tests; unit tests live in `src/` (counts change over time; use `cargo test`/CI for current totals)
 
 The output is WAT, not binary. `wat2wasm` sits between the compiler and the
 runtimes, and no `.wasm` is committed.
@@ -66,10 +67,7 @@ The two runtimes are **not** interchangeable: `run.js` has no `fs.*`, and
 registry, and `--version` is ignored because there is nothing to resolve it
 against. See [CLI_REFERENCE.md](CLI_REFERENCE.md).
 
-**`/lsp`** — `tower-lsp` over stdio. **It does not depend on the compiler
-crate**; the analysis is textual, so its diagnostics can disagree with the
-compiler and it never sees a type error. `lsp/tests/protocol.rs` starts the real
-binary and drives it over its pipes in CI.
+**`/lsp`** — `tower-lsp` over stdio. It depends on the compiler crate (`lsp/Cargo.toml`) and uses compiler/frontend analysis for diagnostics while also containing editor-oriented behavior; protocol/diagnostic tests run in CI (`lsp/tests/protocol.rs`, `lsp/tests/differential.rs`).
 
 **`/astrixa-vscode`** — a genuine LSP client plus a TextMate grammar, ~420
 lines. It has no `out/`, no `icon.png`, and **no CI job builds or tests it**, so
@@ -105,9 +103,9 @@ regressions the corpus is silently documenting. The real tests are in
 |-----------|--------|-------|
 | Compiler | ✅ Working | Gated by 5 CI jobs |
 | Runtimes | ✅ Working | Open + capability-gated |
-| Stdlib | ✅ Partial | 29 host builtins; 2 of 11 `.ax` modules parse |
+| Stdlib | ✅ Partial | 39 compiler registry entries (provisional, category-specific; see `../spec/host-abi-v0.md`); 2 of 11 `.ax` modules parse |
 | CLI | 🧪 Experimental | Exercised end to end in CI; no tests of its own |
-| LSP | ✅ Working | Protocol-tested; analysis is textual |
+| LSP | ✅ Working | Protocol-tested; compiler/frontend-assisted diagnostics plus editor-oriented behavior (not full compiler parity claimed) |
 | Playground | ✅ Working | Headless-Chrome-verified in CI |
 | VS Code extension | 🚧 Source only | No CI job builds or tests it |
 | Contract language | 🚧 Not implemented | `contract` is a compile error |

@@ -3,19 +3,25 @@
 //! Goal 2 (this repo): make Astrixa able to express Astrix-chain / Astrix-coin
 //! contracts. The chain/node itself is built separately.
 
-use astrixa::pipeline::compile_to_wat;
+use astrixa::abi::{AbiTarget, CompileOptions};
+use astrixa::pipeline::{compile_to_wat, compile_to_wat_with_options};
 
 #[test]
 fn address_and_u256_types_are_recognized() {
     let src = "fn main(a: Address, v: u256) {\n    println(1)\n}\n";
-    let wat = compile_to_wat(src, Some("test.ax".into())).expect("Address/u256 should parse/typecheck");
+    let wat =
+        compile_to_wat(src, Some("test.ax".into())).expect("Address/u256 should parse/typecheck");
     assert!(wat.contains("(module"));
 }
 
 #[test]
 fn u64_bytes32_and_bytes_are_recognized() {
-    let wat = compile_to_wat("fn main(x: u64, y: bytes32, z: bytes) {\n    println(1)\n}\n", Some("test.ax".into()))
-        .expect("u64/bytes32/bytes should be recognized (MVP)");
+    let wat = compile_to_wat_with_options(
+        "fn main(x: u64, y: bytes32, z: bytes) {\n    println(1)\n}\n",
+        Some("test.ax".into()),
+        CompileOptions::with_abi_target(AbiTarget::V1),
+    )
+    .expect("u64/bytes32/bytes should be recognized with explicit ABI v1");
     assert!(wat.contains("(module"));
 }
 
@@ -61,7 +67,8 @@ contract Ownable {
   }
 }
 "#;
-    let wat = compile_to_wat(src, Some("test.ax".into())).expect("msg.sender should work in contract methods");
+    let wat = compile_to_wat(src, Some("test.ax".into()))
+        .expect("msg.sender should work in contract methods");
     assert!(wat.contains("(func $Ownable__init"));
     assert!(wat.contains("(func $Ownable__is_owner"));
 }
@@ -78,8 +85,14 @@ fn contract_context_identifiers_outside_contract_are_not_implemented() {
         let err = compile_to_wat(src, Some("test.ax".into()))
             .expect_err("contract context should not be implemented");
         let msg = err.to_string();
-        assert!(msg.contains(&format!("'{name}' is not declared")), "unexpected message for {name}: {msg}");
-        assert!(msg.contains("ASTRIXCOIN_ROADMAP.md") || msg.contains("0013"), "expected roadmap/RFC pointer for {name}, got: {msg}");
+        assert!(
+            msg.contains(&format!("'{name}' is not declared")),
+            "unexpected message for {name}: {msg}"
+        );
+        assert!(
+            msg.contains("ASTRIXCOIN_ROADMAP.md") || msg.contains("0013"),
+            "expected roadmap/RFC pointer for {name}, got: {msg}"
+        );
     }
 }
 
@@ -93,7 +106,8 @@ contract Vault {
   }
 }
 "#;
-    let wat = compile_to_wat(src, Some("test.ax".into())).expect("msg.value should work in contract methods");
+    let wat = compile_to_wat(src, Some("test.ax".into()))
+        .expect("msg.value should work in contract methods");
     assert!(wat.contains("(func $Vault__deposit"));
 }
 
@@ -113,7 +127,8 @@ contract Token {
   }
 }
 "#;
-    let wat = compile_to_wat(src, Some("test.ax".into())).expect("require/msg.sender should compile");
+    let wat =
+        compile_to_wat(src, Some("test.ax".into())).expect("require/msg.sender should compile");
     assert!(wat.contains("(func $Token__mint"));
 }
 
@@ -160,9 +175,13 @@ contract Bad {
   }
 }
 "#;
-    let err = compile_to_wat(src, Some("test.ax".into())).expect_err("rand should be rejected in contracts");
+    let err = compile_to_wat(src, Some("test.ax".into()))
+        .expect_err("rand should be rejected in contracts");
     let msg = err.to_string();
-    assert!(msg.contains("not allowed in contract methods"), "unexpected: {msg}");
+    assert!(
+        msg.contains("not allowed in contract methods"),
+        "unexpected: {msg}"
+    );
 }
 
 #[test]
@@ -194,10 +213,14 @@ contract Token {
   }
 }
 "#;
-    let (wat, abis) = astrixa::pipeline::compile_to_wat_and_abis(src, Some("test.ax".into())).expect("event contract should compile");
+    let (wat, abis) = astrixa::pipeline::compile_to_wat_and_abis(src, Some("test.ax".into()))
+        .expect("event contract should compile");
     assert!(wat.contains("(func $Token__send"));
     let json = astrixa::pipeline::abis_to_json(&abis);
-    assert!(json.contains("\"events\"") && json.contains("\"Transfer\""), "abi missing event: {json}");
+    assert!(
+        json.contains("\"events\"") && json.contains("\"Transfer\""),
+        "abi missing event: {json}"
+    );
 }
 
 #[test]
@@ -222,7 +245,10 @@ fn emit_outside_contract_is_rejected() {
     let err = compile_to_wat("fn main() { emit(1) }\n", Some("test.ax".into()))
         .expect_err("emit outside contract should fail");
     let msg = err.to_string();
-    assert!(msg.contains("only valid inside contract methods"), "unexpected: {msg}");
+    assert!(
+        msg.contains("only valid inside contract methods"),
+        "unexpected: {msg}"
+    );
 }
 
 #[test]
@@ -230,7 +256,10 @@ fn storage_hook_outside_contract_is_rejected() {
     let err = compile_to_wat("fn main() { storage_set(1, 2) }\n", Some("test.ax".into()))
         .expect_err("storage outside contract should fail");
     let msg = err.to_string();
-    assert!(msg.contains("only valid inside contract methods"), "unexpected: {msg}");
+    assert!(
+        msg.contains("only valid inside contract methods"),
+        "unexpected: {msg}"
+    );
 }
 
 #[test]
@@ -279,22 +308,37 @@ contract Token {
   export fn get_owner() -> Address { return owner }
 }
 "#;
-    let (_wat, abis) = astrixa::pipeline::compile_to_wat_and_abis(src, Some("test.ax".into())).expect("compile");
+    let (_wat, abis) =
+        astrixa::pipeline::compile_to_wat_and_abis(src, Some("test.ax".into())).expect("compile");
     assert_eq!(abis.len(), 1);
     let abi = &abis[0];
     assert_eq!(abi.name, "Token");
-    assert!(abi.state.iter().any(|f| f.name == "balances" && f.ty == "Map"));
+    assert!(abi
+        .state
+        .iter()
+        .any(|f| f.name == "balances" && f.ty == "Map"));
     assert!(abi.events.iter().any(|e| e.name == "Transfer"));
     let mint = abi.methods.iter().find(|m| m.name == "mint").expect("mint");
     assert_eq!(mint.wasm_name, "Token__mint");
     assert_eq!(mint.signature, "mint(Address,U256,Bytes)");
     assert!(mint.selector.starts_with("0x"));
-    assert!(mint.params.iter().any(|p| p.name == "data" && p.ty == "Bytes"));
-    let get_owner = abi.methods.iter().find(|m| m.name == "get_owner").expect("get_owner");
+    assert!(mint
+        .params
+        .iter()
+        .any(|p| p.name == "data" && p.ty == "Bytes"));
+    let get_owner = abi
+        .methods
+        .iter()
+        .find(|m| m.name == "get_owner")
+        .expect("get_owner");
     assert!(get_owner.exported);
     assert_eq!(get_owner.wasm_name, "Token__get_owner");
     assert_eq!(get_owner.signature, "get_owner()");
-    let transfer = abi.events.iter().find(|e| e.name == "Transfer").expect("Transfer");
+    let transfer = abi
+        .events
+        .iter()
+        .find(|e| e.name == "Transfer")
+        .expect("Transfer");
     assert_eq!(transfer.signature, "Transfer(Address,U256)");
     assert!(transfer.selector.starts_with("0x"));
 }
@@ -343,7 +387,10 @@ fn gas_charge_builtin_compiles_and_typechecks() {
     )
     .expect_err("gas_charge should reject non-int");
     let msg = err.to_string();
-    assert!(msg.contains("gas_charge") && msg.contains("integer"), "unexpected: {msg}");
+    assert!(
+        msg.contains("gas_charge") && msg.contains("integer"),
+        "unexpected: {msg}"
+    );
 }
 
 #[test]
@@ -388,7 +435,6 @@ fn require_one_arg_assert_and_hex_literal_compile() {
     .expect("require/assert/hex should compile");
     assert!(wat.contains("(func $C__f"));
 }
-
 
 #[test]
 fn bytes_state_field_compiles_with_len_and_index() {
@@ -437,5 +483,8 @@ fn loop_emits_intrinsic_gas_charge() {
     .expect("loop contract should compile");
     // method entry + loop body charge
     assert!(wat.contains("(import \"env\" \"gas_charge\""));
-    assert!(wat.matches("call $gas_charge").count() >= 2, "expected entry+loop gas charges: {wat}");
+    assert!(
+        wat.matches("call $gas_charge").count() >= 2,
+        "expected entry+loop gas charges: {wat}"
+    );
 }

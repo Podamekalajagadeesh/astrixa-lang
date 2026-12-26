@@ -152,7 +152,10 @@ impl Type {
     pub fn parse(name: &str) -> Result<Type, String> {
         Type::from_name(name).ok_or_else(|| {
             let mut known = String::new();
-            for candidate in ["int", "float", "bool", "string", "array", "address", "u256", "u64", "bytes32", "bytes", "map"] {
+            for candidate in [
+                "int", "float", "bool", "string", "array", "address", "u256", "u64", "bytes32",
+                "bytes", "map",
+            ] {
                 if !known.is_empty() {
                     known.push_str(", ");
                 }
@@ -185,7 +188,10 @@ impl Type {
     /// "unknown type" message is written once, and so adding a primitive is a
     /// single change.
     pub fn known_type_names(records: &[String]) -> String {
-        let mut names: Vec<&str> = vec!["int", "float", "bool", "string", "array", "address", "u256", "u64", "bytes32", "bytes", "map"];
+        let mut names: Vec<&str> = vec![
+            "int", "float", "bool", "string", "array", "address", "u256", "u64", "bytes32",
+            "bytes", "map",
+        ];
         names.extend(records.iter().map(String::as_str));
         names.join(", ")
     }

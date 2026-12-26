@@ -87,6 +87,9 @@ mod tests {
                         IRInstr::Return,
                     ],
                     local_count: 2,
+                    param_types: vec![crate::ir::IRValueType::I32; 2],
+                    result_type: crate::ir::IRValueType::I32,
+                    local_types: vec![crate::ir::IRValueType::I32; 2],
                 },
                 IRFunction {
                     name: "main".to_string(),
@@ -94,10 +97,24 @@ mod tests {
                     instructions: vec![
                         IRInstr::LoadConstInt(2),
                         IRInstr::LoadConstInt(3),
-                        IRInstr::Call("add".to_string(), 2),
+                        IRInstr::Call {
+                            name: "add".to_string(),
+                            param_types: vec![
+                                crate::ir::IRValueType::I32,
+                                crate::ir::IRValueType::I32,
+                            ],
+                            arg_types: vec![
+                                crate::ir::IRValueType::I32,
+                                crate::ir::IRValueType::I32,
+                            ],
+                            result_type: crate::ir::IRValueType::I32,
+                        },
                         IRInstr::Return,
                     ],
                     local_count: 0,
+                    param_types: vec![],
+                    result_type: crate::ir::IRValueType::I32,
+                    local_types: vec![],
                 },
             ],
         };
@@ -112,7 +129,7 @@ mod tests {
         assert!(main
             .instructions
             .iter()
-            .all(|i| !matches!(i, IRInstr::Call(_, _))));
+            .all(|i| !matches!(i, IRInstr::Call { .. })));
         assert_eq!(main.local_count, 2);
         assert!(matches!(main.instructions.last(), Some(IRInstr::Return)));
     }

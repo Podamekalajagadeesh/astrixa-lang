@@ -27,6 +27,8 @@ const {
   truncationNotice: web3TruncationNotice,
 } = require("./web3_provider");
 
+const { validateWasmBytes, AbiValidationError } = require("./abi_validation");
+
 // ============================================================
 // CAPABILITY SYSTEM
 // ============================================================
@@ -814,8 +816,21 @@ const astrixaStdlib = {
 /**
  * Load and run a WASM binary with security context
  */
+function formatAbiValidationError(error) {
+  if (error && (error.name === 'AbiValidationError' || error instanceof AbiValidationError)) {
+    return `ABI validation failed [${error.code}]: ${error.message}`;
+  }
+  return error && error.message ? error.message : String(error);
+}
+
 async function runWasm(wasmPath, capabilities = DEFAULT_CAPABILITIES) {
   try {
+    // Read WASM file
+    const wasmBuffer = fs.readFileSync(wasmPath);
+
+    // ABI/structural validation before instantiation (fail closed).
+    validateWasmBytes(new Uint8Array(wasmBuffer), { runtimeKind: 'secure' });
+
     // Initialize security context
     securityContext = new SecurityContext(capabilities);
     aiProvider = buildAiProvider();
@@ -836,9 +851,6 @@ async function runWasm(wasmPath, capabilities = DEFAULT_CAPABILITIES) {
       console.log(`   ${web3TruncationNotice()}`);
     }
     console.log("");
-    
-    // Read WASM file
-    const wasmBuffer = fs.readFileSync(wasmPath);
     
     // Instantiate WASM module with stdlib imports
     const wasmModule = await WebAssembly.instantiate(wasmBuffer, astrixaStdlib);
@@ -880,6 +892,8 @@ async function runWasm(wasmPath, capabilities = DEFAULT_CAPABILITIES) {
   } catch (error) {
     if (error instanceof SecurityError) {
       console.error(`❌ ${error.name}: ${error.message}`);
+    } else if (error instanceof AbiValidationError) {
+      console.error(`❌ Runtime Error: ${formatAbiValidationError(error)}`);
     } else {
       console.error("❌ Runtime Error:", error.message);
     }
@@ -892,16 +906,29 @@ async function runWasm(wasmPath, capabilities = DEFAULT_CAPABILITIES) {
  */
 async function runWat(watPath, capabilities = DEFAULT_CAPABILITIES) {
   try {
-    const { execSync } = require("child_process");
+    // Assemble WAT -> WASM, then validate bytes before instantiation via runWasm.
+    let bytes;
+    let wabt;
+    try { wabt = require("wabt"); } catch {}
+    if (wabt) {
+      const wabtMod = await wabt();
+      const parsed = wabtMod.parseWat(watPath, fs.readFileSync(watPath, "utf8"));
+      const binary = parsed.toBinary({ write_debug_names: false, log: false });
+      bytes = Buffer.from(binary.buffer);
+    } else {
+      const { execSync } = require("child_process");
+      const tmpWasm = watPath.replace(/\.wat$/, ".wasm");
+      execSync(`wat2wasm ${watPath} -o ${tmpWasm}`, { stdio: "inherit" });
+      bytes = fs.readFileSync(tmpWasm);
+    }
+    // Validate assembled bytes before instantiation (runWasm also validates, but keep explicit for WAT path).
+    validateWasmBytes(new Uint8Array(bytes), { runtimeKind: 'secure' });
     const wasmPath = watPath.replace(/\.wat$/, ".wasm");
-    
-    console.log("🔧 Converting WAT to WASM...");
-    execSync(`wat2wasm ${watPath} -o ${wasmPath}`, { stdio: "inherit" });
-    
+    fs.writeFileSync(wasmPath, Buffer.from(bytes));
     await runWasm(wasmPath, capabilities);
   } catch (error) {
-    console.error("❌ Error converting WAT to WASM:", error.message);
-    console.error("\n💡 Tip: Install WABT toolkit: npm install -g wabt");
+    console.error("❌ Error converting WAT to WASM:", formatAbiValidationError(error));
+    console.error("\n💡 Tip: Make sure WAT is valid and ABI is supported");
     process.exit(1);
   }
 }
@@ -976,7 +1003,29 @@ async function main() {
   }
 }
 
-main().catch((error) => {
-  console.error("❌ Fatal error:", error);
-  process.exit(1);
-});
+if (require.main === module) {
+  main().catch((error) => {
+    console.error("❌ Fatal error:", error);
+    process.exit(1);
+  });
+}
+
+// Minimal testability seam (M1-C Phase 3/4): exposes actual runtime env without
+// changing CLI behavior. Setters are test-only; not used by runtime execution.
+function __setSecurityContext(ctx) { securityContext = ctx; }
+function __setMemoryInstance(mem) { memoryInstance = mem; moduleAlloc = null; hostAllocCursor = 0; }
+function __setAiProvider(p) { aiProvider = p; }
+function __setWeb3Provider(p) { web3Provider = p; }
+module.exports = {
+  astrixaStdlib,
+  SecurityContext,
+  Capabilities,
+  DEFAULT_CAPABILITIES,
+  SecurityError,
+  buildAiProvider,
+  buildWeb3Provider,
+  __setSecurityContext,
+  __setMemoryInstance,
+  __setAiProvider,
+  __setWeb3Provider,
+};

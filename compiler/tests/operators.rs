@@ -258,6 +258,18 @@ fn two_booleans_can_be_compared() {
 }
 
 #[test]
+fn address_and_bytes32_values_support_equality_and_inequality() {
+    for fixture in [
+        "let a: address = 1\n  let b: address = 2",
+        "let a: bytes32 = 1\n  let b: bytes32 = 2",
+    ] {
+        accepts(&format!(
+            "fn main {{\n  {fixture}\n  if a == b {{ println(1) }}\n  if a != b {{ println(2) }}\n}}\n"
+        ));
+    }
+}
+
+#[test]
 fn a_boolean_comparison_works_in_a_condition() {
     // The shape the corpus program uses, which is the one that was blocked.
     let output = run(r#"
@@ -292,7 +304,9 @@ fn a_comparison_of_two_records_is_still_refused() {
         "#,
     );
     assert!(
-        message.contains("'==' requires two Int, Bool or text operands, got P and P"),
+        message.contains(
+            "'==' requires compatible Int, Bool, Address, Bytes32, U64, U256, or text operands, got P and P"
+        ),
         "unexpected message: {message}"
     );
 }
@@ -308,11 +322,19 @@ fn a_mixed_comparison_is_still_refused() {
             "Int and Bool",
         ),
         ("let a = \"s\"\n  println(a == 1)", "String and Int"),
+        ("let a: address = 1\n  println(a == 1)", "Address and Int"),
+        ("let a: bytes32 = 1\n  println(a == 1)", "Bytes32 and Int"),
+        (
+            "let a: bytes32 = 1\n  let b = \"s\"\n  println(a == b)",
+            "Bytes32 and String",
+        ),
     ] {
         let source = format!("fn main {{\n  {fixture}\n}}\n");
         let message = error_for(&source);
         assert!(
-            message.contains("'==' requires two Int, Bool or text operands"),
+            message.contains(
+                "'==' requires compatible Int, Bool, Address, Bytes32, U64, U256, or text operands"
+            ),
             "expected a rejection, got: {message}"
         );
         assert!(

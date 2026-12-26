@@ -37,6 +37,8 @@ fn type_errors(source: &str) -> Vec<String> {
                 error.message
             )
         }
+        Err(CompileError_::Lowering(error)) => panic!("unexpected lowering error: {error}"),
+        Err(CompileError_::Codegen(error)) => panic!("unexpected codegen error: {error}"),
     }
 }
 

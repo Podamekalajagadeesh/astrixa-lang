@@ -64,13 +64,13 @@ the interpreter that was also removed. Planned chain direction: [docs/ASTRIXCOIN
 |--------|--------|
 | Language core | ✅ Alpha — loops, `break`/`continue`, arrays, records and `p.x`, type annotations, `import`, and text as a value (`let s = "hi"`, `fn f(m: string)`, `-> string`) |
 | WASM backend | ✅ Alpha |
-| Standard library | 🧪 Experimental |
+| Standard library | 🧪 Experimental (provisional category-specific builtin/import counts in `spec/host-abi-v0.md`) |
 | CLI | 🧪 Experimental — exercised end to end in CI |
 | LSP | ✅ Working — protocol tests drive the real binary over its pipes |
 | Browser playground | ✅ Working — runs the compiler in the page, driven in CI by headless Chrome |
 | Module imports | ✅ Working — `import`/`export`, with two real stdlib modules |
 | Contract language | 🚧 Not implemented |
-| Astrixcoin contract language (for separate chain) | 🚧 MVP compiler subset — `contract/state/event`, `Address/u256/u64/bytes32/map`, `msg/tx/block`, `require/revert/emit`, ABI JSON; no VM/gas/storage persistence/chain |
+| Astrixcoin contract language (for separate chain) | 🚧 Experimental MVP compiler subset — RFC 0013 local runner/compiler hooks (`contract/state/event`, `Address/u256/u64/bytes32/map`, `msg/tx/block`, `require/revert/emit`, ABI JSON); no VM/gas/storage persistence/ledger/consensus/chain; not a production blockchain VM |
 | VS Code extension | 🚧 Source only — ~420 lines in [`astrixa-vscode/`](astrixa-vscode/), including a TextMate grammar. CI installs its dependencies and runs `tsc` over it, and `compiler/tests/vscode_grammar.rs` checks the grammar against the compiler, but it is not published and has not been launched against a real editor |
 | Package manager | 🚧 Local only — `add`/`remove`/`list` and a lockfile work against the filesystem; no registry, and `--version` is recorded and ignored |
 | Freeing array memory | 🚧 Not implemented — the allocator only grows, so a record or array built in a loop exhausts memory |

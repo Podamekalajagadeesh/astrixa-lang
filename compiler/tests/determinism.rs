@@ -196,6 +196,8 @@ fn type_error(project: &Project, source: &str) -> String {
             .collect::<Vec<_>>()
             .join("\n"),
         Err(astrixa::pipeline::CompileError_::Parse(error)) => error.to_string(),
+        Err(astrixa::pipeline::CompileError_::Lowering(error)) => error.to_string(),
+        Err(astrixa::pipeline::CompileError_::Codegen(error)) => error.to_string(),
         Ok(_) => panic!("the fixture should not compile:\n{source}"),
     }
 }

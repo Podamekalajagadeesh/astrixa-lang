@@ -1,0 +1,76 @@
+{
+  "schema": "astrixa.abi-conformance.v1-draft",
+  "abi_version": "v1",
+  "status": "design-scaffolding-not-implemented",
+  "authoritative_design_source": "spec/host-abi-v1-design.md",
+  "canonical_metadata_sources": {
+    "compiler_v0_metadata_unchanged": "compiler/src/stdlib.rs (existing v0 ABI metadata)",
+    "compiler_v1_metadata_scaffolding": "compiler/src/stdlib.rs (ABI v1 metadata-only types/constants; not codegen/runtime wired)"
+  },
+  "notes": [
+    "This draft schema is scaffolding only. It does NOT prove ABI v1 is implemented.",
+    "ABI version identity is separate from maturity/implementation support.",
+    "ABI v0 remains authoritative for current behavior: spec/abi-conformance.v0.json and existing compiler/runtime mappings are unchanged.",
+    "No v1 stdlib builtins/imports are declared as source-reachable or runtime-implemented by this draft."
+  ],
+  "abi_v1_version_declaration": {
+    "version": "v1",
+    "major": 1,
+    "minor": 0,
+    "maturity": "metadata_scaffolded",
+    "custom_section": "astrixa.abi",
+    "import_namespace": "astrixa:v1",
+    "features": [
+      {"feature": "custom_section_astrixa_abi", "support": "metadata_scaffolded", "required": true},
+      {"feature": "import_namespace_astrix_v1", "support": "metadata_scaffolded", "required": true},
+      {"feature": "i64_carrier", "support": "metadata_scaffolded", "required": true},
+      {"feature": "ptr_len_carrier", "support": "metadata_scaffolded", "required": true},
+      {"feature": "fixed_byte_objects", "support": "metadata_scaffolded", "required": true},
+      {"feature": "length_prefixed_bytes", "support": "metadata_scaffolded", "required": true},
+      {"feature": "canonical_u256_big_endian_object", "support": "metadata_scaffolded", "required": true},
+      {"feature": "explicit_no_implicit_narrowing", "support": "metadata_scaffolded", "required": true},
+      {"feature": "deterministic_error_categories", "support": "metadata_scaffolded", "required": true},
+      {"feature": "stable_version_negotiation", "support": "deferred", "required": true}
+    ],
+    "negotiation_rules": [
+      "require_custom_section_marker",
+      "require_versioned_import_namespace_for_v1",
+      "reject_unsupported_version",
+      "reject_missing_or_ambiguous_marker_when_required",
+      "reject_mixed_incompatible_v0_v1",
+      "no_silent_fallback",
+      "compatibility_shim_only_when_explicitly_declared"
+    ],
+    "binary_custom_section_encoding": "deferred_until_loader_emitter_design"
+  },
+  "type_declarations": [
+    {"language_type": "Int", "logical_carrier": "scalar_i32", "memory_representation": "scalar", "external_encoding": "i32_signed", "byte_order": "n/a", "validations": ["i32_range", "no_implicit_narrowing_truncation_reinterpretation"]},
+    {"language_type": "Bool", "logical_carrier": "scalar_i32", "memory_representation": "scalar", "external_encoding": "i32_bool_0_1", "byte_order": "n/a", "validations": ["bool_0_or_1"]},
+    {"language_type": "U64", "logical_carrier": "scalar_i64", "memory_representation": "scalar", "external_encoding": "unsigned_decimal_or_explicit_hex", "byte_order": "n/a", "validations": ["u64_range", "no_implicit_narrowing_truncation_reinterpretation"]},
+    {"language_type": "U256", "logical_carrier": "ptr_i32", "memory_representation": {"fixed_byte_object": {"size_bytes": 32, "min_alignment_bytes": 4}}, "external_encoding": "fixed_width_32_byte_big_endian_hex64_lower", "byte_order": "big_endian_canonical_object", "validations": ["fixed_length_32", "pointer_non_null_non_zero", "pointer_within_linear_memory", "bounds_validated_before_access", "no_implicit_narrowing_truncation_reinterpretation"]},
+    {"language_type": "Address", "logical_carrier": "ptr_i32", "memory_representation": {"fixed_byte_object": {"size_bytes": 20, "min_alignment_bytes": 4}}, "external_encoding": "hex40_lower", "byte_order": "n/a_raw_bytes", "validations": ["fixed_length_20", "pointer_non_null_non_zero", "pointer_within_linear_memory", "bounds_validated_before_access", "no_implicit_narrowing_truncation_reinterpretation"]},
+    {"language_type": "Bytes32", "logical_carrier": "ptr_i32", "memory_representation": {"fixed_byte_object": {"size_bytes": 32, "min_alignment_bytes": 4}}, "external_encoding": "hex64_lower_or_raw_bytes", "byte_order": "n/a_raw_bytes", "validations": ["fixed_length_32", "pointer_non_null_non_zero", "pointer_within_linear_memory", "bounds_validated_before_access", "no_implicit_narrowing_truncation_reinterpretation"]},
+    {"language_type": "Bytes", "logical_carrier": "ptr_i32", "memory_representation": {"length_prefixed_bytes": {"len_header_bytes": 4, "len_header_type": "i32", "min_alignment_bytes": 4, "data_follows_header": true, "pointer_targets_header": true}}, "external_encoding": "raw_bytes_or_hex_or_base64_api_declared", "byte_order": "n/a", "validations": ["bytes_len_non_negative_i32", "bytes_bounds_overflow_safe", "pointer_non_null_non_zero", "pointer_within_linear_memory", "bounds_validated_before_access"]},
+    {"language_type": "StringV0Legacy", "logical_carrier": "ptr_i32", "memory_representation": "nul_terminated_utf8_bytes_v0", "external_encoding": "utf8_c_string_v0", "byte_order": "n/a", "validations": ["pointer_non_null_non_zero", "pointer_within_linear_memory", "bounds_validated_before_access"]}
+  ],
+  "function_calling_convention": {
+    "returns": "single_wasm_value_mvp_only",
+    "multi_value_returns": "deferred_not_supported_by_v1_mvp_scaffolding",
+    "scalar_i64_param": {"wasm_types": ["i64"]},
+    "scalar_i64_return": {"wasm_type": "i64"},
+    "bytes_arg": {"layout": "ptr_len_i32_i32", "wasm_types": ["i32", "i32"], "ownership": "borrowed_read_only"},
+    "bytes_return": {"layout": "ptr_i32_to_length_prefixed_object", "wasm_type": "i32", "ownership": "callee_allocated_return"}
+  },
+  "error_categories": ["wasm-trap", "compile-error", "runtime-error", "capability-denied", "invalid-abi-data", "invalid-conversion", "allocation-failure"],
+  "runtime_profile_support_observations": [
+    {"profile": "open", "v1_implementation_status": "not_implemented"},
+    {"profile": "secure", "v1_implementation_status": "not_implemented"},
+    {"profile": "contract_experimental", "v1_implementation_status": "not_implemented"}
+  ],
+  "sample_signatures_metadata_only": [
+    {"name": "abi_v1.sample.identity_u64", "symbol_kind": "design_example", "version": "v1", "maturity": "metadata_scaffolded", "availability": "design_example_only", "source_reachable": false, "params": [{"type": "U64", "layout": "scalar_i64"}], "returns": [{"type": "U64", "layout": "scalar_i64"}]},
+    {"name": "abi_v1.sample.echo_u256", "symbol_kind": "design_example", "version": "v1", "maturity": "metadata_scaffolded", "availability": "design_example_only", "source_reachable": false, "params": [{"type": "U256", "layout": "ptr_i32"}], "returns": [{"type": "U256", "layout": "ptr_i32"}]},
+    {"name": "abi_v1.sample.bytes_len", "symbol_kind": "design_example", "version": "v1", "maturity": "metadata_scaffolded", "availability": "design_example_only", "source_reachable": false, "params": [{"type": "Bytes", "layout": "ptr_len_i32_i32"}], "returns": [{"type": "Int", "layout": "scalar_i32"}]},
+    {"name": "abi_v1.sample.return_bytes", "symbol_kind": "design_example", "version": "v1", "maturity": "metadata_scaffolded", "availability": "design_example_only", "source_reachable": false, "params": [{"type": "Bytes", "layout": "ptr_len_i32_i32"}], "returns": [{"type": "Bytes", "layout": "ptr_i32"}]}
+  ]
+}

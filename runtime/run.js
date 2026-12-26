@@ -23,6 +23,8 @@ const {
   truncationNotice: web3TruncationNotice,
 } = require("./web3_provider");
 
+const { validateWasmBytes, AbiValidationError } = require("./abi_validation");
+
 // ASTRIXA Standard Library
 // Each function here is callable from ASTRIXA code
 let memoryInstance = null; // Will be set when module is instantiated
@@ -583,10 +585,20 @@ const astrixaStdlib = {
 /**
  * Load and execute a WASM module
  */
+function formatAbiValidationError(error) {
+  if (error && (error.name === 'AbiValidationError' || error instanceof AbiValidationError)) {
+    return `ABI validation failed [${error.code}]: ${error.message}`;
+  }
+  return error && error.message ? error.message : String(error);
+}
+
 async function runWasm(wasmPath) {
   try {
     // Read the WASM file
     const wasmBuffer = fs.readFileSync(wasmPath);
+
+    // ABI/structural validation before instantiation (fail closed).
+    validateWasmBytes(new Uint8Array(wasmBuffer), { runtimeKind: 'open' });
 
     // Instantiate the WASM module with stdlib imports
     const wasmModule = await WebAssembly.instantiate(wasmBuffer, astrixaStdlib);
@@ -636,8 +648,8 @@ async function runWasm(wasmPath) {
       process.exit(1);
     }
   } catch (error) {
-    console.error("❌ Runtime Error:", error.message);
-    if (error.stack) {
+    console.error("❌ Runtime Error:", formatAbiValidationError(error));
+    if (error && !(error instanceof AbiValidationError) && error.stack) {
       console.error(error.stack);
     }
     process.exit(1);
@@ -650,20 +662,29 @@ async function runWasm(wasmPath) {
  */
 async function runWat(watPath) {
   try {
-    // For WAT files, we need to convert them to WASM first
-    // This requires the 'wat2wasm' tool from WABT
-    const { execSync } = require("child_process");
-    
+    // Assemble WAT -> WASM, then validate bytes before instantiation via runWasm.
+    let bytes;
+    let wabt;
+    try { wabt = require("wabt"); } catch {}
+    if (wabt) {
+      const wabtMod = await wabt();
+      const parsed = wabtMod.parseWat(watPath, fs.readFileSync(watPath, "utf8"));
+      const binary = parsed.toBinary({ write_debug_names: false, log: false });
+      bytes = Buffer.from(binary.buffer);
+    } else {
+      const { execSync } = require("child_process");
+      const tmpWasm = watPath.replace(/\.wat$/, ".wasm");
+      execSync(`wat2wasm ${watPath} -o ${tmpWasm}`, { stdio: "inherit" });
+      bytes = fs.readFileSync(tmpWasm);
+    }
+    // Validate assembled bytes before instantiation (runWasm also validates, but keep explicit for WAT path).
+    validateWasmBytes(new Uint8Array(bytes), { runtimeKind: 'open' });
     const wasmPath = watPath.replace(/\.wat$/, ".wasm");
-    
-    console.log("🔧 Converting WAT to WASM...");
-    execSync(`wat2wasm ${watPath} -o ${wasmPath}`, { stdio: "inherit" });
-    
+    fs.writeFileSync(wasmPath, Buffer.from(bytes));
     await runWasm(wasmPath);
   } catch (error) {
-    console.error("❌ Error converting WAT to WASM:", error.message);
-    console.error("\n💡 Tip: Make sure 'wat2wasm' is installed (from WABT toolkit)");
-    console.error("   Install: npm install -g wabt");
+    console.error("❌ Error converting WAT to WASM:", formatAbiValidationError(error));
+    console.error("\n💡 Tip: Make sure WAT is valid and ABI is supported");
     process.exit(1);
   }
 }
@@ -703,7 +724,13 @@ async function main() {
 }
 
 // Run the runtime
-main().catch((error) => {
-  console.error("❌ Fatal error:", error);
-  process.exit(1);
-});
+if (require.main === module) {
+  main().catch((error) => {
+    console.error("❌ Fatal error:", error);
+    process.exit(1);
+  });
+}
+
+// Minimal testability seam (M1-C Phase 3): exposes actual runtime env without
+// changing CLI behavior.
+module.exports = { astrixaStdlib };

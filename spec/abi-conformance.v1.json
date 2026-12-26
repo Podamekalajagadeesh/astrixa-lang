@@ -1,0 +1,318 @@
+{
+  "schema": "astrixa.abi-conformance.v1",
+  "abi_version": "v1",
+  "status": "frozen-design-marker-encoding-validation-implemented-runtime-execution-unsupported",
+  "authoritative_design_source": "spec/host-abi-v1-design.md",
+  "canonical_feature_registry": "spec/abi-conformance.v1.json",
+  "notes": [
+    "Step 4.6-E frozen contract. The compiler emits the ABI v1 marker on binary output; open and secure runtimes parse and validate marker identity, then reject ABI v1 execution before instantiation. The contract runner is ABI v0-only.",
+    "ABI v0 remains authoritative: valid legacy v0 compiler outputs are unchanged; runtime validation additionally rejects malformed or out-of-v0-surface carriers.",
+    "InvalidConversion runtime transport: UNRESOLVED. Non-constant checked U64 conversions remain unavailable. Constant-fold-only conversions remain supported as currently implemented.",
+    "Step 4.7-A.3: Feature 7 gated (not claimable as supported until InvalidConversion transport specified/implemented); initial U64 marker profile added (required [1,6], optional [])."
+  ],
+  "implementation_observations": {
+    "compiler_abi_v0_default": true,
+    "compiler_v1_binary_marker_emission": true,
+    "compiler_v1_wat_marker_emission": false,
+    "compiler_v1_marker_profile": "only required feature IDs [1,6] and no optional features",
+    "runtime_marker_validation_before_instantiation": true,
+    "runtime_v1_profile_execution": false,
+    "runtime_accepts_v1_execution_profiles": [],
+    "runtime_v1_host_imports": false,
+    "runtime_v1_rejection": "unsupported runtime profile",
+    "runtime_unknown_optional_features": "never enable behavior; non-minimal profiles are rejected by the current exact-profile gate",
+    "contract_runner_v1_execution": false
+  },
+  "approved_runtime_contract_decisions": {
+    "authoritative_marker_custom_section": "astrixa.abi",
+    "binary_encoding": {
+      "status": "approved-design-frozen-compiler-encoding-runtime-validation-implemented",
+      "magic": "AXAB1",
+      "payload_header_bytes": 12,
+      "payload_header_layout": [
+        {
+          "offset": 0,
+          "size": 5,
+          "field": "magic",
+          "value": "AXAB1"
+        },
+        {
+          "offset": 5,
+          "size": 1,
+          "field": "format_major",
+          "value": 1
+        },
+        {
+          "offset": 6,
+          "size": 1,
+          "field": "format_minor",
+          "value": 0
+        },
+        {
+          "offset": 7,
+          "size": 1,
+          "field": "abi_major",
+          "value": 1
+        },
+        {
+          "offset": 8,
+          "size": 1,
+          "field": "abi_minor",
+          "value": 0
+        },
+        {
+          "offset": 9,
+          "size": 1,
+          "field": "flags",
+          "value": "bit0=strict_known_required_only must be 1 for format 1.0; bits1..7 reserved=0"
+        },
+        {
+          "offset": 10,
+          "size": 1,
+          "field": "required_feature_count",
+          "value": "N"
+        },
+        {
+          "offset": 11,
+          "size": 1,
+          "field": "optional_feature_count",
+          "value": "M"
+        }
+      ],
+      "feature_entry_layout": {
+        "size": 2,
+        "fields": [
+          "feature_id:u8",
+          "feature_min_minor:u8"
+        ],
+        "order": "required entries then optional entries"
+      },
+      "payload_length_formula": "12 + 2*N + 2*M",
+      "wasm_custom_section_encoding": {
+        "section_id": "0x00",
+        "name": "astrixa.abi",
+        "name_encoding": "u32 LEB128 name byte length + UTF-8 name bytes",
+        "section_size": "u32 LEB128 size of (name encoding + payload)"
+      },
+      "canonical_rules": [
+        "fixed-width unsigned bytes only; no LEB128 inside payload; no trailing bytes",
+        "exactly one astrixa.abi section allowed",
+        "reserved flag bits must be zero",
+        "strict_known_required_only (bit0) must be 1 for format 1.0",
+        "feature_min_minor must not exceed abi_minor",
+        "duplicate feature IDs across required/optional are invalid",
+        "required/optional overlap is invalid"
+      ]
+    },
+    "feature_registry": {
+      "canonical_location": "spec/abi-conformance.v1.json",
+      "ids_globally_stable_never_reused": true,
+      "unknown_required_feature": "reject",
+      "unknown_optional_feature": "ignore_for_compatibility_must_not_enable_behavior"
+    },
+    "version_policy": {
+      "higher_abi_major": "reject",
+      "higher_abi_minor": "reject_by_default",
+      "unsupported_format_major_or_minor": "reject"
+    },
+    "import_namespace_policy": {
+      "v1_import_namespace": "astrixa:v1",
+      "valid_v1_marker_authorizes_legacy_env_imports": false,
+      "legacy_env_imports_in_v1_marked_module": "reject_unless_future_explicit_compatibility_shim_declared",
+      "compatibility_shim_declared": false,
+      "namespace_and_marker_validated_together": true
+    },
+    "carrier_detection_policy": {
+      "externally_visible_v1_only_carrier_requires_valid_v1_identity": true,
+      "markerless_module_with_externally_visible_v1_only_carriers": "reject_as_invalid_abi_data_never_accept_as_v0",
+      "markerless_module_with_internal_only_i64_types": "reject_as_outside_abi_v0_type_surface",
+      "abi_v0_legacy_acceptance_requires": [
+        "no astrixa.abi marker",
+        "no astrixa:v1 imports",
+        "no unknown/unsupported namespaces",
+        "no externally visible v1-only ABI carriers",
+        "no internal-only i64 type-surface outside ABI v0"
+      ]
+    },
+    "runtime_profile_policy": {
+      "open_and_secure_share_abi_identity_and_marker_validation": true,
+      "capability_enforcement_remains_separate": true,
+      "contract_runner_abi_v0_only": true,
+      "contract_runner_rejects_v1_artifacts": true
+    },
+    "u64_js_json_cli_boundary": {
+      "js_i64_boundary_uses_bigint_exclusively": true,
+      "js_number_for_u64_rejected_no_coercion": true,
+      "u64_json_canonical_decimal_string": true,
+      "u64_cli_exact_decimal_text": true,
+      "no_number_parseint_bitwise_coercion_for_u64": true
+    },
+    "abi_v0_compatibility": {
+      "abi_v0_behavior_and_output_unchanged": true,
+      "legacy_v0_artifacts_without_v1_only_carriers_remain_compatible": true
+    }
+  },
+  "feature_registry": [
+    {
+      "id": 1,
+      "name": "i64_carrier",
+      "status": "frozen-design",
+      "required_for_v1_u64": true
+    },
+    {
+      "id": 2,
+      "name": "ptr_len_carrier",
+      "status": "frozen-design",
+      "required_for_v1_bytes_args": true
+    },
+    {
+      "id": 3,
+      "name": "fixed_byte_objects",
+      "status": "frozen-design",
+      "required_for_v1_fixed_objects": true
+    },
+    {
+      "id": 4,
+      "name": "length_prefixed_bytes",
+      "status": "frozen-design",
+      "required_for_v1_bytes_objects": true
+    },
+    {
+      "id": 5,
+      "name": "canonical_u256_big_endian_object",
+      "status": "frozen-design",
+      "required_for_v1_u256": true
+    },
+    {
+      "id": 6,
+      "name": "explicit_no_implicit_narrowing",
+      "status": "frozen-design",
+      "required_for_v1": true
+    },
+    {
+      "id": 7,
+      "name": "deterministic_error_categories",
+      "status": "frozen-design-runtime-transport-blocked",
+      "taxonomy_frozen": true,
+      "error_categories": [
+        "wasm-trap",
+        "compile-error",
+        "runtime-error",
+        "capability-denied",
+        "invalid-abi-data",
+        "invalid-conversion",
+        "allocation-failure"
+      ],
+      "abi_visible_deterministic_classification_required": true,
+      "runtime_transport_unresolved": [
+        "invalid-conversion"
+      ],
+      "claimable_as_supported_in_marker_profile": false,
+      "claimable_as_supported_when": "required_abi_visible_error_category_transport_and_classification_are_specified_and_implemented_for_declared_scope",
+      "required_for_future_v1_runtime_conformance_profiles": true,
+      "required_for_u64_i64_slice_v1_minimal_marker": false,
+      "notes": "Defines frozen category taxonomy and \u00a715.2 ABI-visible equivalence/classification obligations. Not claimable as supported while InvalidConversion runtime transport is unresolved."
+    },
+    {
+      "id": 8,
+      "name": "v1_import_namespace_astrixa_v1",
+      "status": "frozen-design",
+      "required_when_v1_imports_present": true
+    }
+  ],
+  "marker_validation_matrix_summary": [
+    {
+      "case": "no_marker_no_imports_no_v1_only_carriers",
+      "result": "accept_abi_v0_legacy"
+    },
+    {
+      "case": "no_marker_no_imports_exported_i64_v1_carrier",
+      "result": "reject_invalid_abi_data"
+    },
+    {
+      "case": "no_marker_legacy_imports_no_v1_only_carriers",
+      "result": "accept_abi_v0_legacy"
+    },
+    {
+      "case": "no_marker_legacy_imports_v1_only_carriers",
+      "result": "reject_invalid_abi_data"
+    },
+    {
+      "case": "no_marker_astrixa_v1_imports",
+      "result": "reject_invalid_abi_data"
+    },
+    {
+      "case": "valid_v1_marker_no_imports",
+      "result": "accept_abi_v1_if_version_features_profile_ok"
+    },
+    {
+      "case": "valid_v1_marker_astrixa_v1_imports_only",
+      "result": "accept_abi_v1_if_version_features_profile_ok"
+    },
+    {
+      "case": "valid_v1_marker_legacy_env_imports",
+      "result": "reject_invalid_abi_data_no_shim"
+    },
+    {
+      "case": "valid_v1_marker_unknown_namespaces",
+      "result": "reject_invalid_abi_data"
+    },
+    {
+      "case": "duplicate_malformed_or_unsupported_marker",
+      "result": "reject_invalid_abi_data_or_unsupported_version_feature"
+    }
+  ],
+  "unresolved": {
+    "invalid_conversion_runtime_transport": "UNRESOLVED. Non-constant checked U64 conversions remain unavailable. Constant-fold-only conversions remain supported as currently implemented. No mutable-global sentinel, reserved-memory sentinel, or new host import is approved."
+  },
+  "out_of_scope": [
+    "No ABI v1 runtime execution or ABI v1 host-import support",
+    "No ABI v0 behavior/output changes",
+    "No U64 arrays/maps/storage/contracts",
+    "No blockchain node/ledger/consensus/network/coin implementation"
+  ],
+  "marker_profiles": {
+    "u64_i64_slice_v1_minimal": {
+      "status": "compiler-marker-emitted-runtime-execution-unsupported",
+      "description": "Initial ABI v1 U64 i64-carrier artifact profile. No astrixa:v1 imports; current runtimes validate its marker but do not execute it.",
+      "required_feature_ids": [
+        1,
+        6
+      ],
+      "optional_feature_ids": [],
+      "conditional_required_features": [
+        {
+          "id": 8,
+          "name": "v1_import_namespace_astrixa_v1",
+          "when": "astrixa_v1_imports_present"
+        }
+      ],
+      "excluded_unsupported_features": [
+        {
+          "id": 7,
+          "name": "deterministic_error_categories",
+          "reason": "invalid_conversion_runtime_transport_unresolved"
+        }
+      ],
+      "not_applicable_feature_ids": [
+        2,
+        3,
+        4,
+        5
+      ],
+      "notes": [
+        "Compiler target selection emits the profile marker for binary output. Runtimes validate the marker but currently reject this profile before instantiation.",
+        "ABI v0 behavior/output unchanged.",
+        "WAT remains unmarked; ABI v1 binary marker emission is an explicit compiler target."
+      ]
+    }
+  },
+  "marker_profile_validation_rules": [
+    "required_feature_ids and optional_feature_ids must reference existing feature_registry IDs",
+    "feature IDs are globally stable and never reused",
+    "unknown required features reject; unknown optional features ignore_for_compatibility_must_not_enable_behavior",
+    "a marker/profile must not claim a feature as supported when claimable_as_supported_in_marker_profile is false",
+    "feature 7 must not be claimed as supported while invalid_conversion_runtime_transport remains unresolved",
+    "feature 8 is required only when astrixa:v1 imports are present"
+  ]
+}

@@ -16,6 +16,9 @@ struct InlineCandidate {
     instrs: Vec<IRInstr>,
     param_count: usize,
     local_count: usize,
+    param_types: Vec<crate::ir::IRValueType>,
+    result_type: crate::ir::IRValueType,
+    local_types: Vec<crate::ir::IRValueType>,
 }
 
 fn collect_candidates(module: &IRModule) -> HashMap<String, InlineCandidate> {
@@ -29,6 +32,9 @@ fn collect_candidates(module: &IRModule) -> HashMap<String, InlineCandidate> {
                     instrs: func.instructions.clone(),
                     param_count: func.param_count,
                     local_count: func.local_count,
+                    param_types: func.param_types.clone(),
+                    result_type: func.result_type,
+                    local_types: func.local_types.clone(),
                 },
             );
         }
@@ -38,6 +44,25 @@ fn collect_candidates(module: &IRModule) -> HashMap<String, InlineCandidate> {
 }
 
 fn is_inline_candidate(func: &IRFunction) -> bool {
+    // Conservative: skip inlining when typed metadata is non-i32 or inconsistent.
+    let has_non_i32 = func.param_types.iter().any(|t| !t.is_i32())
+        || !func.result_type.is_i32()
+        || func.local_types.iter().any(|t| !t.is_i32());
+    if has_non_i32 {
+        return false;
+    }
+    if (!func.param_types.is_empty() && func.param_types.len() != func.param_count)
+        || (!func.local_types.is_empty() && func.local_types.len() != func.local_count)
+    {
+        return false;
+    }
+    // Require consistent metadata when present.
+    if (!func.param_types.is_empty() && func.param_types.len() != func.param_count)
+        || (!func.local_types.is_empty() && func.local_types.len() != func.local_count)
+    {
+        return false;
+    }
+
     if func.instructions.len() > 5 {
         return false;
     }
@@ -65,7 +90,7 @@ fn is_inline_candidate(func: &IRFunction) -> bool {
             | IRInstr::LoopEnd
             | IRInstr::Br(_)
             | IRInstr::BrIfFalse(_) => return false,
-            IRInstr::Call(_, _) | IRInstr::CallStd(_) | IRInstr::CallAI(_) => return false,
+            IRInstr::Call { .. } | IRInstr::CallStd(_) | IRInstr::CallAI(_) => return false,
             IRInstr::Return => return_count += 1,
             _ => {}
         }
@@ -85,15 +110,66 @@ fn inline_in_function(function: &mut IRFunction, candidates: &HashMap<String, In
 
     while i < function.instructions.len() {
         match &function.instructions[i] {
-            IRInstr::Call(name, arg_count) => {
+            IRInstr::Call {
+                name,
+                param_types,
+                arg_types,
+                result_type,
+            } => {
+                let arg_count = param_types.len();
+                if arg_types.len() != arg_count || param_types != arg_types {
+                    new_instrs.push(function.instructions[i].clone());
+                    i += 1;
+                    continue;
+                }
                 if let Some(callee) = candidates.get(name) {
-                    if callee.param_count == *arg_count {
+                    if callee.param_count == arg_count {
+                        // Metadata safety: only inline when both sides have consistent i32 layouts.
+                        let caller_meta_ok = (function.param_types.is_empty()
+                            || function.param_types.len() == function.param_count)
+                            && (function.local_types.is_empty()
+                                || function.local_types.len() == function.local_count);
+                        let callee_meta_ok = (callee.param_types.is_empty()
+                            || callee.param_types.len() == callee.param_count)
+                            && (callee.local_types.is_empty()
+                                || callee.local_types.len() == callee.local_count);
+                        // Call-site metadata must match callee signature to preserve typed semantics.
+                        if *param_types != callee.param_types
+                            || *result_type != callee.result_type
+                            || *param_types != *arg_types
+                        {
+                            new_instrs.push(function.instructions[i].clone());
+                            i += 1;
+                            continue;
+                        }
+                        if !caller_meta_ok || !callee_meta_ok {
+                            new_instrs.push(function.instructions[i].clone());
+                            i += 1;
+                            continue;
+                        }
+
                         let base = function.local_count;
                         let added_locals = callee.local_count;
                         function.local_count += added_locals;
+                        if function.local_types.is_empty() && base > 0 {
+                            function.local_types = vec![crate::ir::IRValueType::I32; base];
+                        }
+                        if !callee.local_types.is_empty() {
+                            function
+                                .local_types
+                                .extend(callee.local_types.iter().copied());
+                        } else if added_locals > 0 {
+                            function.local_types.extend(
+                                std::iter::repeat(crate::ir::IRValueType::I32).take(added_locals),
+                            );
+                        }
+                        if function.param_types.is_empty() {
+                            function.param_types =
+                                vec![crate::ir::IRValueType::I32; function.param_count];
+                        }
 
                         // Store arguments into the newly reserved local slots (reverse order to pop correctly)
-                        for idx in (0..*arg_count).rev() {
+                        for idx in (0..arg_count).rev() {
                             new_instrs.push(IRInstr::StoreLocal((base + idx) as u32));
                         }
 

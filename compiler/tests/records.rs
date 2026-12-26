@@ -81,6 +81,11 @@ fn run(source: &str) -> String {
         )
         .expect("println_text should register");
 
+    // These tests check record behavior, not gas accounting.
+    linker
+        .func_wrap("env", "gas_charge", |_amount: i32| {})
+        .expect("gas_charge should register");
+
     let instance = linker
         .instantiate_and_start(&mut store, &module)
         .expect("module should instantiate against the provided imports");

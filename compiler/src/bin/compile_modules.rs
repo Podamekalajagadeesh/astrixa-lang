@@ -5,42 +5,156 @@ use std::env;
 use std::fs;
 use std::path::PathBuf;
 
+use astrixa::abi::{AbiTarget, CompileOptions};
 use astrixa::ast;
-use astrixa::codegen::wasm::generate_wasm_module;
+use astrixa::codegen::wasm::generate_wasm_module_with_options;
 use astrixa::diagnostics::display_error;
 use astrixa::lexer::Lexer;
 use astrixa::loader::ModuleLoader;
-use astrixa::lowering::lower;
+use astrixa::lowering::lower_with_types_and_options;
 use astrixa::opt::optimize_module;
 use astrixa::parser::Parser;
+
+fn usage(prog: &str) -> String {
+    format!("Usage: {} <input.ax> [output.wat|output.wasm] [--output <path>] [--abi v0|v1] [--emit-wasm]", prog)
+}
+
+fn parse_abi_value(value: &str, prog: &str) -> AbiTarget {
+    match value {
+        "v0" => AbiTarget::V0,
+        "v1" => AbiTarget::V1,
+        other => {
+            eprintln!("❌ Unknown ABI target '{}'. Expected 'v0' or 'v1'.", other);
+            eprintln!("{}", usage(prog));
+            std::process::exit(2);
+        }
+    }
+}
+
+fn parse_cli_args(args: &[String]) -> (AbiTarget, bool, Option<String>) {
+    let prog = args.get(0).map(String::as_str).unwrap_or("compile_modules");
+    let mut abi_target: Option<AbiTarget> = None;
+    let mut emit_wasm = false;
+    let mut output_file: Option<String> = None;
+    let mut positional_output: Option<String> = None;
+    let mut i = 2;
+    while i < args.len() {
+        let arg = &args[i];
+        if arg == "--emit-wasm" {
+            emit_wasm = true;
+            i += 1;
+        } else if arg == "--output" {
+            let value = args.get(i + 1).unwrap_or_else(|| {
+                eprintln!("❌ Missing value for --output");
+                eprintln!("{}", usage(prog));
+                std::process::exit(2);
+            });
+            if value.starts_with("--") {
+                eprintln!("❌ Missing value for --output");
+                eprintln!("{}", usage(prog));
+                std::process::exit(2);
+            }
+            if output_file.is_some() || positional_output.is_some() {
+                eprintln!("❌ Duplicate output argument");
+                eprintln!("{}", usage(prog));
+                std::process::exit(2);
+            }
+            output_file = Some(value.clone());
+            i += 2;
+        } else if let Some(v) = arg.strip_prefix("--output=") {
+            if v.is_empty() {
+                eprintln!("❌ Missing value for --output");
+                eprintln!("{}", usage(prog));
+                std::process::exit(2);
+            }
+            if output_file.is_some() || positional_output.is_some() {
+                eprintln!("❌ Duplicate output argument");
+                eprintln!("{}", usage(prog));
+                std::process::exit(2);
+            }
+            output_file = Some(v.to_string());
+            i += 1;
+        } else if arg == "--abi" {
+            let value = args.get(i + 1).unwrap_or_else(|| {
+                eprintln!("❌ Missing value for --abi. Expected 'v0' or 'v1'.");
+                eprintln!("{}", usage(prog));
+                std::process::exit(2);
+            });
+            if value.starts_with("--") {
+                eprintln!("❌ Missing value for --abi. Expected 'v0' or 'v1'.");
+                eprintln!("{}", usage(prog));
+                std::process::exit(2);
+            }
+            if abi_target.is_some() {
+                eprintln!("❌ Duplicate --abi argument");
+                eprintln!("{}", usage(prog));
+                std::process::exit(2);
+            }
+            abi_target = Some(parse_abi_value(value, prog));
+            i += 2;
+        } else if let Some(v) = arg.strip_prefix("--abi=") {
+            if v.is_empty() {
+                eprintln!("❌ Missing value for --abi. Expected 'v0' or 'v1'.");
+                eprintln!("{}", usage(prog));
+                std::process::exit(2);
+            }
+            if abi_target.is_some() {
+                eprintln!("❌ Duplicate --abi argument");
+                eprintln!("{}", usage(prog));
+                std::process::exit(2);
+            }
+            abi_target = Some(parse_abi_value(v, prog));
+            i += 1;
+        } else if arg.starts_with('-') {
+            eprintln!("❌ Unknown argument '{}'", arg);
+            eprintln!("{}", usage(prog));
+            std::process::exit(2);
+        } else {
+            if positional_output.is_some() || output_file.is_some() {
+                eprintln!("❌ Unexpected positional argument '{}'", arg);
+                eprintln!("{}", usage(prog));
+                std::process::exit(2);
+            }
+            positional_output = Some(arg.clone());
+            i += 1;
+        }
+    }
+    (
+        abi_target.unwrap_or(AbiTarget::V0),
+        emit_wasm,
+        output_file.or(positional_output),
+    )
+}
 
 fn main() {
     let args: Vec<String> = env::args().collect();
 
     if args.len() < 2 {
-        eprintln!("Usage: {} <input.ax> [output.wat]", args[0]);
+        eprintln!("{}", usage(&args[0]));
         eprintln!("\nCompiles ASTRIXA source with module support");
         std::process::exit(1);
     }
 
     let input_file = &args[1];
-    let output_file = if args.len() >= 3 {
-        args[2].clone()
-    } else {
-        // Replace .ax with .wat
+    let (abi_target, emit_wasm_flag, output_override) = parse_cli_args(&args);
+    let options = CompileOptions::with_abi_target(abi_target);
+    let output_file = output_override.unwrap_or_else(|| {
         let path = PathBuf::from(input_file);
-        path.with_extension("wat").to_string_lossy().to_string()
-    };
+        path.with_extension(if emit_wasm_flag { "wasm" } else { "wat" })
+            .to_string_lossy()
+            .to_string()
+    });
 
     println!("🚀 ASTRIXA Compiler (STEP 49 - Module System)");
     println!("📄 Input: {}", input_file);
     println!("📦 Output: {}", output_file);
     println!();
 
-    match compile_with_modules(input_file, &output_file) {
+    let emit_wasm = emit_wasm_flag || output_file.ends_with(".wasm");
+    match compile_with_modules(input_file, &output_file, options, emit_wasm) {
         Ok(()) => {
             println!("✅ Compilation successful!");
-            println!("💾 WASM module written to: {}", output_file);
+            println!("💾 Output written to: {}", output_file);
         }
         Err(e) => {
             eprintln!("❌ Compilation failed:");
@@ -50,7 +164,12 @@ fn main() {
     }
 }
 
-fn compile_with_modules(input_file: &str, output_file: &str) -> Result<(), String> {
+fn compile_with_modules(
+    input_file: &str,
+    output_file: &str,
+    options: CompileOptions,
+    emit_wasm: bool,
+) -> Result<(), String> {
     // Initialize module loader
     let mut loader = ModuleLoader::new();
 
@@ -120,7 +239,18 @@ fn compile_with_modules(input_file: &str, output_file: &str) -> Result<(), Strin
 
     println!();
     println!("🔄 Lowering to IR...");
-    let ir_module = lower(&combined_ast);
+    let mut checker = astrixa::typechecker::TypeChecker::new_with_abi_target(
+        Some(input_file.to_string()),
+        options.abi_target,
+    );
+    checker.check(&combined_ast).map_err(|errs| {
+        errs.into_iter()
+            .map(|e| e.to_string())
+            .collect::<Vec<_>>()
+            .join("\n")
+    })?;
+    let ir_module = lower_with_types_and_options(&combined_ast, checker.type_env(), options)
+        .map_err(|e| e.to_string())?;
     println!("  ✅ {} functions in IR", ir_module.functions.len());
     for func in &ir_module.functions {
         println!(
@@ -157,9 +287,16 @@ fn compile_with_modules(input_file: &str, output_file: &str) -> Result<(), Strin
 
     println!();
     println!("🎯 Generating WASM...");
-    let wasm_code = generate_wasm_module(&optimized);
+    let wat_code = generate_wasm_module_with_options(&optimized, options);
 
-    fs::write(output_file, wasm_code).map_err(|e| format!("Failed to write output file: {}", e))?;
+    if emit_wasm {
+        let bytes = astrixa::pipeline::assemble_wasm_bytes(&wat_code, options)
+            .map_err(|e| e.to_string())?;
+        fs::write(output_file, bytes).map_err(|e| format!("Failed to write output file: {}", e))?;
+    } else {
+        fs::write(output_file, wat_code)
+            .map_err(|e| format!("Failed to write output file: {}", e))?;
+    }
 
     Ok(())
 }

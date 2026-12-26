@@ -10,8 +10,9 @@
 //! 4. Produces optimizable IR
 //! 5. Maps stdlib calls to CallStd instructions
 
+use crate::abi::{AbiTarget, CompileOptions};
 use crate::ast::{Expr, ExprKind, Param, PatternKind, Span, Stmt, StmtKind};
-use crate::ir::{IRFunction, IRInstr, IRModule};
+use crate::ir::{IRFunction, IRInstr, IRModule, IRValueType};
 use std::collections::HashMap;
 
 /// Context for lowering - tracks variables and their stack slots
@@ -19,6 +20,8 @@ use std::collections::HashMap;
 pub struct LowerCtx {
     locals: HashMap<String, u32>,
     next_slot: u32,
+    /// Explicit IR value type for every allocated local slot index.
+    local_types: Vec<IRValueType>,
     /// Number of control-flow constructs currently open at this point in the
     /// instruction stream. WASM `br` depths are relative to the innermost
     /// enclosing construct, so lowering records the depth it wants and codegen
@@ -48,18 +51,26 @@ pub struct LowerCtx {
     /// of its own, so a hard-coded `br 1` from inside it would target the loop
     /// and jump backwards instead of leaving.
     loop_target: Option<(usize, usize)>,
+    /// Explicit compile target. Default is ABI v0.
+    options: CompileOptions,
 }
 
 impl LowerCtx {
     pub fn new() -> Self {
+        Self::new_with_options(CompileOptions::default())
+    }
+
+    pub fn new_with_options(options: CompileOptions) -> Self {
         Self {
             locals: HashMap::new(),
             next_slot: 0,
+            local_types: Vec::new(),
             depth: 0,
             next_temp: 0,
             types: crate::typechecker::TypeEnv::default(),
             scope: None,
             loop_target: None,
+            options,
         }
     }
 
@@ -131,23 +142,50 @@ impl LowerCtx {
     }
 
     pub fn with_types(types: crate::typechecker::TypeEnv) -> Self {
+        Self::with_types_and_options(types, CompileOptions::default())
+    }
+
+    pub fn with_types_and_options(
+        types: crate::typechecker::TypeEnv,
+        options: CompileOptions,
+    ) -> Self {
         Self {
             types,
-            ..Self::new()
+            options,
+            ..Self::new_with_options(options)
         }
     }
 
-    /// Allocate a new local variable slot
+    /// Allocate a new local variable slot (defaults to i32 for existing ABI v0 paths).
     pub fn alloc(&mut self, name: String) -> u32 {
+        self.alloc_typed(name, IRValueType::I32)
+    }
+
+    /// Allocate a new local variable slot with an explicit IR value type.
+    /// Slots are never reused; rebinding a name allocates a fresh slot/index.
+    pub fn alloc_typed(&mut self, name: String, ty: IRValueType) -> u32 {
         let slot = self.next_slot;
+        debug_assert_eq!(self.local_types.len(), self.next_slot as usize);
         self.locals.insert(name, slot);
+        self.local_types.push(ty);
         self.next_slot += 1;
         slot
+    }
+
+    /// Allocate an anonymous typed slot (temps/scratch).
+    pub fn alloc_temp_typed(&mut self, kind: &str, ty: IRValueType) -> u32 {
+        self.next_temp += 1;
+        let name = format!("__astrixa_{}{}", kind, self.next_temp);
+        self.alloc_typed(name, ty)
     }
 
     /// Get the slot for a variable
     pub fn get(&self, name: &str) -> Option<u32> {
         self.locals.get(name).copied()
+    }
+
+    pub fn local_types(&self) -> &[IRValueType] {
+        &self.local_types
     }
 
     /// Bind `name` to a fresh slot, returning the new slot and what the name
@@ -190,9 +228,7 @@ impl LowerCtx {
     /// Allocate a compiler-generated temporary that cannot collide with a
     /// user-written name.
     pub fn alloc_temp(&mut self, kind: &str) -> u32 {
-        self.next_temp += 1;
-        let name = format!("__astrixa_{}{}", kind, self.next_temp);
-        self.alloc(name)
+        self.alloc_temp_typed(kind, IRValueType::I32)
     }
 
     /// Get the number of local slots used
@@ -227,7 +263,7 @@ impl Default for LowerCtx {
 ///
 /// String arguments to `print`/`println` are assumed, which is the only
 /// behaviour available before the type checker runs.
-pub fn lower(stmts: &[Stmt]) -> IRModule {
+pub fn lower(stmts: &[Stmt]) -> Result<IRModule, crate::error::CompileError> {
     lower_with_types(stmts, crate::typechecker::TypeEnv::default())
 }
 
@@ -235,7 +271,19 @@ pub fn lower(stmts: &[Stmt]) -> IRModule {
 ///
 /// The symbol table lets `print`/`println` pick between the string and integer
 /// host imports.
-pub fn lower_with_types(stmts: &[Stmt], types: crate::typechecker::TypeEnv) -> IRModule {
+pub fn lower_with_types(
+    stmts: &[Stmt],
+    types: crate::typechecker::TypeEnv,
+) -> Result<IRModule, crate::error::CompileError> {
+    lower_with_types_and_options(stmts, types, CompileOptions::default())
+}
+
+/// Same as [`lower_with_types`] with explicit compile options (ABI target selection).
+pub fn lower_with_types_and_options(
+    stmts: &[Stmt],
+    types: crate::typechecker::TypeEnv,
+    options: CompileOptions,
+) -> Result<IRModule, crate::error::CompileError> {
     let mut module = IRModule::new();
 
     for stmt in stmts {
@@ -250,7 +298,7 @@ pub fn lower_with_types(stmts: &[Stmt], types: crate::typechecker::TypeEnv) -> I
                 exported: _,
                 return_type: _,
             } => {
-                let function = lower_function(name, params, body, &types);
+                let function = lower_function(name, params, body, &types, options)?;
                 module.add_function(function);
                 // Note: `exported` flag is tracked in AST but doesn't affect IR
             }
@@ -260,29 +308,86 @@ pub fn lower_with_types(stmts: &[Stmt], types: crate::typechecker::TypeEnv) -> I
         }
     }
 
-    module
+    Ok(module)
 }
 
 /// Lower a single function to IR
+#[derive(Clone)]
+struct ResolvedInternalCallSig {
+    param_types: Vec<IRValueType>,
+    result_type: IRValueType,
+}
+
+fn ir_type_for_source_type(ty: &crate::types::Type) -> IRValueType {
+    match ty {
+        // U64 is the only source type that maps to an i64 slot/signature lane.
+        // ABI v0 does not execute U64, but typed metadata must represent it.
+        crate::types::Type::U64 => IRValueType::I64,
+        // Current ABI/runtime representation is i32 for these (including handles/pointers/bools/void).
+        _ => IRValueType::I32,
+    }
+}
+
+fn resolve_internal_call_sig(
+    name: &str,
+    arg_count: usize,
+    ctx: &LowerCtx,
+) -> ResolvedInternalCallSig {
+    // Prefer checked function signature metadata when available.
+    if let Some(params) = ctx.types.function_params.get(name) {
+        let result = ctx
+            .types
+            .function_returns
+            .get(name)
+            .cloned()
+            .unwrap_or(crate::types::Type::Unknown);
+        return ResolvedInternalCallSig {
+            param_types: params.iter().map(ir_type_for_source_type).collect(),
+            result_type: ir_type_for_source_type(&result),
+        };
+    }
+    // No known signature (legacy/unresolved). Preserve old i32-only convention.
+    ResolvedInternalCallSig {
+        param_types: vec![IRValueType::I32; arg_count],
+        result_type: IRValueType::I32,
+    }
+}
+
 fn lower_function(
     name: &str,
     params: &[Param],
     body: &[Stmt],
     types: &crate::typechecker::TypeEnv,
-) -> IRFunction {
+    options: CompileOptions,
+) -> Result<IRFunction, crate::error::CompileError> {
     let mut function = IRFunction::new(name.to_string());
-    let mut ctx = LowerCtx::with_types(types.clone());
+    let mut ctx = LowerCtx::with_types_and_options(types.clone(), options);
     ctx.scope = Some(name.to_string());
 
-    // STEP 46: Allocate slots for parameters first
-    for param in params {
-        ctx.alloc(param.name.clone());
+    // STEP 46: Allocate slots for parameters first (typed metadata).
+    let param_source_types = types.function_params.get(name).cloned().unwrap_or_default();
+    let mut param_types = Vec::with_capacity(params.len());
+    for (i, param) in params.iter().enumerate() {
+        let src_ty = param_source_types
+            .get(i)
+            .cloned()
+            .unwrap_or(crate::types::Type::Unknown);
+        let ir_ty = ir_type_for_source_type(&src_ty);
+        ctx.alloc_typed(param.name.clone(), ir_ty);
+        param_types.push(ir_ty);
     }
     function.param_count = params.len();
+    function.param_types = param_types;
+    function.result_type = ir_type_for_source_type(
+        types
+            .function_returns
+            .get(name)
+            .unwrap_or(&crate::types::Type::Int),
+    );
 
     // Lower function body
     for stmt in body {
-        lower_statement(stmt, &mut function, &mut ctx);
+        lower_statement(stmt, &mut function, &mut ctx)?;
     }
 
     // Ensure function ends with return
@@ -318,19 +423,27 @@ fn lower_function(
                 | IRInstr::StoreField { .. }
         )
     }) {
+        // Scratch slots are always i32 (addresses/indexes/values in current i32 ABI).
         for _ in 0..LowerCtx::SCRATCH_SLOTS {
-            ctx.alloc_temp("array");
+            ctx.alloc_temp_typed("array", IRValueType::I32);
         }
     }
 
     // Store the number of locals in the function
     function.local_count = ctx.num_locals() as usize;
+    function.local_types = ctx.local_types().to_vec();
+    debug_assert_eq!(function.local_count, function.local_types.len());
+    debug_assert_eq!(function.param_count, function.param_types.len());
 
-    function
+    Ok(function)
 }
 
 /// Lower a single statement
-fn lower_statement(stmt: &Stmt, function: &mut IRFunction, ctx: &mut LowerCtx) {
+fn lower_statement(
+    stmt: &Stmt,
+    function: &mut IRFunction,
+    ctx: &mut LowerCtx,
+) -> Result<(), crate::error::CompileError> {
     match &stmt.kind {
         StmtKind::Struct { .. } => {
             // A declaration, not a runtime event. Lowering a function that
@@ -345,7 +458,7 @@ fn lower_statement(stmt: &Stmt, function: &mut IRFunction, ctx: &mut LowerCtx) {
         }
         StmtKind::Block(stmts) => {
             for inner in stmts {
-                lower_statement(inner, function, ctx);
+                lower_statement(inner, function, ctx)?;
             }
         }
 
@@ -366,7 +479,7 @@ fn lower_statement(stmt: &Stmt, function: &mut IRFunction, ctx: &mut LowerCtx) {
         }
 
         StmtKind::Expression(expr) => {
-            lower_expression(expr, function, ctx);
+            lower_expression(expr, function, ctx)?;
             // An `if` is a bare `if` with no result type, so its body has to
             // leave the operand stack exactly as it found it. The void builtins
             // do; everything else in the language pushes one value, and the only
@@ -382,11 +495,12 @@ fn lower_statement(stmt: &Stmt, function: &mut IRFunction, ctx: &mut LowerCtx) {
             }
         }
         StmtKind::Let { name, value, .. } => {
-            // Allocate a new local variable slot
-            let slot = ctx.alloc(name.clone());
+            // Allocate a new local variable slot with metadata from checked types.
+            let src_ty = crate::typechecker::infer_type_in(&ctx.types, ctx.scope.as_deref(), value);
+            let slot = ctx.alloc_typed(name.clone(), ir_type_for_source_type(&src_ty));
 
             // Lower the initializer expression
-            lower_expression(value, function, ctx);
+            lower_expression(value, function, ctx)?;
 
             // Store to the local slot
             function.add_instruction(IRInstr::StoreLocal(slot));
@@ -400,19 +514,19 @@ fn lower_statement(stmt: &Stmt, function: &mut IRFunction, ctx: &mut LowerCtx) {
             else_body,
         } => {
             // The condition leaves an i32 on the stack which `if` consumes.
-            lower_expression(condition, function, ctx);
+            lower_expression(condition, function, ctx)?;
 
             function.add_instruction(IRInstr::IfStart);
             ctx.open(1);
 
             for stmt in then_body {
-                lower_statement(stmt, function, ctx);
+                lower_statement(stmt, function, ctx)?;
             }
 
             if let Some(else_body) = else_body {
                 function.add_instruction(IRInstr::ElseStart);
                 for stmt in else_body {
-                    lower_statement(stmt, function, ctx);
+                    lower_statement(stmt, function, ctx)?;
                 }
             }
 
@@ -420,18 +534,19 @@ fn lower_statement(stmt: &Stmt, function: &mut IRFunction, ctx: &mut LowerCtx) {
             ctx.close(1);
         }
         StmtKind::IndexAssign { base, index, value } => {
-            let base_type = crate::typechecker::infer_type_in(&ctx.types, ctx.scope.as_deref(), base);
+            let base_type =
+                crate::typechecker::infer_type_in(&ctx.types, ctx.scope.as_deref(), base);
             if base_type == crate::types::Type::Map {
-                lower_expression(base, function, ctx);
-                lower_expression(index, function, ctx);
-                lower_expression(value, function, ctx);
+                lower_expression(base, function, ctx)?;
+                lower_expression(index, function, ctx)?;
+                lower_expression(value, function, ctx)?;
                 function.add_instruction(IRInstr::CallStd("storage_map_set".to_string()));
             } else {
                 // Order matters: codegen's store reads base, then index, then
                 // value, which is the order the three are pushed here.
-                lower_expression(base, function, ctx);
-                lower_expression(index, function, ctx);
-                lower_expression(value, function, ctx);
+                lower_expression(base, function, ctx)?;
+                lower_expression(index, function, ctx)?;
+                lower_expression(value, function, ctx)?;
                 function.add_instruction(IRInstr::StoreElem);
             }
         }
@@ -443,11 +558,11 @@ fn lower_statement(stmt: &Stmt, function: &mut IRFunction, ctx: &mut LowerCtx) {
             // time; the type checker has already rejected a field the record does
             // not declare.
             let Some(offset) = ctx.record_field_offset(base, field) else {
-                return;
+                return Ok(());
             };
 
-            lower_expression(base, function, ctx);
-            lower_expression(value, function, ctx);
+            lower_expression(base, function, ctx)?;
+            lower_expression(value, function, ctx)?;
             function.add_instruction(IRInstr::StoreField { offset });
         }
 
@@ -455,7 +570,7 @@ fn lower_statement(stmt: &Stmt, function: &mut IRFunction, ctx: &mut LowerCtx) {
             // Get the slot for the variable (must be already allocated)
             if let Some(slot) = ctx.get(name) {
                 // Lower the right-hand side expression
-                lower_expression(value, function, ctx);
+                lower_expression(value, function, ctx)?;
 
                 // Store to the local slot
                 function.add_instruction(IRInstr::StoreLocal(slot));
@@ -472,7 +587,7 @@ fn lower_statement(stmt: &Stmt, function: &mut IRFunction, ctx: &mut LowerCtx) {
             function.add_instruction(IRInstr::LoopStart);
             ctx.open(2);
 
-            lower_expression(condition, function, ctx);
+            lower_expression(condition, function, ctx)?;
             function.add_instruction(IRInstr::BrIfFalse(1));
 
             // MVP gas metering: charge per loop iteration (prevents unbounded loops).
@@ -485,7 +600,7 @@ fn lower_statement(stmt: &Stmt, function: &mut IRFunction, ctx: &mut LowerCtx) {
             ctx.loop_target = Some((0, ctx.depth()));
 
             for stmt in body {
-                lower_statement(stmt, function, ctx);
+                lower_statement(stmt, function, ctx)?;
             }
 
             ctx.loop_target = outer_loop;
@@ -510,7 +625,7 @@ fn lower_statement(stmt: &Stmt, function: &mut IRFunction, ctx: &mut LowerCtx) {
             let leaves_value = match expr {
                 None => false,
                 Some(expr) => {
-                    lower_expression(expr, function, ctx);
+                    lower_expression(expr, function, ctx)?;
                     // A void builtin leaves the stack as it found it, but every
                     // generated function is declared `(result i32)` — so `return
                     // println(1)` reached the validator as a `return` with nothing
@@ -530,7 +645,7 @@ fn lower_statement(stmt: &Stmt, function: &mut IRFunction, ctx: &mut LowerCtx) {
         StmtKind::Panic(expr) => {
             // STEP 48: Lower panic statement
             // Evaluate the error message expression
-            lower_expression(expr, function, ctx);
+            lower_expression(expr, function, ctx)?;
             // Emit panic instruction (message is on stack)
             function.add_instruction(IRInstr::Panic);
         }
@@ -559,7 +674,7 @@ fn lower_statement(stmt: &Stmt, function: &mut IRFunction, ctx: &mut LowerCtx) {
             ctx.open(1);
 
             for stmt in try_body {
-                lower_statement(stmt, function, ctx);
+                lower_statement(stmt, function, ctx)?;
             }
 
             // Skip the catch body on normal completion.
@@ -572,13 +687,14 @@ fn lower_statement(stmt: &Stmt, function: &mut IRFunction, ctx: &mut LowerCtx) {
                 ctx.alloc(var_name.clone());
             }
             for stmt in catch_body {
-                lower_statement(stmt, function, ctx);
+                lower_statement(stmt, function, ctx)?;
             }
 
             function.add_instruction(IRInstr::BlockEnd);
             ctx.close(1);
         }
     }
+    Ok(())
 }
 
 /// Lower an expression
@@ -616,45 +732,29 @@ fn print_host_import(name: &str, arg: Option<&Expr>, ctx: &LowerCtx) -> Option<&
     }
 }
 
-/// Push a text operand onto the stack as a single pointer.
-///
-/// This used to push a `(ptr, len)` pair, and a host string was the case that
-/// needed work: it is a bare pointer, so its length had to be asked for with `len`,
-/// stored to a temporary and pushed alongside. Since RFC 0009 a literal is stored
-/// NUL-terminated too, so both are one pointer and there is nothing to materialise.
-///
-/// Returns false for a non-text operand, which the caller treats as "not a text
-/// comparison".
-fn lower_text_operand(expr: &Expr, function: &mut IRFunction, ctx: &mut LowerCtx) -> bool {
-    if !crate::typechecker::infer_type_in(&ctx.types, ctx.scope.as_deref(), expr).is_text() {
-        return false;
-    }
-    lower_expression(expr, function, ctx);
-    true
-}
-
 /// Lower `left`/`right` as a text comparison, leaving a 1/0 equality flag.
 ///
-/// Returns false when the operands are not both text, so the caller falls back
-/// to the numeric comparison path.
+/// Returns:
+/// - `Ok(false)` when text comparison is not applicable (caller should use numeric fallback).
+/// - `Ok(true)` when text comparison was lowered successfully.
+/// - `Err(e)` when text comparison is applicable but lowering failed (propagate; do not fallback/re-lower).
 fn lower_text_comparison(
     left: &Expr,
     right: &Expr,
     function: &mut IRFunction,
     ctx: &mut LowerCtx,
-) -> bool {
+) -> Result<bool, crate::error::CompileError> {
     let left_type = crate::typechecker::infer_type_in(&ctx.types, ctx.scope.as_deref(), left);
     let right_type = crate::typechecker::infer_type_in(&ctx.types, ctx.scope.as_deref(), right);
     if !left_type.is_text() || !right_type.is_text() {
-        return false;
+        return Ok(false);
     }
 
-    if !lower_text_operand(left, function, ctx) || !lower_text_operand(right, function, ctx) {
-        return false;
-    }
-
+    // Applicable text comparison: lower operands once and propagate any structured error.
+    lower_expression(left, function, ctx)?;
+    lower_expression(right, function, ctx)?;
     function.add_instruction(IRInstr::CallStd("string_eq".to_string()));
-    true
+    Ok(true)
 }
 
 /// Lower `left && right` to a short-circuiting 0/1.
@@ -685,14 +785,19 @@ fn lower_text_comparison(
 ///
 /// `BrIfFalse` emits the `i32.eqz` itself, so nothing is emitted before it.
 /// ```
-fn lower_and(left: &Expr, right: &Expr, function: &mut IRFunction, ctx: &mut LowerCtx) {
+fn lower_and(
+    left: &Expr,
+    right: &Expr,
+    function: &mut IRFunction,
+    ctx: &mut LowerCtx,
+) -> Result<(), crate::error::CompileError> {
     let result = ctx.alloc_temp("and");
     let left_slot = ctx.alloc_temp("and_left");
 
     function.add_instruction(IRInstr::LoadConstInt(0));
     function.add_instruction(IRInstr::StoreLocal(result));
 
-    lower_expression(left, function, ctx);
+    lower_expression(left, function, ctx)?;
     function.add_instruction(IRInstr::StoreLocal(left_slot));
 
     function.add_instruction(IRInstr::BlockStart);
@@ -701,7 +806,7 @@ fn lower_and(left: &Expr, right: &Expr, function: &mut IRFunction, ctx: &mut Low
     function.add_instruction(IRInstr::LoadLocal(left_slot));
     function.add_instruction(IRInstr::BrIfFalse(0));
 
-    lower_expression(right, function, ctx);
+    lower_expression(right, function, ctx)?;
     function.add_instruction(IRInstr::LoadConstInt(0));
     function.add_instruction(IRInstr::Ne);
     function.add_instruction(IRInstr::StoreLocal(result));
@@ -710,6 +815,7 @@ fn lower_and(left: &Expr, right: &Expr, function: &mut IRFunction, ctx: &mut Low
     ctx.close(1);
 
     function.add_instruction(IRInstr::LoadLocal(result));
+    Ok(())
 }
 
 /// Lower `left || right` as `!(!left && !right)`.
@@ -720,7 +826,12 @@ fn lower_and(left: &Expr, right: &Expr, function: &mut IRFunction, ctx: &mut Low
 /// it matters: `!left` is false exactly when `left` is truthy, and that is
 /// precisely when the rewritten `&&` skips `!right`, so the right operand is
 /// still evaluated only when it has to be.
-fn lower_or(left: &Expr, right: &Expr, function: &mut IRFunction, ctx: &mut LowerCtx) {
+fn lower_or(
+    left: &Expr,
+    right: &Expr,
+    function: &mut IRFunction,
+    ctx: &mut LowerCtx,
+) -> Result<(), crate::error::CompileError> {
     // The rewritten tree covers both operands, so its span is theirs: from the
     // start of the left to the end of the right. Nothing reads it — lowering
     // reports no errors and runs after the checker — but a synthesised node
@@ -743,13 +854,34 @@ fn lower_or(left: &Expr, right: &Expr, function: &mut IRFunction, ctx: &mut Lowe
         &Expr::new(ExprKind::Not(Box::new(conjunction)), span),
         function,
         ctx,
-    );
+    )?;
+    Ok(())
 }
 
-fn lower_expression(expr: &Expr, function: &mut IRFunction, ctx: &mut LowerCtx) {
+fn lower_expression(
+    expr: &Expr,
+    function: &mut IRFunction,
+    ctx: &mut LowerCtx,
+) -> Result<(), crate::error::CompileError> {
     match &expr.kind {
         ExprKind::Number(n) => {
             function.add_instruction(IRInstr::LoadConstInt(*n));
+        }
+        ExprKind::U64(n) => {
+            if ctx.options.abi_target != AbiTarget::V1 {
+                return Err(crate::error::CompileError::new(
+                    crate::error::ErrorKind::TypeError,
+                    "U64 lowering requires ABI v1 execution support, which is not implemented yet",
+                    None,
+                    expr.span.start.line,
+                    expr.span.start.column,
+                )
+                .with_code("AX-TYP-0202")
+                .with_stage(crate::error::DiagnosticStage::Lowering)
+                .help("U64 values cannot be lowered to the current i32 backend. Keep U64 blocked until ABI v1 typed lowering/codegen is implemented."));
+            }
+            // ABI v1 subset: U64 constant values are supported (no arithmetic/comparisons/conversions).
+            function.add_instruction(IRInstr::LoadConstU64(*n));
         }
         ExprKind::Float(f) => {
             function.add_instruction(IRInstr::LoadConstFloat(*f));
@@ -793,49 +925,115 @@ fn lower_expression(expr: &Expr, function: &mut IRFunction, ctx: &mut LowerCtx) 
                     let arg_type =
                         crate::typechecker::infer_type_in(&ctx.types, ctx.scope.as_deref(), arg);
                     if arg_type.is_array() {
-                        lower_expression(arg, function, ctx);
+                        lower_expression(arg, function, ctx)?;
                         function.add_instruction(IRInstr::ArrayLen);
-                        return;
+                        return Ok(());
                     }
                 }
             }
 
             // Contract guard: require(cond, msg) => if not cond { panic(msg) }
             // Also supports require(cond) / assert(cond) with default message.
-            if (name == "require" && (args.len() == 1 || args.len() == 2)) || (name == "assert" && args.len() == 1) {
-                lower_expression(&args[0], function, ctx);
+            if (name == "require" && (args.len() == 1 || args.len() == 2))
+                || (name == "assert" && args.len() == 1)
+            {
+                lower_expression(&args[0], function, ctx)?;
                 function.add_instruction(IRInstr::IfStart);
                 // condition true => no-op
                 function.add_instruction(IRInstr::ElseStart);
                 if args.len() == 2 {
-                    lower_expression(&args[1], function, ctx);
+                    lower_expression(&args[1], function, ctx)?;
                 } else {
-                    function.add_instruction(IRInstr::LoadConstString("require failed".to_string()));
+                    function
+                        .add_instruction(IRInstr::LoadConstString("require failed".to_string()));
                 }
                 function.add_instruction(IRInstr::Panic);
                 function.add_instruction(IRInstr::IfEnd);
-                return;
+                return Ok(());
             }
             // revert(msg?) => panic(msg/default)
             if name == "revert" && (args.is_empty() || args.len() == 1) {
                 if let Some(arg) = args.first() {
-                    lower_expression(arg, function, ctx);
+                    lower_expression(arg, function, ctx)?;
                 } else {
                     function.add_instruction(IRInstr::LoadConstString("revert".to_string()));
                 }
                 function.add_instruction(IRInstr::Panic);
-                return;
+                return Ok(());
             }
             // emit(event_value) => call host hook (runtime may log; ABI carries event metadata)
             if name == "emit" && args.len() == 1 {
-                lower_expression(&args[0], function, ctx);
+                lower_expression(&args[0], function, ctx)?;
                 function.add_instruction(IRInstr::CallStd("emit".to_string()));
-                return;
+                return Ok(());
+            }
+
+            // ABI v1 checked conversion intrinsics (compile-time-constant path only).
+            // Runtime execution is intentionally not implemented because InvalidConversion
+            // transport is not specified in the current compiler/runtime ABI.
+            if (name == "int_to_u64" || name == "u64_to_int")
+                && ctx.options.abi_target == crate::abi::AbiTarget::V1
+                && args.len() == 1
+            {
+                match (name.as_str(), &args[0].kind) {
+                    ("int_to_u64", ExprKind::Number(n)) if *n >= 0 && *n <= i32::MAX as i64 => {
+                        function.add_instruction(IRInstr::LoadConstU64(*n as u64));
+                        return Ok(());
+                    }
+                    ("int_to_u64", ExprKind::Neg(inner))
+                        if matches!(inner.kind, ExprKind::Number(_)) =>
+                    {
+                        return Err(crate::error::CompileError::new(
+                            crate::error::ErrorKind::TypeError,
+                            "int_to_u64 invalid conversion: negative Int constant",
+                            None,
+                            expr.span.start.line,
+                            expr.span.start.column,
+                        )
+                        .with_code("AX-TYP-0201")
+                        .with_stage(crate::error::DiagnosticStage::Lowering));
+                    }
+                    ("int_to_u64", ExprKind::Number(n)) => {
+                        return Err(crate::error::CompileError::new(
+                            crate::error::ErrorKind::TypeError,
+                            &format!(
+                                "int_to_u64 invalid conversion: Int {} is outside 0..=2147483647",
+                                n
+                            ),
+                            None,
+                            expr.span.start.line,
+                            expr.span.start.column,
+                        )
+                        .with_code("AX-TYP-0201")
+                        .with_stage(crate::error::DiagnosticStage::Lowering));
+                    }
+                    ("u64_to_int", ExprKind::U64(v)) if *v <= i32::MAX as u64 => {
+                        function.add_instruction(IRInstr::LoadConstInt(*v as i64));
+                        return Ok(());
+                    }
+                    ("u64_to_int", ExprKind::U64(v)) => {
+                        return Err(crate::error::CompileError::new(
+                            crate::error::ErrorKind::TypeError,
+                            &format!(
+                                "u64_to_int invalid conversion: U64 {} is outside 0..=2147483647",
+                                v
+                            ),
+                            None,
+                            expr.span.start.line,
+                            expr.span.start.column,
+                        )
+                        .with_code("AX-TYP-0201")
+                        .with_stage(crate::error::DiagnosticStage::Lowering));
+                    }
+                    _ => {
+                        return Err(crate::error::CompileError::new(crate::error::ErrorKind::TypeError, &format!("runtime {} conversion is not implemented (InvalidConversion transport unspecified)", name), None, expr.span.start.line, expr.span.start.column).with_code("AX-TYP-0201").with_stage(crate::error::DiagnosticStage::Lowering));
+                    }
+                }
             }
 
             // Lower arguments first (left to right)
             for arg in args {
-                lower_expression(arg, function, ctx);
+                lower_expression(arg, function, ctx)?;
             }
 
             // `print`/`println` reach the host as two different imports: text is
@@ -844,7 +1042,7 @@ fn lower_expression(expr: &Expr, function: &mut IRFunction, ctx: &mut LowerCtx) 
             // the declared signature.
             if let Some(host) = print_host_import(name, args.first(), ctx) {
                 function.add_instruction(IRInstr::CallStd(host.to_string()));
-                return;
+                return Ok(());
             }
 
             // STEP 53: Check if this is a Web3 function
@@ -859,7 +1057,43 @@ fn lower_expression(expr: &Expr, function: &mut IRFunction, ctx: &mut LowerCtx) 
             else if is_stdlib_function(name) {
                 function.add_instruction(IRInstr::CallStd(name.clone()));
             } else {
-                function.add_instruction(IRInstr::Call(name.clone(), args.len()));
+                let callee = resolve_internal_call_sig(name, args.len(), ctx);
+                let arg_types = args
+                    .iter()
+                    .map(|a| {
+                        ir_type_for_source_type(&crate::typechecker::infer_type_in(
+                            &ctx.types,
+                            ctx.scope.as_deref(),
+                            a,
+                        ))
+                    })
+                    .collect::<Vec<_>>();
+                if callee.param_types.len() != arg_types.len()
+                    || callee
+                        .param_types
+                        .iter()
+                        .zip(arg_types.iter())
+                        .any(|(p, a)| p != a)
+                {
+                    return Err(crate::error::CompileError::new(
+                        crate::error::ErrorKind::TypeError,
+                        &format!(
+                            "internal typed call mismatch for '{}': expected {:?}, got {:?}",
+                            name, callee.param_types, arg_types
+                        ),
+                        None,
+                        expr.span.start.line,
+                        expr.span.start.column,
+                    )
+                    .with_code("AX-TYP-0300")
+                    .with_stage(crate::error::DiagnosticStage::Lowering));
+                }
+                function.add_instruction(IRInstr::Call {
+                    name: name.clone(),
+                    param_types: callee.param_types,
+                    arg_types,
+                    result_type: callee.result_type,
+                });
             }
         }
 
@@ -867,7 +1101,7 @@ fn lower_expression(expr: &Expr, function: &mut IRFunction, ctx: &mut LowerCtx) 
         ExprKind::ModuleCall(module_name, func_name, args) => {
             // Lower arguments first (left to right)
             for arg in args {
-                lower_expression(arg, function, ctx);
+                lower_expression(arg, function, ctx)?;
             }
 
             // Generate fully qualified function name: module.func
@@ -885,7 +1119,43 @@ fn lower_expression(expr: &Expr, function: &mut IRFunction, ctx: &mut LowerCtx) 
             else if is_fs_function(&qualified_name) {
                 function.add_instruction(IRInstr::CallFS(qualified_name));
             } else {
-                function.add_instruction(IRInstr::Call(qualified_name, args.len()));
+                let callee = resolve_internal_call_sig(&qualified_name, args.len(), ctx);
+                let arg_types = args
+                    .iter()
+                    .map(|a| {
+                        ir_type_for_source_type(&crate::typechecker::infer_type_in(
+                            &ctx.types,
+                            ctx.scope.as_deref(),
+                            a,
+                        ))
+                    })
+                    .collect::<Vec<_>>();
+                if callee.param_types.len() != arg_types.len()
+                    || callee
+                        .param_types
+                        .iter()
+                        .zip(arg_types.iter())
+                        .any(|(p, a)| p != a)
+                {
+                    return Err(crate::error::CompileError::new(
+                        crate::error::ErrorKind::TypeError,
+                        &format!(
+                            "internal typed call mismatch for '{}': expected {:?}, got {:?}",
+                            qualified_name, callee.param_types, arg_types
+                        ),
+                        None,
+                        expr.span.start.line,
+                        expr.span.start.column,
+                    )
+                    .with_code("AX-TYP-0300")
+                    .with_stage(crate::error::DiagnosticStage::Lowering));
+                }
+                function.add_instruction(IRInstr::Call {
+                    name: qualified_name,
+                    param_types: callee.param_types,
+                    arg_types,
+                    result_type: callee.result_type,
+                });
             }
         }
 
@@ -900,19 +1170,20 @@ fn lower_expression(expr: &Expr, function: &mut IRFunction, ctx: &mut LowerCtx) 
             for (i, item) in items.iter().enumerate() {
                 function.add_instruction(IRInstr::Dup);
                 function.add_instruction(IRInstr::LoadConstInt(i as i64));
-                lower_expression(item, function, ctx);
+                lower_expression(item, function, ctx)?;
                 function.add_instruction(IRInstr::StoreElem);
             }
         }
         ExprKind::Index(base, index) => {
-            let base_type = crate::typechecker::infer_type_in(&ctx.types, ctx.scope.as_deref(), base);
+            let base_type =
+                crate::typechecker::infer_type_in(&ctx.types, ctx.scope.as_deref(), base);
             if base_type == crate::types::Type::Map {
-                lower_expression(base, function, ctx);
-                lower_expression(index, function, ctx);
+                lower_expression(base, function, ctx)?;
+                lower_expression(index, function, ctx)?;
                 function.add_instruction(IRInstr::CallStd("storage_map_get".to_string()));
             } else {
-                lower_expression(base, function, ctx);
-                lower_expression(index, function, ctx);
+                lower_expression(base, function, ctx)?;
+                lower_expression(index, function, ctx)?;
                 function.add_instruction(IRInstr::LoadElem);
             }
         }
@@ -947,7 +1218,7 @@ fn lower_expression(expr: &Expr, function: &mut IRFunction, ctx: &mut LowerCtx) 
                 };
 
                 function.add_instruction(IRInstr::LoadLocal(addr));
-                lower_expression(value, function, ctx);
+                lower_expression(value, function, ctx)?;
                 function.add_instruction(IRInstr::StoreField { offset });
             }
 
@@ -955,10 +1226,10 @@ fn lower_expression(expr: &Expr, function: &mut IRFunction, ctx: &mut LowerCtx) 
         }
         ExprKind::Field(base, field) => {
             let Some(offset) = ctx.record_field_offset(base, field) else {
-                return;
+                return Ok(());
             };
 
-            lower_expression(base, function, ctx);
+            lower_expression(base, function, ctx)?;
             function.add_instruction(IRInstr::LoadField { offset });
         }
 
@@ -971,43 +1242,92 @@ fn lower_expression(expr: &Expr, function: &mut IRFunction, ctx: &mut LowerCtx) 
             // in exchange for nothing — this language has no optimiser to recover
             // the difference. See RFC 0005.
             function.add_instruction(IRInstr::LoadConstInt(0));
-            lower_expression(inner, function, ctx);
+            lower_expression(inner, function, ctx)?;
             function.add_instruction(IRInstr::Sub);
         }
 
-        ExprKind::And(left, right) => lower_and(left, right, function, ctx),
-        ExprKind::Or(left, right) => lower_or(left, right, function, ctx),
+        ExprKind::And(left, right) => {
+            lower_and(left, right, function, ctx)?;
+        }
+        ExprKind::Or(left, right) => {
+            lower_or(left, right, function, ctx)?;
+        }
         ExprKind::Not(inner) => {
-            lower_expression(inner, function, ctx);
+            lower_expression(inner, function, ctx)?;
             function.add_instruction(IRInstr::LoadConstInt(0));
             function.add_instruction(IRInstr::Eq);
         }
 
         // Binary arithmetic operators (STEP 43)
         ExprKind::Add(left, right) => {
-            lower_expression(left, function, ctx);
-            lower_expression(right, function, ctx);
-            function.add_instruction(IRInstr::Add);
+            let lt = crate::typechecker::infer_type_in(&ctx.types, ctx.scope.as_deref(), left);
+            let rt = crate::typechecker::infer_type_in(&ctx.types, ctx.scope.as_deref(), right);
+            lower_expression(left, function, ctx)?;
+            lower_expression(right, function, ctx)?;
+            if lt == crate::types::Type::U64
+                && rt == crate::types::Type::U64
+                && ctx.options.abi_target == AbiTarget::V1
+            {
+                function.add_instruction(IRInstr::AddU64);
+            } else {
+                function.add_instruction(IRInstr::Add);
+            }
         }
         ExprKind::Sub(left, right) => {
-            lower_expression(left, function, ctx);
-            lower_expression(right, function, ctx);
-            function.add_instruction(IRInstr::Sub);
+            let lt = crate::typechecker::infer_type_in(&ctx.types, ctx.scope.as_deref(), left);
+            let rt = crate::typechecker::infer_type_in(&ctx.types, ctx.scope.as_deref(), right);
+            lower_expression(left, function, ctx)?;
+            lower_expression(right, function, ctx)?;
+            if lt == crate::types::Type::U64
+                && rt == crate::types::Type::U64
+                && ctx.options.abi_target == AbiTarget::V1
+            {
+                function.add_instruction(IRInstr::SubU64);
+            } else {
+                function.add_instruction(IRInstr::Sub);
+            }
         }
         ExprKind::Mul(left, right) => {
-            lower_expression(left, function, ctx);
-            lower_expression(right, function, ctx);
-            function.add_instruction(IRInstr::Mul);
+            let lt = crate::typechecker::infer_type_in(&ctx.types, ctx.scope.as_deref(), left);
+            let rt = crate::typechecker::infer_type_in(&ctx.types, ctx.scope.as_deref(), right);
+            lower_expression(left, function, ctx)?;
+            lower_expression(right, function, ctx)?;
+            if lt == crate::types::Type::U64
+                && rt == crate::types::Type::U64
+                && ctx.options.abi_target == AbiTarget::V1
+            {
+                function.add_instruction(IRInstr::MulU64);
+            } else {
+                function.add_instruction(IRInstr::Mul);
+            }
         }
         ExprKind::Div(left, right) => {
-            lower_expression(left, function, ctx);
-            lower_expression(right, function, ctx);
-            function.add_instruction(IRInstr::Div);
+            let lt = crate::typechecker::infer_type_in(&ctx.types, ctx.scope.as_deref(), left);
+            let rt = crate::typechecker::infer_type_in(&ctx.types, ctx.scope.as_deref(), right);
+            lower_expression(left, function, ctx)?;
+            lower_expression(right, function, ctx)?;
+            if lt == crate::types::Type::U64
+                && rt == crate::types::Type::U64
+                && ctx.options.abi_target == AbiTarget::V1
+            {
+                function.add_instruction(IRInstr::DivU64);
+            } else {
+                function.add_instruction(IRInstr::Div);
+            }
         }
         ExprKind::Mod(left, right) => {
-            lower_expression(left, function, ctx);
-            lower_expression(right, function, ctx);
-            function.add_instruction(IRInstr::Mod);
+            let lt = crate::typechecker::infer_type_in(&ctx.types, ctx.scope.as_deref(), left);
+            let rt = crate::typechecker::infer_type_in(&ctx.types, ctx.scope.as_deref(), right);
+            lower_expression(left, function, ctx)?;
+            lower_expression(right, function, ctx)?;
+            if lt == crate::types::Type::U64
+                && rt == crate::types::Type::U64
+                && ctx.options.abi_target == AbiTarget::V1
+            {
+                function.add_instruction(IRInstr::RemU64);
+            } else {
+                function.add_instruction(IRInstr::Mod);
+            }
         }
 
         // Binary comparison operators (STEP 43)
@@ -1018,45 +1338,99 @@ fn lower_expression(expr: &Expr, function: &mut IRFunction, ctx: &mut LowerCtx) 
         // is not known at compile time, so it is asked for with the `len`
         // builtin and the four values are handed to `string_eq` as two pairs.
         ExprKind::Eq(left, right) => {
-            if lower_text_comparison(left, right, function, ctx) {
-                return;
+            if lower_text_comparison(left, right, function, ctx)? {
+                return Ok(());
             }
-            lower_expression(left, function, ctx);
-            lower_expression(right, function, ctx);
-            function.add_instruction(IRInstr::Eq);
+            let lt = crate::typechecker::infer_type_in(&ctx.types, ctx.scope.as_deref(), left);
+            let rt = crate::typechecker::infer_type_in(&ctx.types, ctx.scope.as_deref(), right);
+            lower_expression(left, function, ctx)?;
+            lower_expression(right, function, ctx)?;
+            if lt == crate::types::Type::U64
+                && rt == crate::types::Type::U64
+                && ctx.options.abi_target == AbiTarget::V1
+            {
+                function.add_instruction(IRInstr::EqU64);
+            } else {
+                function.add_instruction(IRInstr::Eq);
+            }
         }
         ExprKind::Ne(left, right) => {
-            if lower_text_comparison(left, right, function, ctx) {
+            if lower_text_comparison(left, right, function, ctx)? {
                 // `string_eq` reports 1 for equal; `!=` is the negation of
                 // `==`, so the result is used as a condition rather than
                 // returned as a number. Lowering `a != b` as
                 // `string_eq(a, b) == 0` needs the equal flag in a temporary.
                 function.add_instruction(IRInstr::EqZero);
-                return;
+                return Ok(());
             }
-            lower_expression(left, function, ctx);
-            lower_expression(right, function, ctx);
-            function.add_instruction(IRInstr::Ne);
+            let lt = crate::typechecker::infer_type_in(&ctx.types, ctx.scope.as_deref(), left);
+            let rt = crate::typechecker::infer_type_in(&ctx.types, ctx.scope.as_deref(), right);
+            lower_expression(left, function, ctx)?;
+            lower_expression(right, function, ctx)?;
+            if lt == crate::types::Type::U64
+                && rt == crate::types::Type::U64
+                && ctx.options.abi_target == AbiTarget::V1
+            {
+                function.add_instruction(IRInstr::NeU64);
+            } else {
+                function.add_instruction(IRInstr::Ne);
+            }
         }
         ExprKind::Lt(left, right) => {
-            lower_expression(left, function, ctx);
-            lower_expression(right, function, ctx);
-            function.add_instruction(IRInstr::Lt);
+            let lt = crate::typechecker::infer_type_in(&ctx.types, ctx.scope.as_deref(), left);
+            let rt = crate::typechecker::infer_type_in(&ctx.types, ctx.scope.as_deref(), right);
+            lower_expression(left, function, ctx)?;
+            lower_expression(right, function, ctx)?;
+            if lt == crate::types::Type::U64
+                && rt == crate::types::Type::U64
+                && ctx.options.abi_target == AbiTarget::V1
+            {
+                function.add_instruction(IRInstr::LtU64);
+            } else {
+                function.add_instruction(IRInstr::Lt);
+            }
         }
         ExprKind::Le(left, right) => {
-            lower_expression(left, function, ctx);
-            lower_expression(right, function, ctx);
-            function.add_instruction(IRInstr::Le);
+            let lt = crate::typechecker::infer_type_in(&ctx.types, ctx.scope.as_deref(), left);
+            let rt = crate::typechecker::infer_type_in(&ctx.types, ctx.scope.as_deref(), right);
+            lower_expression(left, function, ctx)?;
+            lower_expression(right, function, ctx)?;
+            if lt == crate::types::Type::U64
+                && rt == crate::types::Type::U64
+                && ctx.options.abi_target == AbiTarget::V1
+            {
+                function.add_instruction(IRInstr::LeU64);
+            } else {
+                function.add_instruction(IRInstr::Le);
+            }
         }
         ExprKind::Gt(left, right) => {
-            lower_expression(left, function, ctx);
-            lower_expression(right, function, ctx);
-            function.add_instruction(IRInstr::Gt);
+            let lt = crate::typechecker::infer_type_in(&ctx.types, ctx.scope.as_deref(), left);
+            let rt = crate::typechecker::infer_type_in(&ctx.types, ctx.scope.as_deref(), right);
+            lower_expression(left, function, ctx)?;
+            lower_expression(right, function, ctx)?;
+            if lt == crate::types::Type::U64
+                && rt == crate::types::Type::U64
+                && ctx.options.abi_target == AbiTarget::V1
+            {
+                function.add_instruction(IRInstr::GtU64);
+            } else {
+                function.add_instruction(IRInstr::Gt);
+            }
         }
         ExprKind::Ge(left, right) => {
-            lower_expression(left, function, ctx);
-            lower_expression(right, function, ctx);
-            function.add_instruction(IRInstr::Ge);
+            let lt = crate::typechecker::infer_type_in(&ctx.types, ctx.scope.as_deref(), left);
+            let rt = crate::typechecker::infer_type_in(&ctx.types, ctx.scope.as_deref(), right);
+            lower_expression(left, function, ctx)?;
+            lower_expression(right, function, ctx)?;
+            if lt == crate::types::Type::U64
+                && rt == crate::types::Type::U64
+                && ctx.options.abi_target == AbiTarget::V1
+            {
+                function.add_instruction(IRInstr::GeU64);
+            } else {
+                function.add_instruction(IRInstr::Ge);
+            }
         }
         // `match` lowers to an if/else-if/else chain, which needs no branches
         // at all. Because every arm must leave the same value behind and WASM
@@ -1067,7 +1441,7 @@ fn lower_expression(expr: &Expr, function: &mut IRFunction, ctx: &mut LowerCtx) 
                 // No arms: the match has no value. Leave 0 so the enclosing
                 // expression still has a well-defined operand.
                 function.add_instruction(IRInstr::LoadConstInt(0));
-                return;
+                return Ok(());
             }
 
             let scrutinee_slot = ctx.alloc_temp("scrutinee");
@@ -1075,7 +1449,7 @@ fn lower_expression(expr: &Expr, function: &mut IRFunction, ctx: &mut LowerCtx) 
 
             // Evaluate the scrutinee once, up front, so repeated comparisons
             // do not re-evaluate side effects.
-            lower_expression(scrutinee, function, ctx);
+            lower_expression(scrutinee, function, ctx)?;
             function.add_instruction(IRInstr::StoreLocal(scrutinee_slot));
 
             let mut depth = 0usize;
@@ -1085,7 +1459,7 @@ fn lower_expression(expr: &Expr, function: &mut IRFunction, ctx: &mut LowerCtx) 
                     // A catch-all arm needs no condition and terminates the
                     // chain; any arms after it are unreachable.
                     PatternKind::Wildcard => {
-                        lower_arm_result(arm, function, ctx, result_slot);
+                        lower_arm_result(arm, function, ctx, result_slot)?;
                         break;
                     }
                     // The same catch-all, and it also binds: the name is the
@@ -1115,19 +1489,19 @@ fn lower_expression(expr: &Expr, function: &mut IRFunction, ctx: &mut LowerCtx) 
                         let (slot, prior) = ctx.shadow(name.clone());
                         function.add_instruction(IRInstr::LoadLocal(scrutinee_slot));
                         function.add_instruction(IRInstr::StoreLocal(slot));
-                        lower_arm_result(arm, function, ctx, result_slot);
+                        lower_arm_result(arm, function, ctx, result_slot)?;
                         ctx.unshadow(name, prior);
                         break;
                     }
                     PatternKind::Literal(pattern_expr) => {
                         function.add_instruction(IRInstr::LoadLocal(scrutinee_slot));
-                        lower_expression(pattern_expr, function, ctx);
+                        lower_expression(pattern_expr, function, ctx)?;
                         function.add_instruction(IRInstr::Eq);
 
                         function.add_instruction(IRInstr::IfStart);
                         depth += 1;
 
-                        lower_arm_result(arm, function, ctx, result_slot);
+                        lower_arm_result(arm, function, ctx, result_slot)?;
 
                         function.add_instruction(IRInstr::ElseStart);
                     }
@@ -1145,6 +1519,7 @@ fn lower_expression(expr: &Expr, function: &mut IRFunction, ctx: &mut LowerCtx) 
             function.add_instruction(IRInstr::LoadLocal(result_slot));
         }
     }
+    Ok(())
 }
 
 /// Lower a `match` arm's body and store the arm's result.
@@ -1168,12 +1543,13 @@ fn lower_arm_result(
     function: &mut IRFunction,
     ctx: &mut LowerCtx,
     result_slot: u32,
-) {
-    lower_expression(&arm.body, function, ctx);
+) -> Result<(), crate::error::CompileError> {
+    lower_expression(&arm.body, function, ctx)?;
     if !ctx.leaves_value(&arm.body) {
         function.add_instruction(IRInstr::LoadConstInt(0));
     }
     function.add_instruction(IRInstr::StoreLocal(result_slot));
+    Ok(())
 }
 
 /// Check if a function is a standard library function
@@ -1214,7 +1590,7 @@ mod tests {
             Span::default(),
         )];
 
-        let module = lower(&stmts);
+        let module = lower(&stmts).unwrap();
         assert_eq!(module.functions.len(), 1);
         assert_eq!(module.functions[0].name, "test");
         assert_eq!(module.functions[0].instructions.len(), 2); // LoadConstInt(0) + Return
@@ -1251,7 +1627,7 @@ mod tests {
             ),
         ];
 
-        let module = lower(&stmts);
+        let module = lower(&stmts).unwrap();
         assert_eq!(module.functions.len(), 2);
         assert_eq!(module.functions[0].name, "foo");
         assert_eq!(module.functions[1].name, "bar");

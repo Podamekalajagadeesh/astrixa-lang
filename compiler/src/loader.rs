@@ -1099,6 +1099,7 @@ fn qualify_expr(
             // here instead of silently skipping its subexpressions — which is
             // exactly how the arms above went missing.
             ExprKind::Number(_)
+            | ExprKind::U64(_)
             | ExprKind::Float(_)
             | ExprKind::Bool(_)
             | ExprKind::String(_)

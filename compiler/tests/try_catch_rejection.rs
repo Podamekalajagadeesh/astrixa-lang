@@ -34,6 +34,12 @@ fn type_errors(source: &str) -> Vec<CompileError> {
         CompileError_::Parse(error) => {
             panic!("the fixture should reach the type checker, not fail to parse: {error}")
         }
+        CompileError_::Lowering(error) => {
+            panic!("the fixture should reach type checker, not fail lowering: {error}")
+        }
+        CompileError_::Codegen(error) => {
+            panic!("the fixture should reach type checker, not fail codegen: {error}")
+        }
     }
 }
 
@@ -56,6 +62,8 @@ fn only_type_error(source: &str) -> CompileError {
 fn parse_error(source: &str) -> CompileError {
     match compile_to_wat(source, Some("try_catch_rejection.ax")).expect_err("should not compile") {
         CompileError_::Parse(error) => error,
+        CompileError_::Lowering(error) => panic!("expected parse error, got lowering: {error}"),
+        CompileError_::Codegen(error) => panic!("expected parse error, got codegen: {error}"),
         CompileError_::Type(errors) => panic!(
             "the fixture should fail to parse, and instead reached the type checker: {:?}",
             errors.iter().map(|e| e.to_string()).collect::<Vec<_>>()

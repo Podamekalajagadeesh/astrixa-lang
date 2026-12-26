@@ -379,6 +379,8 @@ fn the_editor_and_the_compiler_agree_on_which_line() {
                 errors.iter().map(|e| e.line).collect()
             }
             Err(astrixa::pipeline::CompileError_::Parse(error)) => vec![error.line],
+            Err(astrixa::pipeline::CompileError_::Lowering(error))
+            | Err(astrixa::pipeline::CompileError_::Codegen(error)) => vec![error.line],
         };
 
         // The editor's 0-based LSP line, back to the compiler's 1-based source
@@ -443,6 +445,8 @@ fn no_diagnostic_is_placed_at_line_zero() {
             Ok(_) => continue,
             Err(astrixa::pipeline::CompileError_::Type(errors)) => errors,
             Err(astrixa::pipeline::CompileError_::Parse(error)) => vec![error],
+            Err(astrixa::pipeline::CompileError_::Lowering(error))
+            | Err(astrixa::pipeline::CompileError_::Codegen(error)) => vec![error],
         };
         for error in &errors {
             assert_ne!(

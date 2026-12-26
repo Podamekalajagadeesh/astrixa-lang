@@ -158,14 +158,13 @@ jobs:
       #     an import, but the compiler emits a module that *exports* memory, so
       #     the import was ignored and every read returned zeroes: the program
       #     ran, exited cleanly, and printed spaces.
-      #   - it also called the `wabt` factory without awaiting it, so
-      #     `parseWat` was undefined and no program ran at all.
+      #   - it required the project's npm-installed `wabt` package just to
+      #     assemble the compiler's WAT output for `astrixa run`.
       #
       # This drives a real project through new, add, list, build and run, and
       # asserts on what the program printed.
       - name: Exercise a project end to end
         run: |
-          npm install --no-save wabt
           # Absolute, because the test moves into a temporary directory and a
           # relative path would stop resolving.
           CLI="$GITHUB_WORKSPACE/astrixa-cli/target/debug/astrixa"
@@ -182,7 +181,6 @@ jobs:
           $CLI list | grep -q "crypto" || { $CLI list; exit 1; }
 
           cp "$GITHUB_WORKSPACE/examples/ai_transaction_approval.ax" src/main.ax
-          npm install --no-save wabt
 
           $CLI build
           $CLI run > run.txt 2>&1 || { cat run.txt; exit 1; }

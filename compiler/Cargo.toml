@@ -13,17 +13,15 @@ name = "compile_modules"
 path = "src/bin/compile_modules.rs"
 
 [dependencies]
-# Nothing outside the compiler itself is needed. `toml`, `sha256`, `dirs` and
-# `walkdir` were only used by `package_manager.rs` and `loader.rs`, and
-# `package_manager.rs` was removed as a duplicate of the CLI's implementation;
-# they were still being compiled into every binary.
+# `wat` is used by the shared WAT->WASM assembly path (native opt-in binary output
+# and wasm32 playground). Reused existing crate; no new dependency added.
+wat = "1"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # For the browser playground: the compiler runs in the page and hands back a
 # WebAssembly binary, so `wat` does the assembling in-browser and the page needs
 # no copy of wabt.
 wasm-bindgen = "0.2"
-wat = "1"
 console_error_panic_hook = "0.1"
 wee_alloc = "0.4"
 

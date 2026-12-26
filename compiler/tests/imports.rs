@@ -172,6 +172,11 @@ fn run_outcome(project: &Project, source: &str) -> RunOutcome {
         )
         .expect("panic import");
 
+    // These tests check program behavior, not gas accounting.
+    linker
+        .func_wrap("env", "gas_charge", |_amount: i32| {})
+        .expect("gas_charge import");
+
     let instance = linker
         .instantiate_and_start(&mut store, &module)
         .expect("module should instantiate against the provided imports");

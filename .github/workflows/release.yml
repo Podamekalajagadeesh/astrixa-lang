@@ -1,0 +1,156 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build ${{ matrix.platform }}-${{ matrix.architecture }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos
+            architecture: aarch64
+            target: aarch64-apple-darwin
+            runner: macos-15
+            binary: astrixa
+          - platform: macos
+            architecture: x86_64
+            target: x86_64-apple-darwin
+            runner: macos-15-intel
+            binary: astrixa
+          - platform: linux
+            architecture: x86_64
+            target: x86_64-unknown-linux-gnu
+            runner: ubuntu-24.04
+            binary: astrixa
+          - platform: linux
+            architecture: aarch64
+            target: aarch64-unknown-linux-gnu
+            runner: ubuntu-24.04-arm
+            binary: astrixa
+          - platform: windows
+            architecture: x86_64
+            target: x86_64-pc-windows-msvc
+            runner: windows-2025
+            binary: astrixa.exe
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: astrixa-cli -> target
+          key: release-${{ matrix.target }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      - name: Validate release tag and CLI version
+        id: release
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF_TYPE" != "tag" || "$GITHUB_REF_NAME" != v* ]]; then
+            echo "Release builds must run from a v-prefixed version tag." >&2
+            exit 1
+          fi
+          version="${GITHUB_REF_NAME#v}"
+          cli_version="$(awk -F '"' '$1 ~ /^version = / { print $2; exit }' astrixa-cli/Cargo.toml)"
+          if [[ -z "$version" || "$version" != "$cli_version" ]]; then
+            echo "Tag version '$version' does not match astrixa-cli version '$cli_version'." >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Build CLI
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: cargo build --release --locked --manifest-path astrixa-cli/Cargo.toml --target "$TARGET"
+
+      - name: Package CLI and supporting files
+        shell: bash
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+          PLATFORM: ${{ matrix.platform }}
+          ARCHITECTURE: ${{ matrix.architecture }}
+          TARGET: ${{ matrix.target }}
+          BINARY: ${{ matrix.binary }}
+        run: |
+          python scripts/release_package.py package \
+            --version "$VERSION" \
+            --platform "$PLATFORM" \
+            --architecture "$ARCHITECTURE" \
+            --binary "astrixa-cli/target/$TARGET/release/$BINARY" \
+            --output-dir dist
+
+      - name: Upload platform archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.platform }}-${{ matrix.architecture }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Validate and publish release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      - name: Download all platform archives
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+
+      - name: Validate archive set and generate checksums and manifest
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          python scripts/release_package.py manifest --version "$version" --directory dist
+
+      - name: Publish GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          fail_on_unmatched_files: true
+          files: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/SHA256SUMS
+            dist/release-manifest.json

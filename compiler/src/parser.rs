@@ -361,7 +361,6 @@ impl Parser {
         ))
     }
 
-
     fn parse_contract_as_decls(&mut self) -> Result<Vec<Stmt>, CompileError> {
         let stmt_start = self.lexer.token_start;
         self.advance(); // consume 'contract'
@@ -382,7 +381,9 @@ impl Parser {
         if self.current != Token::LBrace {
             return Err(CompileError::syntax_error(
                 &format!("Expected '{{' to open contract '{}'", name),
-                self.file.clone(), self.lexer.line, self.lexer.column,
+                self.file.clone(),
+                self.lexer.line,
+                self.lexer.column,
             ));
         }
         self.advance(); // '{'
@@ -397,69 +398,144 @@ impl Parser {
                     self.advance();
                     let field_name = match &self.current {
                         Token::Identifier(field) => field.clone(),
-                        _ => return Err(CompileError::syntax_error(
-                            &format!("Expected a state field name in contract '{}'", name),
-                            self.file.clone(), self.lexer.line, self.lexer.column)),
+                        _ => {
+                            return Err(CompileError::syntax_error(
+                                &format!("Expected a state field name in contract '{}'", name),
+                                self.file.clone(),
+                                self.lexer.line,
+                                self.lexer.column,
+                            ))
+                        }
                     };
                     self.advance();
                     if self.current != Token::Colon {
                         return Err(CompileError::syntax_error(
                             &format!("Expected ':' after state field '{}'", field_name),
-                            self.file.clone(), self.lexer.line, self.lexer.column));
+                            self.file.clone(),
+                            self.lexer.line,
+                            self.lexer.column,
+                        ));
                     }
                     self.advance();
                     let type_name = match &self.current {
                         Token::Identifier(t) => t.clone(),
-                        _ => return Err(CompileError::syntax_error(
-                            &format!("Expected a type for state field '{}'", field_name),
-                            self.file.clone(), self.lexer.line, self.lexer.column)),
+                        _ => {
+                            return Err(CompileError::syntax_error(
+                                &format!("Expected a type for state field '{}'", field_name),
+                                self.file.clone(),
+                                self.lexer.line,
+                                self.lexer.column,
+                            ))
+                        }
                     };
                     self.advance();
                     let type_name = self.finish_qualified_type_name(type_name)?;
                     if state_fields.iter().any(|(n, _)| n == &field_name) {
                         return Err(CompileError::syntax_error(
-                            &format!("contract '{}' declares state '{}' more than once", name, field_name),
-                            self.file.clone(), self.lexer.line, self.lexer.column));
+                            &format!(
+                                "contract '{}' declares state '{}' more than once",
+                                name, field_name
+                            ),
+                            self.file.clone(),
+                            self.lexer.line,
+                            self.lexer.column,
+                        ));
                     }
                     state_fields.push((field_name, Type::parse_annotation(&type_name)));
-                    if let Token::Comma = self.current { self.advance(); }
-                    while matches!(self.current, Token::Semi) { self.advance(); }
+                    if let Token::Comma = self.current {
+                        self.advance();
+                    }
+                    while matches!(self.current, Token::Semi) {
+                        self.advance();
+                    }
                 }
                 Token::Identifier(id) if id == "event" => {
                     self.advance(); // consume 'event'
                     let ev_name = match &self.current {
                         Token::Identifier(n) => n.clone(),
-                        _ => return Err(CompileError::syntax_error(
-                            &format!("Expected an event name in contract '{}'", name),
-                            self.file.clone(), self.lexer.line, self.lexer.column)),
+                        _ => {
+                            return Err(CompileError::syntax_error(
+                                &format!("Expected an event name in contract '{}'", name),
+                                self.file.clone(),
+                                self.lexer.line,
+                                self.lexer.column,
+                            ))
+                        }
                     };
                     self.advance();
                     if self.current != Token::LParen {
                         return Err(CompileError::syntax_error(
                             &format!("Expected '(' after event '{}'", ev_name),
-                            self.file.clone(), self.lexer.line, self.lexer.column));
+                            self.file.clone(),
+                            self.lexer.line,
+                            self.lexer.column,
+                        ));
                     }
                     self.advance();
                     let mut fields: Vec<(String, Type)> = Vec::new();
                     while self.current != Token::RParen && self.current != Token::Eof {
-                        let fname = match &self.current { Token::Identifier(f)=>f.clone(), _=>{ return Err(CompileError::syntax_error("Expected event field name", self.file.clone(), self.lexer.line, self.lexer.column)); } };
+                        let fname = match &self.current {
+                            Token::Identifier(f) => f.clone(),
+                            _ => {
+                                return Err(CompileError::syntax_error(
+                                    "Expected event field name",
+                                    self.file.clone(),
+                                    self.lexer.line,
+                                    self.lexer.column,
+                                ));
+                            }
+                        };
                         self.advance();
-                        if self.current != Token::Colon { return Err(CompileError::syntax_error(&format!("Expected ':' after event field '{}'", fname), self.file.clone(), self.lexer.line, self.lexer.column)); }
+                        if self.current != Token::Colon {
+                            return Err(CompileError::syntax_error(
+                                &format!("Expected ':' after event field '{}'", fname),
+                                self.file.clone(),
+                                self.lexer.line,
+                                self.lexer.column,
+                            ));
+                        }
                         self.advance();
-                        let tname = match &self.current { Token::Identifier(t)=>t.clone(), _=>{ return Err(CompileError::syntax_error("Expected event field type", self.file.clone(), self.lexer.line, self.lexer.column)); } };
+                        let tname = match &self.current {
+                            Token::Identifier(t) => t.clone(),
+                            _ => {
+                                return Err(CompileError::syntax_error(
+                                    "Expected event field type",
+                                    self.file.clone(),
+                                    self.lexer.line,
+                                    self.lexer.column,
+                                ));
+                            }
+                        };
                         self.advance();
                         let tname = self.finish_qualified_type_name(tname)?;
                         fields.push((fname, Type::parse_annotation(&tname)));
-                        if let Token::Comma = self.current { self.advance(); }
+                        if let Token::Comma = self.current {
+                            self.advance();
+                        }
                     }
-                    if self.current != Token::RParen { return Err(CompileError::syntax_error("Expected ')' to close event", self.file.clone(), self.lexer.line, self.lexer.column)); }
+                    if self.current != Token::RParen {
+                        return Err(CompileError::syntax_error(
+                            "Expected ')' to close event",
+                            self.file.clone(),
+                            self.lexer.line,
+                            self.lexer.column,
+                        ));
+                    }
                     self.advance();
-                    while matches!(self.current, Token::Semi) { self.advance(); }
+                    while matches!(self.current, Token::Semi) {
+                        self.advance();
+                    }
                     events.push((ev_name, fields));
                 }
-                Token::Fn => { methods.push(self.parse_function(false)?); }
-                Token::Export => { methods.push(self.parse_export_function()?); }
-                Token::Semi => { self.advance(); }
+                Token::Fn => {
+                    methods.push(self.parse_function(false)?);
+                }
+                Token::Export => {
+                    methods.push(self.parse_export_function()?);
+                }
+                Token::Semi => {
+                    self.advance();
+                }
                 _ => {
                     return Err(CompileError::syntax_error(
                         &format!("Expected 'state', 'event', 'fn', or 'export fn' inside contract '{}'", name),
@@ -471,52 +547,122 @@ impl Parser {
         if self.current != Token::RBrace {
             return Err(CompileError::syntax_error(
                 &format!("Expected '}}' to close contract '{}'", name),
-                self.file.clone(), self.lexer.line, self.lexer.column));
+                self.file.clone(),
+                self.lexer.line,
+                self.lexer.column,
+            ));
         }
         self.advance();
 
         let mut out: Vec<Stmt> = Vec::new();
         let state_name = format!("{}__State", name);
-        out.push(Stmt::new(StmtKind::Struct { name: state_name.clone(), fields: state_fields.clone() }, self.span_from(stmt_start)));
+        out.push(Stmt::new(
+            StmtKind::Struct {
+                name: state_name.clone(),
+                fields: state_fields.clone(),
+            },
+            self.span_from(stmt_start),
+        ));
         // Events are represented as synthetic structs for ABI extraction: Contract__Event__Name
         let mut event_map: Vec<(String, String)> = Vec::new();
         for (ev_name, ev_fields) in &events {
             let full = format!("{}__Event__{}", name, ev_name);
             event_map.push((ev_name.clone(), full.clone()));
-            out.push(Stmt::new(StmtKind::Struct { name: full, fields: ev_fields.clone() }, self.span_from(stmt_start)));
+            out.push(Stmt::new(
+                StmtKind::Struct {
+                    name: full,
+                    fields: ev_fields.clone(),
+                },
+                self.span_from(stmt_start),
+            ));
         }
         let state_field_names: Vec<String> = state_fields.iter().map(|(n, _)| n.clone()).collect();
-        let method_names: Vec<String> = methods.iter().filter_map(|m| {
-            if let StmtKind::Function { name: fname, .. } = &m.kind { Some(fname.clone()) } else { None }
-        }).collect();
+        let method_names: Vec<String> = methods
+            .iter()
+            .filter_map(|m| {
+                if let StmtKind::Function { name: fname, .. } = &m.kind {
+                    Some(fname.clone())
+                } else {
+                    None
+                }
+            })
+            .collect();
         for m in methods {
-            if let StmtKind::Function { name: fname, params, return_type, body, exported } = m.kind {
+            if let StmtKind::Function {
+                name: fname,
+                params,
+                return_type,
+                body,
+                exported,
+            } = m.kind
+            {
                 let param_names: Vec<String> = params.iter().map(|p| p.name.clone()).collect();
                 let mut new_params = vec![
-                    Param { name: "state".to_string(), ty: Some(Type::Record(state_name.clone())) },
-                    Param { name: "msg_sender".to_string(), ty: Some(Type::Address) },
-                    Param { name: "msg_value".to_string(), ty: Some(Type::U256) },
-                    Param { name: "tx_origin".to_string(), ty: Some(Type::Address) },
-                    Param { name: "tx_gas_price".to_string(), ty: Some(Type::U256) },
-                    Param { name: "block_number".to_string(), ty: Some(Type::U256) },
-                    Param { name: "block_timestamp".to_string(), ty: Some(Type::U256) },
-                    Param { name: "block_coinbase".to_string(), ty: Some(Type::Address) },
+                    Param {
+                        name: "state".to_string(),
+                        ty: Some(Type::Record(state_name.clone())),
+                    },
+                    Param {
+                        name: "msg_sender".to_string(),
+                        ty: Some(Type::Address),
+                    },
+                    Param {
+                        name: "msg_value".to_string(),
+                        ty: Some(Type::U256),
+                    },
+                    Param {
+                        name: "tx_origin".to_string(),
+                        ty: Some(Type::Address),
+                    },
+                    Param {
+                        name: "tx_gas_price".to_string(),
+                        ty: Some(Type::U256),
+                    },
+                    Param {
+                        name: "block_number".to_string(),
+                        ty: Some(Type::U256),
+                    },
+                    Param {
+                        name: "block_timestamp".to_string(),
+                        ty: Some(Type::U256),
+                    },
+                    Param {
+                        name: "block_coinbase".to_string(),
+                        ty: Some(Type::Address),
+                    },
                 ];
                 new_params.extend(params);
-                let body = Self::rewrite_contract_body(body, &name, &state_field_names, &param_names, &event_map, &method_names);
-                out.push(Stmt::new(StmtKind::Function {
-                    name: format!("{}__{}", name, fname),
-                    params: new_params,
-                    return_type,
+                let body = Self::rewrite_contract_body(
                     body,
-                    exported,
-                }, m.span));
+                    &name,
+                    &state_field_names,
+                    &param_names,
+                    &event_map,
+                    &method_names,
+                );
+                out.push(Stmt::new(
+                    StmtKind::Function {
+                        name: format!("{}__{}", name, fname),
+                        params: new_params,
+                        return_type,
+                        body,
+                        exported,
+                    },
+                    m.span,
+                ));
             }
         }
         Ok(out)
     }
 
-    fn rewrite_contract_expr(expr: Expr, contract_name: &str, state_fields: &[String], locals: &[String], event_map: &[(String,String)], method_names: &[String]) -> Expr {
+    fn rewrite_contract_expr(
+        expr: Expr,
+        contract_name: &str,
+        state_fields: &[String],
+        locals: &[String],
+        event_map: &[(String, String)],
+        method_names: &[String],
+    ) -> Expr {
         use crate::ast::ExprKind;
         let span = expr.span;
         match expr.kind {
@@ -538,24 +684,62 @@ impl Parser {
                         return Expr::new(ExprKind::Identifier("block_number".to_string()), span);
                     }
                     if name == "block" && field == "timestamp" {
-                        return Expr::new(ExprKind::Identifier("block_timestamp".to_string()), span);
+                        return Expr::new(
+                            ExprKind::Identifier("block_timestamp".to_string()),
+                            span,
+                        );
                     }
                     if name == "block" && field == "coinbase" {
                         return Expr::new(ExprKind::Identifier("block_coinbase".to_string()), span);
                     }
                 }
-                Expr::new(ExprKind::Field(Box::new(Self::rewrite_contract_expr(*base, contract_name, state_fields, locals, event_map, method_names)), field), span)
+                Expr::new(
+                    ExprKind::Field(
+                        Box::new(Self::rewrite_contract_expr(
+                            *base,
+                            contract_name,
+                            state_fields,
+                            locals,
+                            event_map,
+                            method_names,
+                        )),
+                        field,
+                    ),
+                    span,
+                )
             }
             ExprKind::Identifier(name) => {
                 if state_fields.iter().any(|f| f == &name) && !locals.iter().any(|l| l == &name) {
-                    Expr::new(ExprKind::Field(Box::new(Expr::new(ExprKind::Identifier("state".to_string()), span)), name), span)
+                    Expr::new(
+                        ExprKind::Field(
+                            Box::new(Expr::new(ExprKind::Identifier("state".to_string()), span)),
+                            name,
+                        ),
+                        span,
+                    )
                 } else {
                     Expr::new(ExprKind::Identifier(name), span)
                 }
             }
-            ExprKind::Number(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::String(_) => expr,
+            ExprKind::Number(_)
+            | ExprKind::U64(_)
+            | ExprKind::Float(_)
+            | ExprKind::Bool(_)
+            | ExprKind::String(_) => expr,
             ExprKind::Call(n, args) => {
-                let args = args.into_iter().map(|a| Self::rewrite_contract_expr(a, contract_name, state_fields, locals, event_map, method_names)).collect::<Vec<_>>();
+                let args = args
+                    .into_iter()
+                    .map(|a| {
+                        Self::rewrite_contract_expr(
+                            a,
+                            contract_name,
+                            state_fields,
+                            locals,
+                            event_map,
+                            method_names,
+                        )
+                    })
+                    .collect::<Vec<_>>();
                 if method_names.iter().any(|m| m == &n) {
                     let mut full_args = vec![
                         Expr::new(ExprKind::Identifier("state".to_string()), span),
@@ -568,88 +752,693 @@ impl Parser {
                         Expr::new(ExprKind::Identifier("block_coinbase".to_string()), span),
                     ];
                     full_args.extend(args);
-                    return Expr::new(ExprKind::Call(format!("{}__{}", contract_name, n), full_args), span);
+                    return Expr::new(
+                        ExprKind::Call(format!("{}__{}", contract_name, n), full_args),
+                        span,
+                    );
                 }
                 Expr::new(ExprKind::Call(n, args), span)
             }
-            ExprKind::ModuleCall(m, n, args) => Expr::new(ExprKind::ModuleCall(m, n, args.into_iter().map(|a| Self::rewrite_contract_expr(a, contract_name, state_fields, locals, event_map, method_names)).collect()), span),
-            ExprKind::Add(a,b)=>Expr::new(ExprKind::Add(Box::new(Self::rewrite_contract_expr(*a,contract_name,state_fields,locals,event_map,method_names)),Box::new(Self::rewrite_contract_expr(*b,contract_name,state_fields,locals,event_map,method_names))),span),
-            ExprKind::Sub(a,b)=>Expr::new(ExprKind::Sub(Box::new(Self::rewrite_contract_expr(*a,contract_name,state_fields,locals,event_map,method_names)),Box::new(Self::rewrite_contract_expr(*b,contract_name,state_fields,locals,event_map,method_names))),span),
-            ExprKind::Mul(a,b)=>Expr::new(ExprKind::Mul(Box::new(Self::rewrite_contract_expr(*a,contract_name,state_fields,locals,event_map,method_names)),Box::new(Self::rewrite_contract_expr(*b,contract_name,state_fields,locals,event_map,method_names))),span),
-            ExprKind::Div(a,b)=>Expr::new(ExprKind::Div(Box::new(Self::rewrite_contract_expr(*a,contract_name,state_fields,locals,event_map,method_names)),Box::new(Self::rewrite_contract_expr(*b,contract_name,state_fields,locals,event_map,method_names))),span),
-            ExprKind::Mod(a,b)=>Expr::new(ExprKind::Mod(Box::new(Self::rewrite_contract_expr(*a,contract_name,state_fields,locals,event_map,method_names)),Box::new(Self::rewrite_contract_expr(*b,contract_name,state_fields,locals,event_map,method_names))),span),
-            ExprKind::Array(items)=>Expr::new(ExprKind::Array(items.into_iter().map(|e| Self::rewrite_contract_expr(e,contract_name,state_fields,locals,event_map,method_names)).collect()),span),
-            ExprKind::Index(a,b)=>Expr::new(ExprKind::Index(Box::new(Self::rewrite_contract_expr(*a,contract_name,state_fields,locals,event_map,method_names)),Box::new(Self::rewrite_contract_expr(*b,contract_name,state_fields,locals,event_map,method_names))),span),
-            ExprKind::RecordLit(n, fields)=> {
-                let mapped = event_map.iter().find(|(e,_)| e == &n).map(|(_,full)| full.clone()).unwrap_or(n);
-                Expr::new(ExprKind::RecordLit(mapped, fields.into_iter().map(|(k,v)|(k,Self::rewrite_contract_expr(v,contract_name,state_fields,locals,event_map,method_names))).collect()),span)
-            },
-            ExprKind::Neg(a)=>Expr::new(ExprKind::Neg(Box::new(Self::rewrite_contract_expr(*a,contract_name,state_fields,locals,event_map,method_names))),span),
-            ExprKind::And(a,b)=>Expr::new(ExprKind::And(Box::new(Self::rewrite_contract_expr(*a,contract_name,state_fields,locals,event_map,method_names)),Box::new(Self::rewrite_contract_expr(*b,contract_name,state_fields,locals,event_map,method_names))),span),
-            ExprKind::Or(a,b)=>Expr::new(ExprKind::Or(Box::new(Self::rewrite_contract_expr(*a,contract_name,state_fields,locals,event_map,method_names)),Box::new(Self::rewrite_contract_expr(*b,contract_name,state_fields,locals,event_map,method_names))),span),
-            ExprKind::Not(a)=>Expr::new(ExprKind::Not(Box::new(Self::rewrite_contract_expr(*a,contract_name,state_fields,locals,event_map,method_names))),span),
-            ExprKind::Eq(a,b)=>Expr::new(ExprKind::Eq(Box::new(Self::rewrite_contract_expr(*a,contract_name,state_fields,locals,event_map,method_names)),Box::new(Self::rewrite_contract_expr(*b,contract_name,state_fields,locals,event_map,method_names))),span),
-            ExprKind::Ne(a,b)=>Expr::new(ExprKind::Ne(Box::new(Self::rewrite_contract_expr(*a,contract_name,state_fields,locals,event_map,method_names)),Box::new(Self::rewrite_contract_expr(*b,contract_name,state_fields,locals,event_map,method_names))),span),
-            ExprKind::Lt(a,b)=>Expr::new(ExprKind::Lt(Box::new(Self::rewrite_contract_expr(*a,contract_name,state_fields,locals,event_map,method_names)),Box::new(Self::rewrite_contract_expr(*b,contract_name,state_fields,locals,event_map,method_names))),span),
-            ExprKind::Le(a,b)=>Expr::new(ExprKind::Le(Box::new(Self::rewrite_contract_expr(*a,contract_name,state_fields,locals,event_map,method_names)),Box::new(Self::rewrite_contract_expr(*b,contract_name,state_fields,locals,event_map,method_names))),span),
-            ExprKind::Gt(a,b)=>Expr::new(ExprKind::Gt(Box::new(Self::rewrite_contract_expr(*a,contract_name,state_fields,locals,event_map,method_names)),Box::new(Self::rewrite_contract_expr(*b,contract_name,state_fields,locals,event_map,method_names))),span),
-            ExprKind::Ge(a,b)=>Expr::new(ExprKind::Ge(Box::new(Self::rewrite_contract_expr(*a,contract_name,state_fields,locals,event_map,method_names)),Box::new(Self::rewrite_contract_expr(*b,contract_name,state_fields,locals,event_map,method_names))),span),
-            ExprKind::Match(scrut, arms)=>Expr::new(ExprKind::Match(Box::new(Self::rewrite_contract_expr(*scrut,contract_name,state_fields,locals,event_map,method_names)), arms.into_iter().map(|mut arm|{ arm.body=Self::rewrite_contract_expr(arm.body,contract_name,state_fields,locals,event_map,method_names); arm }).collect()),span),
+            ExprKind::ModuleCall(m, n, args) => Expr::new(
+                ExprKind::ModuleCall(
+                    m,
+                    n,
+                    args.into_iter()
+                        .map(|a| {
+                            Self::rewrite_contract_expr(
+                                a,
+                                contract_name,
+                                state_fields,
+                                locals,
+                                event_map,
+                                method_names,
+                            )
+                        })
+                        .collect(),
+                ),
+                span,
+            ),
+            ExprKind::Add(a, b) => Expr::new(
+                ExprKind::Add(
+                    Box::new(Self::rewrite_contract_expr(
+                        *a,
+                        contract_name,
+                        state_fields,
+                        locals,
+                        event_map,
+                        method_names,
+                    )),
+                    Box::new(Self::rewrite_contract_expr(
+                        *b,
+                        contract_name,
+                        state_fields,
+                        locals,
+                        event_map,
+                        method_names,
+                    )),
+                ),
+                span,
+            ),
+            ExprKind::Sub(a, b) => Expr::new(
+                ExprKind::Sub(
+                    Box::new(Self::rewrite_contract_expr(
+                        *a,
+                        contract_name,
+                        state_fields,
+                        locals,
+                        event_map,
+                        method_names,
+                    )),
+                    Box::new(Self::rewrite_contract_expr(
+                        *b,
+                        contract_name,
+                        state_fields,
+                        locals,
+                        event_map,
+                        method_names,
+                    )),
+                ),
+                span,
+            ),
+            ExprKind::Mul(a, b) => Expr::new(
+                ExprKind::Mul(
+                    Box::new(Self::rewrite_contract_expr(
+                        *a,
+                        contract_name,
+                        state_fields,
+                        locals,
+                        event_map,
+                        method_names,
+                    )),
+                    Box::new(Self::rewrite_contract_expr(
+                        *b,
+                        contract_name,
+                        state_fields,
+                        locals,
+                        event_map,
+                        method_names,
+                    )),
+                ),
+                span,
+            ),
+            ExprKind::Div(a, b) => Expr::new(
+                ExprKind::Div(
+                    Box::new(Self::rewrite_contract_expr(
+                        *a,
+                        contract_name,
+                        state_fields,
+                        locals,
+                        event_map,
+                        method_names,
+                    )),
+                    Box::new(Self::rewrite_contract_expr(
+                        *b,
+                        contract_name,
+                        state_fields,
+                        locals,
+                        event_map,
+                        method_names,
+                    )),
+                ),
+                span,
+            ),
+            ExprKind::Mod(a, b) => Expr::new(
+                ExprKind::Mod(
+                    Box::new(Self::rewrite_contract_expr(
+                        *a,
+                        contract_name,
+                        state_fields,
+                        locals,
+                        event_map,
+                        method_names,
+                    )),
+                    Box::new(Self::rewrite_contract_expr(
+                        *b,
+                        contract_name,
+                        state_fields,
+                        locals,
+                        event_map,
+                        method_names,
+                    )),
+                ),
+                span,
+            ),
+            ExprKind::Array(items) => Expr::new(
+                ExprKind::Array(
+                    items
+                        .into_iter()
+                        .map(|e| {
+                            Self::rewrite_contract_expr(
+                                e,
+                                contract_name,
+                                state_fields,
+                                locals,
+                                event_map,
+                                method_names,
+                            )
+                        })
+                        .collect(),
+                ),
+                span,
+            ),
+            ExprKind::Index(a, b) => Expr::new(
+                ExprKind::Index(
+                    Box::new(Self::rewrite_contract_expr(
+                        *a,
+                        contract_name,
+                        state_fields,
+                        locals,
+                        event_map,
+                        method_names,
+                    )),
+                    Box::new(Self::rewrite_contract_expr(
+                        *b,
+                        contract_name,
+                        state_fields,
+                        locals,
+                        event_map,
+                        method_names,
+                    )),
+                ),
+                span,
+            ),
+            ExprKind::RecordLit(n, fields) => {
+                let mapped = event_map
+                    .iter()
+                    .find(|(e, _)| e == &n)
+                    .map(|(_, full)| full.clone())
+                    .unwrap_or(n);
+                Expr::new(
+                    ExprKind::RecordLit(
+                        mapped,
+                        fields
+                            .into_iter()
+                            .map(|(k, v)| {
+                                (
+                                    k,
+                                    Self::rewrite_contract_expr(
+                                        v,
+                                        contract_name,
+                                        state_fields,
+                                        locals,
+                                        event_map,
+                                        method_names,
+                                    ),
+                                )
+                            })
+                            .collect(),
+                    ),
+                    span,
+                )
+            }
+            ExprKind::Neg(a) => Expr::new(
+                ExprKind::Neg(Box::new(Self::rewrite_contract_expr(
+                    *a,
+                    contract_name,
+                    state_fields,
+                    locals,
+                    event_map,
+                    method_names,
+                ))),
+                span,
+            ),
+            ExprKind::And(a, b) => Expr::new(
+                ExprKind::And(
+                    Box::new(Self::rewrite_contract_expr(
+                        *a,
+                        contract_name,
+                        state_fields,
+                        locals,
+                        event_map,
+                        method_names,
+                    )),
+                    Box::new(Self::rewrite_contract_expr(
+                        *b,
+                        contract_name,
+                        state_fields,
+                        locals,
+                        event_map,
+                        method_names,
+                    )),
+                ),
+                span,
+            ),
+            ExprKind::Or(a, b) => Expr::new(
+                ExprKind::Or(
+                    Box::new(Self::rewrite_contract_expr(
+                        *a,
+                        contract_name,
+                        state_fields,
+                        locals,
+                        event_map,
+                        method_names,
+                    )),
+                    Box::new(Self::rewrite_contract_expr(
+                        *b,
+                        contract_name,
+                        state_fields,
+                        locals,
+                        event_map,
+                        method_names,
+                    )),
+                ),
+                span,
+            ),
+            ExprKind::Not(a) => Expr::new(
+                ExprKind::Not(Box::new(Self::rewrite_contract_expr(
+                    *a,
+                    contract_name,
+                    state_fields,
+                    locals,
+                    event_map,
+                    method_names,
+                ))),
+                span,
+            ),
+            ExprKind::Eq(a, b) => Expr::new(
+                ExprKind::Eq(
+                    Box::new(Self::rewrite_contract_expr(
+                        *a,
+                        contract_name,
+                        state_fields,
+                        locals,
+                        event_map,
+                        method_names,
+                    )),
+                    Box::new(Self::rewrite_contract_expr(
+                        *b,
+                        contract_name,
+                        state_fields,
+                        locals,
+                        event_map,
+                        method_names,
+                    )),
+                ),
+                span,
+            ),
+            ExprKind::Ne(a, b) => Expr::new(
+                ExprKind::Ne(
+                    Box::new(Self::rewrite_contract_expr(
+                        *a,
+                        contract_name,
+                        state_fields,
+                        locals,
+                        event_map,
+                        method_names,
+                    )),
+                    Box::new(Self::rewrite_contract_expr(
+                        *b,
+                        contract_name,
+                        state_fields,
+                        locals,
+                        event_map,
+                        method_names,
+                    )),
+                ),
+                span,
+            ),
+            ExprKind::Lt(a, b) => Expr::new(
+                ExprKind::Lt(
+                    Box::new(Self::rewrite_contract_expr(
+                        *a,
+                        contract_name,
+                        state_fields,
+                        locals,
+                        event_map,
+                        method_names,
+                    )),
+                    Box::new(Self::rewrite_contract_expr(
+                        *b,
+                        contract_name,
+                        state_fields,
+                        locals,
+                        event_map,
+                        method_names,
+                    )),
+                ),
+                span,
+            ),
+            ExprKind::Le(a, b) => Expr::new(
+                ExprKind::Le(
+                    Box::new(Self::rewrite_contract_expr(
+                        *a,
+                        contract_name,
+                        state_fields,
+                        locals,
+                        event_map,
+                        method_names,
+                    )),
+                    Box::new(Self::rewrite_contract_expr(
+                        *b,
+                        contract_name,
+                        state_fields,
+                        locals,
+                        event_map,
+                        method_names,
+                    )),
+                ),
+                span,
+            ),
+            ExprKind::Gt(a, b) => Expr::new(
+                ExprKind::Gt(
+                    Box::new(Self::rewrite_contract_expr(
+                        *a,
+                        contract_name,
+                        state_fields,
+                        locals,
+                        event_map,
+                        method_names,
+                    )),
+                    Box::new(Self::rewrite_contract_expr(
+                        *b,
+                        contract_name,
+                        state_fields,
+                        locals,
+                        event_map,
+                        method_names,
+                    )),
+                ),
+                span,
+            ),
+            ExprKind::Ge(a, b) => Expr::new(
+                ExprKind::Ge(
+                    Box::new(Self::rewrite_contract_expr(
+                        *a,
+                        contract_name,
+                        state_fields,
+                        locals,
+                        event_map,
+                        method_names,
+                    )),
+                    Box::new(Self::rewrite_contract_expr(
+                        *b,
+                        contract_name,
+                        state_fields,
+                        locals,
+                        event_map,
+                        method_names,
+                    )),
+                ),
+                span,
+            ),
+            ExprKind::Match(scrut, arms) => Expr::new(
+                ExprKind::Match(
+                    Box::new(Self::rewrite_contract_expr(
+                        *scrut,
+                        contract_name,
+                        state_fields,
+                        locals,
+                        event_map,
+                        method_names,
+                    )),
+                    arms.into_iter()
+                        .map(|mut arm| {
+                            arm.body = Self::rewrite_contract_expr(
+                                arm.body,
+                                contract_name,
+                                state_fields,
+                                locals,
+                                event_map,
+                                method_names,
+                            );
+                            arm
+                        })
+                        .collect(),
+                ),
+                span,
+            ),
         }
     }
 
-    fn rewrite_contract_stmt(stmt: Stmt, contract_name: &str, state_fields: &[String], locals: &mut Vec<String>, event_map: &[(String,String)], method_names: &[String]) -> Stmt {
+    fn rewrite_contract_stmt(
+        stmt: Stmt,
+        contract_name: &str,
+        state_fields: &[String],
+        locals: &mut Vec<String>,
+        event_map: &[(String, String)],
+        method_names: &[String],
+    ) -> Stmt {
         use crate::ast::StmtKind;
         let span = stmt.span;
         let kind = match stmt.kind {
             StmtKind::Let { name, ty, value } => {
-                let value = Self::rewrite_contract_expr(value, contract_name, state_fields, locals, event_map, method_names);
+                let value = Self::rewrite_contract_expr(
+                    value,
+                    contract_name,
+                    state_fields,
+                    locals,
+                    event_map,
+                    method_names,
+                );
                 locals.push(name.clone());
                 StmtKind::Let { name, ty, value }
             }
-            StmtKind::Assign { name, value } if state_fields.iter().any(|f| f == &name) && !locals.iter().any(|l| l == &name) => {
-                StmtKind::FieldAssign { base: Box::new(Expr::new(crate::ast::ExprKind::Identifier("state".to_string()), span)), field: name, value: Self::rewrite_contract_expr(value, contract_name, state_fields, locals, event_map, method_names) }
+            StmtKind::Assign { name, value }
+                if state_fields.iter().any(|f| f == &name)
+                    && !locals.iter().any(|l| l == &name) =>
+            {
+                StmtKind::FieldAssign {
+                    base: Box::new(Expr::new(
+                        crate::ast::ExprKind::Identifier("state".to_string()),
+                        span,
+                    )),
+                    field: name,
+                    value: Self::rewrite_contract_expr(
+                        value,
+                        contract_name,
+                        state_fields,
+                        locals,
+                        event_map,
+                        method_names,
+                    ),
+                }
             }
-            StmtKind::Assign { name, value } => StmtKind::Assign { name, value: Self::rewrite_contract_expr(value, contract_name, state_fields, locals, event_map, method_names) },
-            StmtKind::FieldAssign { base, field, value } => StmtKind::FieldAssign { base: Box::new(Self::rewrite_contract_expr(*base,contract_name,state_fields,locals,event_map,method_names)), field, value: Self::rewrite_contract_expr(value,contract_name,state_fields,locals,event_map,method_names) },
-            StmtKind::IndexAssign { base, index, value } => StmtKind::IndexAssign { base: Box::new(Self::rewrite_contract_expr(*base,contract_name,state_fields,locals,event_map,method_names)), index: Box::new(Self::rewrite_contract_expr(*index,contract_name,state_fields,locals,event_map,method_names)), value: Box::new(Self::rewrite_contract_expr(*value,contract_name,state_fields,locals,event_map,method_names)) },
-            StmtKind::Expression(e) => StmtKind::Expression(Self::rewrite_contract_expr(e, contract_name, state_fields, locals, event_map, method_names)),
-            StmtKind::If { condition, then_body, else_body } => {
-                let condition = Self::rewrite_contract_expr(condition,contract_name,state_fields,locals,event_map,method_names);
+            StmtKind::Assign { name, value } => StmtKind::Assign {
+                name,
+                value: Self::rewrite_contract_expr(
+                    value,
+                    contract_name,
+                    state_fields,
+                    locals,
+                    event_map,
+                    method_names,
+                ),
+            },
+            StmtKind::FieldAssign { base, field, value } => StmtKind::FieldAssign {
+                base: Box::new(Self::rewrite_contract_expr(
+                    *base,
+                    contract_name,
+                    state_fields,
+                    locals,
+                    event_map,
+                    method_names,
+                )),
+                field,
+                value: Self::rewrite_contract_expr(
+                    value,
+                    contract_name,
+                    state_fields,
+                    locals,
+                    event_map,
+                    method_names,
+                ),
+            },
+            StmtKind::IndexAssign { base, index, value } => StmtKind::IndexAssign {
+                base: Box::new(Self::rewrite_contract_expr(
+                    *base,
+                    contract_name,
+                    state_fields,
+                    locals,
+                    event_map,
+                    method_names,
+                )),
+                index: Box::new(Self::rewrite_contract_expr(
+                    *index,
+                    contract_name,
+                    state_fields,
+                    locals,
+                    event_map,
+                    method_names,
+                )),
+                value: Box::new(Self::rewrite_contract_expr(
+                    *value,
+                    contract_name,
+                    state_fields,
+                    locals,
+                    event_map,
+                    method_names,
+                )),
+            },
+            StmtKind::Expression(e) => StmtKind::Expression(Self::rewrite_contract_expr(
+                e,
+                contract_name,
+                state_fields,
+                locals,
+                event_map,
+                method_names,
+            )),
+            StmtKind::If {
+                condition,
+                then_body,
+                else_body,
+            } => {
+                let condition = Self::rewrite_contract_expr(
+                    condition,
+                    contract_name,
+                    state_fields,
+                    locals,
+                    event_map,
+                    method_names,
+                );
                 let mut then_locals = locals.clone();
-                let then_body = then_body.into_iter().map(|s| Self::rewrite_contract_stmt(s,contract_name,state_fields,&mut then_locals,event_map,method_names)).collect();
+                let then_body = then_body
+                    .into_iter()
+                    .map(|s| {
+                        Self::rewrite_contract_stmt(
+                            s,
+                            contract_name,
+                            state_fields,
+                            &mut then_locals,
+                            event_map,
+                            method_names,
+                        )
+                    })
+                    .collect();
                 let else_body = else_body.map(|b| {
                     let mut else_locals = locals.clone();
-                    b.into_iter().map(|s| Self::rewrite_contract_stmt(s,contract_name,state_fields,&mut else_locals,event_map,method_names)).collect()
+                    b.into_iter()
+                        .map(|s| {
+                            Self::rewrite_contract_stmt(
+                                s,
+                                contract_name,
+                                state_fields,
+                                &mut else_locals,
+                                event_map,
+                                method_names,
+                            )
+                        })
+                        .collect()
                 });
-                StmtKind::If { condition, then_body, else_body }
+                StmtKind::If {
+                    condition,
+                    then_body,
+                    else_body,
+                }
             }
             StmtKind::While { condition, body } => {
-                let condition = Self::rewrite_contract_expr(condition,contract_name,state_fields,locals,event_map,method_names);
+                let condition = Self::rewrite_contract_expr(
+                    condition,
+                    contract_name,
+                    state_fields,
+                    locals,
+                    event_map,
+                    method_names,
+                );
                 let mut body_locals = locals.clone();
-                let body = body.into_iter().map(|s| Self::rewrite_contract_stmt(s,contract_name,state_fields,&mut body_locals,event_map,method_names)).collect();
+                let body = body
+                    .into_iter()
+                    .map(|s| {
+                        Self::rewrite_contract_stmt(
+                            s,
+                            contract_name,
+                            state_fields,
+                            &mut body_locals,
+                            event_map,
+                            method_names,
+                        )
+                    })
+                    .collect();
                 StmtKind::While { condition, body }
             }
-            StmtKind::Return(Some(e)) => StmtKind::Return(Some(Self::rewrite_contract_expr(e,contract_name,state_fields,locals,event_map,method_names))),
-            StmtKind::Panic(e) => StmtKind::Panic(Self::rewrite_contract_expr(e,contract_name,state_fields,locals,event_map,method_names)),
+            StmtKind::Return(Some(e)) => StmtKind::Return(Some(Self::rewrite_contract_expr(
+                e,
+                contract_name,
+                state_fields,
+                locals,
+                event_map,
+                method_names,
+            ))),
+            StmtKind::Panic(e) => StmtKind::Panic(Self::rewrite_contract_expr(
+                e,
+                contract_name,
+                state_fields,
+                locals,
+                event_map,
+                method_names,
+            )),
             StmtKind::Block(stmts) => {
                 let mut block_locals = locals.clone();
-                StmtKind::Block(stmts.into_iter().map(|s| Self::rewrite_contract_stmt(s,contract_name,state_fields,&mut block_locals,event_map,method_names)).collect())
+                StmtKind::Block(
+                    stmts
+                        .into_iter()
+                        .map(|s| {
+                            Self::rewrite_contract_stmt(
+                                s,
+                                contract_name,
+                                state_fields,
+                                &mut block_locals,
+                                event_map,
+                                method_names,
+                            )
+                        })
+                        .collect(),
+                )
             }
-            StmtKind::TryCatch { try_body, catch_var, catch_body } => {
+            StmtKind::TryCatch {
+                try_body,
+                catch_var,
+                catch_body,
+            } => {
                 let mut try_locals = locals.clone();
-                let try_body = try_body.into_iter().map(|s| Self::rewrite_contract_stmt(s,contract_name,state_fields,&mut try_locals,event_map,method_names)).collect();
+                let try_body = try_body
+                    .into_iter()
+                    .map(|s| {
+                        Self::rewrite_contract_stmt(
+                            s,
+                            contract_name,
+                            state_fields,
+                            &mut try_locals,
+                            event_map,
+                            method_names,
+                        )
+                    })
+                    .collect();
                 let mut catch_locals = locals.clone();
-                if let Some(ref v) = catch_var { catch_locals.push(v.clone()); }
-                let catch_body = catch_body.into_iter().map(|s| Self::rewrite_contract_stmt(s,contract_name,state_fields,&mut catch_locals,event_map,method_names)).collect();
-                StmtKind::TryCatch { try_body, catch_var, catch_body }
+                if let Some(ref v) = catch_var {
+                    catch_locals.push(v.clone());
+                }
+                let catch_body = catch_body
+                    .into_iter()
+                    .map(|s| {
+                        Self::rewrite_contract_stmt(
+                            s,
+                            contract_name,
+                            state_fields,
+                            &mut catch_locals,
+                            event_map,
+                            method_names,
+                        )
+                    })
+                    .collect();
+                StmtKind::TryCatch {
+                    try_body,
+                    catch_var,
+                    catch_body,
+                }
             }
             other => other,
         };
         Stmt::new(kind, span)
     }
 
-    fn rewrite_contract_body(body: Vec<Stmt>, contract_name: &str, state_fields: &[String], param_names: &[String], event_map: &[(String,String)], method_names: &[String]) -> Vec<Stmt> {
+    fn rewrite_contract_body(
+        body: Vec<Stmt>,
+        contract_name: &str,
+        state_fields: &[String],
+        param_names: &[String],
+        event_map: &[(String, String)],
+        method_names: &[String],
+    ) -> Vec<Stmt> {
         let mut locals = param_names.to_vec();
         locals.push("state".to_string());
         locals.push("msg_sender".to_string());
@@ -663,12 +1452,24 @@ impl Parser {
         // MVP intrinsic gas hook (host/runtime charged; deterministic amount).
         out.push(Stmt::new(
             StmtKind::Expression(Expr::new(
-                ExprKind::Call("gas_charge".to_string(), vec![Expr::new(ExprKind::Number(1), Span::default())]),
+                ExprKind::Call(
+                    "gas_charge".to_string(),
+                    vec![Expr::new(ExprKind::Number(1), Span::default())],
+                ),
                 Span::default(),
             )),
             Span::default(),
         ));
-        out.extend(body.into_iter().map(|s| Self::rewrite_contract_stmt(s,contract_name,state_fields,&mut locals,event_map,method_names)));
+        out.extend(body.into_iter().map(|s| {
+            Self::rewrite_contract_stmt(
+                s,
+                contract_name,
+                state_fields,
+                &mut locals,
+                event_map,
+                method_names,
+            )
+        }));
         out
     }
 
@@ -2048,6 +2849,24 @@ impl Parser {
                     self.span_from(start),
                 ))
             }
+            Token::U64(n) => {
+                let n = *n;
+                let start = self.lexer.token_start;
+                self.advance();
+                Ok(Pattern::new(
+                    PatternKind::Literal(Expr::new(ExprKind::U64(n), self.span_from(start))),
+                    self.span_from(start),
+                ))
+            }
+            Token::InvalidNumber(msg) => {
+                let msg = msg.clone();
+                return Err(CompileError::syntax_error(
+                    &msg,
+                    self.file.clone(),
+                    start.line,
+                    start.column,
+                ));
+            }
             Token::String(s) => {
                 let s = s.clone();
                 let start = self.lexer.token_start;
@@ -2195,6 +3014,21 @@ impl Parser {
                 let n = *n;
                 self.advance();
                 ExprKind::Number(n)
+            }
+            Token::U64(n) => {
+                let n = *n;
+                self.advance();
+                ExprKind::U64(n)
+            }
+            Token::InvalidNumber(msg) => {
+                let msg = msg.clone();
+                return Err(CompileError::syntax_error(
+                    &msg,
+                    self.file.clone(),
+                    start.line,
+                    start.column,
+                )
+                .help("Use a decimal/hex integer with optional `u64` suffix (e.g. 42, 0xff, 42u64, 0xffffffffffffffffu64)."));
             }
             Token::Float(f) => {
                 let f = *f;

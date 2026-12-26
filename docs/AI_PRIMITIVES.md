@@ -4,11 +4,11 @@ The `ai.*` builtins are compiled to WebAssembly imports and answered by whicheve
 provider the runtime selects. There are **three** of them, and every other function
 this file used to describe does not exist.
 
-| Builtin | Signature | Returns |
+| Builtin | Current ABI v0 (observed) | Returns |
 |---|---|---|
-| `ai.generate(text)` | `(ptr, len) -> ptr` | generated text |
-| `ai.classify(text)` | `(ptr, len) -> ptr` | one label |
-| `ai.embed(text)` | `(ptr, len) -> ptr` | an embedding, as bracketed vector text |
+| `ai.generate(text)` | source arg: 1 text; WASM import: `ai_generate(i32)->i32` (NUL-terminated ptr) | generated text (ptr) |
+| `ai.classify(text)` | source arg: 1 text; WASM import: `ai_classify(i32)->i32` | one label (ptr) |
+| `ai.embed(text)` | source arg: 1 text; WASM import: `ai_embed(i32)->i32` | embedding as bracketed vector text (ptr) |
 
 `ai.model(name)`, `ai.infer(model, text)` and `ai.tokenize(text)` are **compile
 errors**:
@@ -150,6 +150,10 @@ the call that would have left the machine — and no decision is printed.
 - ❌ A local model without an OpenAI-compatible gateway (Ollama, llama.cpp)
 - ❌ Streaming responses, fine-tuning, embeddings as numbers
 - ❌ Multi-modal input
+
+## M1 spec notes
+- ABI/profile classification for these builtins is documented in [`../spec/host-abi-v0.md`](../spec/host-abi-v0.md) and [`../spec/capabilities-and-profiles.md`](../spec/capabilities-and-profiles.md).
+- Mock mode is deterministic by local configuration; live mode is network/provider-dependent and not deterministic.
 
 Gas costs were specified here once. There is no gas metering — it measured an
 interpreter that has since been removed, and `GAS_MODEL.md` is kept as a

@@ -136,19 +136,9 @@ astrixa run
 
 `run` takes no file argument and no mode flag. It always runs the current
 project's `src/main.ax`; to run a single file, use the compiler directly and
-then `runtime/run.js`.
-
-It needs the `wabt` npm package, because the compiler emits WebAssembly *text*
-and Node executes *binary*:
-
-```text
-Error: Running a program needs the `wabt` package, and Node cannot find it.
-Install it in this project:
-
-    npm install --save-dev wabt
-
-(Node resolves it from the project directory, so installing it globally is not enough.)
-```
+then `runtime/run.js`. It requires Node.js, but no project-local npm packages:
+the CLI assembles its ABI v0 output through the compiler's Rust `wat` library
+before invoking Node.
 
 The embedded runner provides the six print forms, `len`, `string_eq`, `panic`,
 `exit` and the three `ai.*` functions, and nothing else — no math, time,

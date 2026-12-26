@@ -69,6 +69,9 @@ impl DiagnosticsEngine {
             Ok(_) => return Vec::new(),
             Err(CompileError_::Type(errors)) => errors,
             Err(CompileError_::Parse(error)) => return vec![from_compile_error(&error)],
+            Err(CompileError_::Lowering(error)) | Err(CompileError_::Codegen(error)) => {
+                return vec![from_compile_error(&error)]
+            }
         };
 
         // **Grouped, and the continuation goes in the message.** Six calls to a

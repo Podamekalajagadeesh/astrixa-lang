@@ -18,6 +18,8 @@ pub struct TypeChecker {
     inferred_params: HashMap<String, Vec<Type>>,
     errors: Vec<CompileError>,
     file: Option<String>,
+    /// Explicit compile target (default V0). Used for conservative feature gating.
+    abi_target: crate::abi::AbiTarget,
     /// Private function names mapped to the module that owns them.
     ///
     /// A module can have helpers, and an exported function can call them, but a
@@ -138,12 +140,17 @@ pub struct TypeChecker {
 
 impl TypeChecker {
     pub fn new(file: Option<String>) -> Self {
+        Self::new_with_abi_target(file, crate::abi::AbiTarget::V0)
+    }
+
+    pub fn new_with_abi_target(file: Option<String>, abi_target: crate::abi::AbiTarget) -> Self {
         Self {
             symbols: HashMap::new(),
             functions: HashMap::new(), // STEP 46: Initialize function table
             inferred_params: HashMap::new(),
             errors: Vec::new(),
             file,
+            abi_target,
             private_imports: HashMap::new(),
             current_module: None,
             current_declared_return: None,
@@ -177,6 +184,28 @@ impl TypeChecker {
             Type::Record(name) => Some(name.clone()),
             _ => None,
         }
+    }
+
+    fn reject_v1_u64_storage(&mut self, ty: &Type, context: &str, span: Span) {
+        if self.abi_target != crate::abi::AbiTarget::V1 || ty != &Type::U64 {
+            return;
+        }
+
+        self.errors.push(
+            CompileError::type_error(
+                &format!(
+                    "U64 is not supported in ABI v1 {context}; aggregate storage uses i32 slots"
+                ),
+                self.file.clone(),
+                span.start.line,
+                span.start.column,
+            )
+            .with_code("AX-TYP-0203")
+            .with_stage(crate::error::DiagnosticStage::TypeChecking)
+            .help(
+                "Use U64 only as a scalar value; record and map storage currently use i32 slots.",
+            ),
+        );
     }
 
     pub fn check(&mut self, stmts: &[Stmt]) -> Result<(), Vec<CompileError>> {
@@ -495,6 +524,7 @@ impl TypeChecker {
                 // left is to note which field types name a record, so
                 // `resolve_record_refs` can reject the ones that do not exist.
                 for (field, ty) in fields {
+                    self.reject_v1_u64_storage(ty, &format!("record field '{name}.{field}'"), span);
                     if let Type::Record(target) = ty {
                         self.pending_record_refs.push((
                             format!("field '{name}.{field}'"),
@@ -626,7 +656,11 @@ impl TypeChecker {
                 self.current_module = name.split_once('.').map(|(m, _)| m.to_string());
                 let prev_contract_method = std::mem::replace(
                     &mut self.current_contract_method,
-                    name.contains("__") && param_types.first().map(|t| matches!(t, Type::Record(r) if r.ends_with("__State"))).unwrap_or(false),
+                    name.contains("__")
+                        && param_types
+                            .first()
+                            .map(|t| matches!(t, Type::Record(r) if r.ends_with("__State")))
+                            .unwrap_or(false),
                 );
 
                 // Visible to every `return` in the body, so one that carries a
@@ -980,15 +1014,26 @@ impl TypeChecker {
                 if base_type == Type::Map {
                     let index_type = self.check_expr(index);
                     if index_type != Type::Unknown
-                        && !matches!(index_type, Type::Int | Type::U256 | Type::U64 | Type::Address | Type::Bytes32 | Type::Bytes | Type::Bool | Type::String)
+                        && !matches!(index_type, Type::Int | Type::Bool | Type::Address)
                     {
                         self.errors.push(CompileError::type_error(
-                            &format!("map key must be an integer/address/bytes32/bytes/string-compatible value, got {}", Self::type_to_readable_name(&index_type)),
+                            &format!("map key type {} is not supported: current i32 storage-key ABI supports only Int/Bool/Address map keys", Self::type_to_readable_name(&index_type)),
                             self.file.clone(), span.start.line, span.start.column,
                         ));
                     }
                     let value_type = self.check_expr(value);
-                    if value_type != Type::Unknown && !matches!(value_type, Type::Int | Type::U256 | Type::U64 | Type::Address | Type::Bytes32 | Type::Bool) {
+                    self.reject_v1_u64_storage(&value_type, "map index assignment value", span);
+                    if value_type != Type::Unknown
+                        && !matches!(
+                            value_type,
+                            Type::Int
+                                | Type::U256
+                                | Type::U64
+                                | Type::Address
+                                | Type::Bytes32
+                                | Type::Bool
+                        )
+                    {
                         self.errors.push(CompileError::type_error(
                             &format!("map value must be an integer/address/bytes32-compatible value (MVP), got {}", Self::type_to_readable_name(&value_type)),
                             self.file.clone(), span.start.line, span.start.column,
@@ -1135,12 +1180,16 @@ impl TypeChecker {
                         ),
                     );
                 } else if !self.symbols.contains_key(name) {
-                    self.errors.push(CompileError::type_error(
-                        &format!("variable '{name}' not defined"),
-                        self.file.clone(),
-                        span.start.line,
-                        span.start.column,
-                    ));
+                    self.errors.push(
+                        CompileError::name_error(
+                            &format!("variable '{name}' not defined"),
+                            self.file.clone(),
+                            span.start.line,
+                            span.start.column,
+                        )
+                        .with_code("AX-NAM-0002")
+                        .with_stage(crate::error::DiagnosticStage::TypeChecking),
+                    );
                 }
 
                 // Check the value expression type is compatible
@@ -1586,7 +1635,48 @@ impl TypeChecker {
         let span = expr.span;
 
         match &expr.kind {
-            ExprKind::Number(_) => Type::Int,
+            ExprKind::Number(n) => {
+                if *n < i32::MIN as i64 || *n > i32::MAX as i64 {
+                    self.errors.push(
+                        CompileError::type_error(
+                            &format!(
+                                "integer literal {} is outside supported Int range ({} to {})",
+                                n,
+                                i32::MIN,
+                                i32::MAX
+                            ),
+                            self.file.clone(),
+                            span.start.line,
+                            span.start.column,
+                        )
+                        .with_code("AX-TYP-0001")
+                        .with_stage(crate::error::DiagnosticStage::TypeChecking)
+                        .help(
+                            "ASTRIXA Int is currently i32-backed (32-bit). Use a value in range.",
+                        ),
+                    );
+                    return Type::Unknown;
+                }
+                Type::Int
+            }
+            ExprKind::U64(_) => {
+                // ABI v1 vertical slice: U64 literal value/typing is accepted under explicit v1.
+                // Execution is limited to constants/params/returns/locals/calls (no arithmetic/comparisons/conversions).
+                if self.abi_target != crate::abi::AbiTarget::V1 {
+                    self.errors.push(
+                        CompileError::type_error(
+                            "U64 literals require ABI v1 U64 execution support, which is not implemented yet",
+                            self.file.clone(),
+                            span.start.line,
+                            span.start.column,
+                        )
+                        .with_code("AX-TYP-0202")
+                        .with_stage(crate::error::DiagnosticStage::TypeChecking)
+                        .help("Use Int for supported ABI v0 i32 execution, or select ABI v1 for the supported U64 subset."),
+                    );
+                }
+                Type::U64
+            }
             ExprKind::Array(items) => {
                 // Every item has the same type, and that type is `Int` or
                 // `String`. The two rules are separate because they are
@@ -1640,10 +1730,10 @@ impl TypeChecker {
 
                 if base_type == Type::Map {
                     if index_type != Type::Unknown
-                        && !matches!(index_type, Type::Int | Type::U256 | Type::U64 | Type::Address | Type::Bytes32 | Type::Bytes | Type::Bool | Type::String)
+                        && !matches!(index_type, Type::Int | Type::Bool | Type::Address)
                     {
                         self.errors.push(CompileError::type_error(
-                            &format!("map key must be an integer/address/bytes32/bytes/string-compatible value, got {}", Self::type_to_readable_name(&index_type)),
+                            &format!("map key type {} is not supported: current i32 storage-key ABI supports only Int/Bool/Address map keys", Self::type_to_readable_name(&index_type)),
                             self.file.clone(), span.start.line, span.start.column,
                         ));
                     }
@@ -1807,17 +1897,26 @@ impl TypeChecker {
                 }) {
                     Some(field_type) => field_type,
                     None => {
-                        let display_name = record_name.strip_suffix("__State").unwrap_or(&record_name).to_string();
+                        let display_name = record_name
+                            .strip_suffix("__State")
+                            .unwrap_or(&record_name)
+                            .to_string();
                         let help = if record_name.ends_with("__State") {
-                            Some("Declare the field in `state ...` inside the contract.".to_string())
-                        } else { None };
+                            Some(
+                                "Declare the field in `state ...` inside the contract.".to_string(),
+                            )
+                        } else {
+                            None
+                        };
                         let mut err = CompileError::type_error(
                             &format!("'{}' has no field '{}'", display_name, field),
                             self.file.clone(),
                             span.start.line,
                             span.start.column,
                         );
-                        if let Some(h) = help { err = err.help(&h); }
+                        if let Some(h) = help {
+                            err = err.help(&h);
+                        }
                         self.errors.push(err);
                         Type::Unknown
                     }
@@ -1933,18 +2032,29 @@ impl TypeChecker {
                 let sig = self.functions.get(name).cloned();
 
                 if self.current_contract_method {
-                    let forbidden = matches!(name.as_str(), "rand" | "time" | "sleep" | "input" | "println" | "print" | "exit");
+                    let forbidden = matches!(
+                        name.as_str(),
+                        "rand" | "time" | "sleep" | "input" | "println" | "print" | "exit"
+                    );
                     if forbidden {
                         self.errors.push(CompileError::type_error(
                             &format!("'{}' is not allowed in contract methods (nondeterministic or host I/O)", name),
                             self.file.clone(), span.start.line, span.start.column,
                         ).help("Astrixcoin contracts must be deterministic. Use pure logic/state/chain context only."));
                     }
-                } else if matches!(name.as_str(), "emit" | "storage_get" | "storage_set" | "storage_map_get" | "storage_map_set") {
-                    self.errors.push(CompileError::type_error(
-                        &format!("'{}' is only valid inside contract methods", name),
-                        self.file.clone(), span.start.line, span.start.column,
-                    ).help("Storage/event hooks are contract-only in the Astrixcoin subset."));
+                } else if matches!(
+                    name.as_str(),
+                    "emit" | "storage_get" | "storage_set" | "storage_map_get" | "storage_map_set"
+                ) {
+                    self.errors.push(
+                        CompileError::type_error(
+                            &format!("'{}' is only valid inside contract methods", name),
+                            self.file.clone(),
+                            span.start.line,
+                            span.start.column,
+                        )
+                        .help("Storage/event hooks are contract-only in the Astrixcoin subset."),
+                    );
                 }
 
                 // A builtin's arity used to go unchecked. The registry has carried
@@ -2026,7 +2136,10 @@ impl TypeChecker {
                     for (i, arg) in args.iter().enumerate() {
                         let arg_type = self.check_expr(arg);
                         if (name == "require" || name == "assert") && i == 0 {
-                            if arg_type != Type::Unknown && arg_type != Type::Bool && arg_type != Type::Int {
+                            if arg_type != Type::Unknown
+                                && arg_type != Type::Bool
+                                && arg_type != Type::Int
+                            {
                                 self.errors.push(CompileError::type_error(
                                     &format!(
                                         "'{}' expects Bool or Int condition, got {} (argument 0)",
@@ -2057,11 +2170,71 @@ impl TypeChecker {
                             }
                         } else if (name == "storage_get" && i == 0)
                             || (name == "storage_set" && (i == 0 || i == 1))
-                            || (name == "storage_map_get" && (i == 0 || i == 1))
-                            || (name == "storage_map_set" && (i == 0 || i == 1 || i == 2)) {
-                            if arg_type != Type::Unknown && !matches!(arg_type, Type::Int | Type::U256 | Type::U64 | Type::Address | Type::Bytes32 | Type::Bytes | Type::String | Type::Bool) {
+                        {
+                            self.reject_v1_u64_storage(
+                                &arg_type,
+                                &format!("'{name}' argument {i}"),
+                                span,
+                            );
+                            if arg_type != Type::Unknown
+                                && !matches!(
+                                    arg_type,
+                                    Type::Int
+                                        | Type::U256
+                                        | Type::U64
+                                        | Type::Address
+                                        | Type::Bytes32
+                                        | Type::Bytes
+                                        | Type::String
+                                        | Type::Bool
+                                )
+                            {
                                 self.errors.push(CompileError::type_error(
                                     &format!("'{}' expects an integer/address/bytes/string-compatible key/value, got {} (argument {})", name, Self::type_to_readable_name(&arg_type), i),
+                                    self.file.clone(), span.start.line, span.start.column,
+                                ));
+                            }
+                        } else if (name == "storage_map_get" && i == 0)
+                            || (name == "storage_map_set" && i == 0)
+                        {
+                            if arg_type != Type::Unknown
+                                && !matches!(arg_type, Type::Int | Type::Bool | Type::Address)
+                            {
+                                self.errors.push(CompileError::type_error(
+                                    &format!("'{}' map id type {} is not supported: current i32 storage-key ABI supports only Int/Bool/Address map ids (argument 0)", name, Self::type_to_readable_name(&arg_type)),
+                                    self.file.clone(), span.start.line, span.start.column,
+                                ));
+                            }
+                        } else if (name == "storage_map_get" && i == 1)
+                            || (name == "storage_map_set" && i == 1)
+                        {
+                            if arg_type != Type::Unknown
+                                && !matches!(arg_type, Type::Int | Type::Bool | Type::Address)
+                            {
+                                self.errors.push(CompileError::type_error(
+                                    &format!("'{}' map key type {} is not supported: current i32 storage-key ABI supports only Int/Bool/Address map keys (argument {})", name, Self::type_to_readable_name(&arg_type), i),
+                                    self.file.clone(), span.start.line, span.start.column,
+                                ));
+                            }
+                        } else if name == "storage_map_set" && i == 2 {
+                            self.reject_v1_u64_storage(
+                                &arg_type,
+                                "'storage_map_set' argument 2",
+                                span,
+                            );
+                            if arg_type != Type::Unknown
+                                && !matches!(
+                                    arg_type,
+                                    Type::Int
+                                        | Type::U256
+                                        | Type::U64
+                                        | Type::Address
+                                        | Type::Bytes32
+                                        | Type::Bool
+                                )
+                            {
+                                self.errors.push(CompileError::type_error(
+                                    &format!("'storage_map_set' map value must be an integer/address/bytes32/bool-compatible value (MVP), got {} (argument 2)", Self::type_to_readable_name(&arg_type)),
                                     self.file.clone(), span.start.line, span.start.column,
                                 ));
                             }
@@ -2123,6 +2296,113 @@ impl TypeChecker {
                     self.check_arguments_against_signature(name, args, &span);
 
                     sig.return_type.clone()
+                } else if matches!(name.as_str(), "int_to_u64" | "u64_to_int") {
+                    // ABI v1 conversion intrinsics (metadata-declared). Not ABI v0 builtins/imports.
+                    if self.abi_target != crate::abi::AbiTarget::V1 {
+                        self.errors.push(CompileError::type_error(
+                            &format!("'{}' is only available under explicit ABI v1", name),
+                            self.file.clone(), span.start.line, span.start.column,
+                        ).with_code("AX-TYP-0202").with_stage(crate::error::DiagnosticStage::TypeChecking)
+                        .help("Select ABI v1 explicitly. ABI v0 has no U64 conversion intrinsics."));
+                        // still typecheck arg for diagnostics
+                        for a in args {
+                            self.check_expr(a);
+                        }
+                        return if name == "int_to_u64" {
+                            Type::U64
+                        } else {
+                            Type::Int
+                        };
+                    }
+                    if args.len() != 1 {
+                        self.errors.push(
+                            CompileError::type_error(
+                                &format!("'{}' expects 1 argument, got {}", name, args.len()),
+                                self.file.clone(),
+                                span.start.line,
+                                span.start.column,
+                            )
+                            .with_code("AX-TYP-0201")
+                            .with_stage(crate::error::DiagnosticStage::TypeChecking),
+                        );
+                        for a in args {
+                            self.check_expr(a);
+                        }
+                        return if name == "int_to_u64" {
+                            Type::U64
+                        } else {
+                            Type::Int
+                        };
+                    }
+                    let arg_ty = self.check_expr(&args[0]);
+                    match name.as_str() {
+                        "int_to_u64" => {
+                            if arg_ty != Type::Unknown && arg_ty != Type::Int {
+                                self.errors.push(CompileError::type_error(
+                                    &format!("'int_to_u64' expects Int, got {}", Self::type_to_readable_name(&arg_ty)),
+                                    self.file.clone(), span.start.line, span.start.column,
+                                ).with_code("AX-TYP-0201").with_stage(crate::error::DiagnosticStage::TypeChecking)
+                                .help("Explicit conversions only: pass an Int in range 0..=2147483647."));
+                            }
+                            // Constant validation (safe compile-time check)
+                            if let ExprKind::Number(n) = &args[0].kind {
+                                if *n < 0 || *n > i32::MAX as i64 {
+                                    self.errors.push(CompileError::type_error(
+                                        &format!("int_to_u64 invalid conversion: Int {} is outside 0..=2147483647", n),
+                                        self.file.clone(), span.start.line, span.start.column,
+                                    ).with_code("AX-TYP-0201").with_stage(crate::error::DiagnosticStage::TypeChecking)
+                                    .help("Checked Int->U64 accepts only 0..=2147483647 (InvalidConversion)."));
+                                }
+                            } else if let ExprKind::Neg(inner) = &args[0].kind {
+                                if matches!(inner.kind, ExprKind::Number(_)) {
+                                    self.errors.push(CompileError::type_error(
+                                        "int_to_u64 invalid conversion: negative Int is not representable as U64",
+                                        self.file.clone(), span.start.line, span.start.column,
+                                    ).with_code("AX-TYP-0201").with_stage(crate::error::DiagnosticStage::TypeChecking)
+                                    .help("Checked Int->U64 accepts only 0..=2147483647 (InvalidConversion)."));
+                                }
+                            }
+                            // Non-constant runtime conversion is blocked: no specified ABI v1 InvalidConversion transport.
+                            let is_const_int = matches!(&args[0].kind, ExprKind::Number(_))
+                                || matches!(&args[0].kind, ExprKind::Neg(inner) if matches!(inner.kind, ExprKind::Number(_)));
+                            if !is_const_int && (arg_ty == Type::Int || arg_ty == Type::Unknown) {
+                                self.errors.push(CompileError::type_error(
+                                    "runtime int_to_u64 conversion is not implemented: InvalidConversion transport is not specified in current compiler/runtime ABI",
+                                    self.file.clone(), span.start.line, span.start.column,
+                                ).with_code("AX-TYP-0201").with_stage(crate::error::DiagnosticStage::TypeChecking)
+                                .help("Use a compile-time Int constant in range 0..=2147483647. Runtime conversion requires a specified InvalidConversion transport."));
+                            }
+                            Type::U64
+                        }
+                        "u64_to_int" => {
+                            if arg_ty != Type::Unknown && arg_ty != Type::U64 {
+                                self.errors.push(CompileError::type_error(
+                                    &format!("'u64_to_int' expects U64, got {}", Self::type_to_readable_name(&arg_ty)),
+                                    self.file.clone(), span.start.line, span.start.column,
+                                ).with_code("AX-TYP-0201").with_stage(crate::error::DiagnosticStage::TypeChecking)
+                                .help("Explicit conversions only: pass a U64 in range 0..=2147483647."));
+                            }
+                            if let ExprKind::U64(v) = &args[0].kind {
+                                if *v > i32::MAX as u64 {
+                                    self.errors.push(CompileError::type_error(
+                                        &format!("u64_to_int invalid conversion: U64 {} is outside 0..=2147483647", v),
+                                        self.file.clone(), span.start.line, span.start.column,
+                                    ).with_code("AX-TYP-0201").with_stage(crate::error::DiagnosticStage::TypeChecking)
+                                    .help("Checked U64->Int accepts only 0..=2147483647 (InvalidConversion)."));
+                                }
+                            }
+                            let is_const_u64 = matches!(&args[0].kind, ExprKind::U64(_));
+                            if !is_const_u64 && (arg_ty == Type::U64 || arg_ty == Type::Unknown) {
+                                self.errors.push(CompileError::type_error(
+                                    "runtime u64_to_int conversion is not implemented: InvalidConversion transport is not specified in current compiler/runtime ABI",
+                                    self.file.clone(), span.start.line, span.start.column,
+                                ).with_code("AX-TYP-0201").with_stage(crate::error::DiagnosticStage::TypeChecking)
+                                .help("Use a compile-time U64 constant in range 0..=2147483647. Runtime conversion requires a specified InvalidConversion transport."));
+                            }
+                            Type::Int
+                        }
+                        _ => Type::Unknown,
+                    }
                 } else if crate::stdlib::is_string_param_builtin(name) {
                     // The arguments were walked above, by the same code that
                     // walks every other builtin's — so this is only the part
@@ -2223,9 +2503,69 @@ impl TypeChecker {
 
                 if left_type == Type::Int && right_type == Type::Int {
                     Type::Int
-                } else if is_numeric(&left_type) && is_numeric(&right_type) && (left_type == Type::U256 || right_type == Type::U256) {
+                } else if (left_type == Type::U64 && right_type == Type::U256)
+                    || (left_type == Type::U256 && right_type == Type::U64)
+                {
+                    self.errors.push(
+                        CompileError::type_error(
+                            &format!(
+                                "mixed U64/U256 arithmetic is not supported (got {} + {})",
+                                Self::type_to_readable_name(&left_type),
+                                Self::type_to_readable_name(&right_type)
+                            ),
+                            self.file.clone(),
+                            span.start.line,
+                            span.start.column,
+                        )
+                        .with_code("AX-TYP-0201")
+                        .with_stage(crate::error::DiagnosticStage::TypeChecking)
+                        .help("Use the same numeric type for both operands (U256 with U256/Int, or U64 only where fully supported)."),
+                    );
+                    Type::Unknown
+                } else if is_numeric(&left_type)
+                    && is_numeric(&right_type)
+                    && (left_type == Type::U256 || right_type == Type::U256)
+                {
                     // MVP numeric path for Astrixcoin contract subset (u256 modeled as i32/i64 backend value).
                     Type::U256
+                } else if left_type == Type::U64 && right_type == Type::U64 {
+                    if self.abi_target == crate::abi::AbiTarget::V1 {
+                        Type::U64
+                    } else {
+                        self.errors.push(
+                            CompileError::type_error(
+                                &format!(
+                                    "U64 arithmetic is not supported yet (got {} + {}); ABI v0 cannot execute U64 arithmetic",
+                                    Self::type_to_readable_name(&left_type),
+                                    Self::type_to_readable_name(&right_type)
+                                ),
+                                self.file.clone(),
+                                span.start.line,
+                                span.start.column,
+                            )
+                            .with_code("AX-TYP-0201")
+                            .with_stage(crate::error::DiagnosticStage::TypeChecking)
+                            .help("Use explicit ABI v1 target for supported U64 arithmetic, or use Int on ABI v0."),
+                        );
+                        Type::Unknown
+                    }
+                } else if left_type == Type::U64 || right_type == Type::U64 {
+                    self.errors.push(
+                        CompileError::type_error(
+                            &format!(
+                                "mixed Int/U64 arithmetic is not supported (got {} + {})",
+                                Self::type_to_readable_name(&left_type),
+                                Self::type_to_readable_name(&right_type)
+                            ),
+                            self.file.clone(),
+                            span.start.line,
+                            span.start.column,
+                        )
+                        .with_code("AX-TYP-0201")
+                        .with_stage(crate::error::DiagnosticStage::TypeChecking)
+                        .help("Use the same numeric type on both sides. Explicit Int/U64 conversions are not implemented yet."),
+                    );
+                    Type::Unknown
                 } else if left_type == Type::String && right_type == Type::String {
                     // A literal string reaches the host as a `(ptr, len)` pair
                     // but a local holds one slot, so the pair is not something
@@ -2281,8 +2621,68 @@ impl TypeChecker {
 
                 if left_type == Type::Int && right_type == Type::Int {
                     Type::Int
-                } else if is_numeric(&left_type) && is_numeric(&right_type) && (left_type == Type::U256 || right_type == Type::U256) {
+                } else if (left_type == Type::U64 && right_type == Type::U256)
+                    || (left_type == Type::U256 && right_type == Type::U64)
+                {
+                    self.errors.push(
+                        CompileError::type_error(
+                            &format!(
+                                "mixed U64/U256 arithmetic is not supported (got {} and {})",
+                                Self::type_to_readable_name(&left_type),
+                                Self::type_to_readable_name(&right_type)
+                            ),
+                            self.file.clone(),
+                            span.start.line,
+                            span.start.column,
+                        )
+                        .with_code("AX-TYP-0201")
+                        .with_stage(crate::error::DiagnosticStage::TypeChecking)
+                        .help("Use the same numeric type for both operands (U256 with U256/Int, or U64 only where fully supported)."),
+                    );
+                    Type::Unknown
+                } else if is_numeric(&left_type)
+                    && is_numeric(&right_type)
+                    && (left_type == Type::U256 || right_type == Type::U256)
+                {
                     Type::U256
+                } else if left_type == Type::U64 && right_type == Type::U64 {
+                    if self.abi_target == crate::abi::AbiTarget::V1 {
+                        Type::U64
+                    } else {
+                        self.errors.push(
+                            CompileError::type_error(
+                                &format!(
+                                    "U64 arithmetic is not supported yet (got {} and {}); ABI v0 cannot execute U64 arithmetic",
+                                    Self::type_to_readable_name(&left_type),
+                                    Self::type_to_readable_name(&right_type)
+                                ),
+                                self.file.clone(),
+                                span.start.line,
+                                span.start.column,
+                            )
+                            .with_code("AX-TYP-0201")
+                            .with_stage(crate::error::DiagnosticStage::TypeChecking)
+                            .help("Use explicit ABI v1 target for supported U64 arithmetic, or use Int on ABI v0."),
+                        );
+                        Type::Unknown
+                    }
+                } else if left_type == Type::U64 || right_type == Type::U64 {
+                    self.errors.push(
+                        CompileError::type_error(
+                            &format!(
+                                "mixed Int/U64 arithmetic is not supported (got {} and {})",
+                                Self::type_to_readable_name(&left_type),
+                                Self::type_to_readable_name(&right_type)
+                            ),
+                            self.file.clone(),
+                            span.start.line,
+                            span.start.column,
+                        )
+                        .with_code("AX-TYP-0201")
+                        .with_stage(crate::error::DiagnosticStage::TypeChecking)
+                        .help("Use the same numeric type on both sides. Explicit Int/U64 conversions are not implemented yet."),
+                    );
+                    Type::Unknown
                 } else if left_type == Type::Unknown || right_type == Type::Unknown {
                     Type::Unknown
                 } else {
@@ -2300,14 +2700,8 @@ impl TypeChecker {
                 }
             }
 
-            // Comparison operators: `Int` operands for the ordering operators,
-            // text operands for `==` and `!=`. Returns Bool.
-            //
-            // `==` and `!=` are separate arms rather than one `|` arm so that
-            // the diagnostic can name the operator the programmer wrote. In a
-            // combined arm the only thing in scope is the pair of operands, and
-            // an operand is never itself a comparison - so a helper reading the
-            // operator off the left operand always reports `==`, even for `!=`.
+            // Equality operators share one compatibility rule, passing their
+            // spelling through so diagnostics identify the written operator.
             ExprKind::Eq(left, right) => self.check_equality(left, right, "=="),
             ExprKind::Ne(left, right) => self.check_equality(left, right, "!="),
 
@@ -2320,7 +2714,38 @@ impl TypeChecker {
                 // That is the worst reading an operator whose job is arithmetic
                 // can have, and it is the same reasoning that keeps `==` off two
                 // records. See RFC 0005.
+                //
+                // Special case: `-2147483648` parses as Neg(Number(2147483648)).
+                // The magnitude 2147483648 is one above i32::MAX but the negated
+                // value is exactly i32::MIN, which is representable as an i32.
+                //
+                // Int arithmetic is defined as wrapping i32. That means
+                // `-(-2147483648)` / `-(-2147483648 + 0)` is representable as a
+                // wrapping negation (result -2147483648), not a type error.
+                if let ExprKind::Number(n) = &inner.kind {
+                    if *n == (i32::MAX as i64 + 1) {
+                        return Type::Int;
+                    }
+                }
+                if let ExprKind::U64(_) = &inner.kind {
+                    self.errors.push(CompileError::type_error(
+                        "cannot negate a U64 literal: U64 is unsigned and negative U64 values are not allowed",
+                        self.file.clone(),
+                        span.start.line,
+                        span.start.column,
+                    ));
+                    return Type::Unknown;
+                }
                 let inner_type = self.check_expr(inner);
+                if inner_type == Type::U64 {
+                    self.errors.push(CompileError::type_error(
+                        "cannot negate a U64 value: U64 is unsigned and unary negation is not supported",
+                        self.file.clone(),
+                        span.start.line,
+                        span.start.column,
+                    ));
+                    return Type::Unknown;
+                }
 
                 if inner_type != Type::Int && inner_type != Type::Unknown {
                     self.errors.push(CompileError::type_error(
@@ -2370,7 +2795,43 @@ impl TypeChecker {
                 // An unknown operand is tolerated so a type error is reported
                 // once, by the sub-expression that produced it, rather than
                 // twice: once there and again here as a bad comparison.
-                if (left_type == Type::Int && right_type == Type::Int)
+                //
+                if left_type == Type::U64 && right_type == Type::U64 {
+                    if self.abi_target != crate::abi::AbiTarget::V1 {
+                        self.errors.push(
+                            CompileError::type_error(
+                                "U64 comparisons require ABI v1 U64 execution support",
+                                self.file.clone(),
+                                span.start.line,
+                                span.start.column,
+                            )
+                            .with_code("AX-TYP-0202")
+                            .with_stage(crate::error::DiagnosticStage::TypeChecking)
+                            .help("Select ABI v1 explicitly for supported U64 comparisons."),
+                        );
+                    }
+                    Type::Bool
+                } else if (left_type == Type::U64 || right_type == Type::U64)
+                    && is_numeric(&left_type)
+                    && is_numeric(&right_type)
+                {
+                    // V1: strict no implicit Int/U64 comparison. V0: preserve legacy nominal-U64 numeric comparison behavior.
+                    if self.abi_target == crate::abi::AbiTarget::V1 {
+                        self.errors.push(CompileError::type_error(
+                            &format!(
+                                "mixed Int/U64 comparison is not supported (got {} and {})",
+                                Self::type_to_readable_name(&left_type),
+                                Self::type_to_readable_name(&right_type)
+                            ),
+                            self.file.clone(), span.start.line, span.start.column,
+                        ).with_code("AX-TYP-0201").with_stage(crate::error::DiagnosticStage::TypeChecking)
+                        .help("Use the same numeric type on both sides. Explicit Int/U64 conversions are not implemented yet."));
+                        Type::Bool
+                    } else {
+                        // Legacy ABI v0 nominal-U64 compatibility.
+                        Type::Bool
+                    }
+                } else if (left_type == Type::Int && right_type == Type::Int)
                     || (is_numeric(&left_type) && is_numeric(&right_type))
                     || left_type == Type::Unknown
                     || right_type == Type::Unknown
@@ -2502,19 +2963,84 @@ impl TypeChecker {
                 // number reach a model.
                 for (i, arg_type) in arg_types.iter().enumerate() {
                     if (qualified == "require" || qualified == "assert") && i == 0 {
-                        if *arg_type != Type::Unknown && *arg_type != Type::Bool && *arg_type != Type::Int {
+                        if *arg_type != Type::Unknown
+                            && *arg_type != Type::Bool
+                            && *arg_type != Type::Int
+                        {
                             self.errors.push(CompileError::type_error(
-                                &format!("'{}' expects Bool or Int condition, got {} (argument 0)", qualified, Self::type_to_readable_name(arg_type)),
-                                self.file.clone(), span.start.line, span.start.column,
+                                &format!(
+                                    "'{}' expects Bool or Int condition, got {} (argument 0)",
+                                    qualified,
+                                    Self::type_to_readable_name(arg_type)
+                                ),
+                                self.file.clone(),
+                                span.start.line,
+                                span.start.column,
                             ));
                         }
                     } else if (qualified == "storage_get" && i == 0)
                         || (qualified == "storage_set" && (i == 0 || i == 1))
-                        || (qualified == "storage_map_get" && (i == 0 || i == 1))
-                        || (qualified == "storage_map_set" && (i == 0 || i == 1 || i == 2)) {
-                        if *arg_type != Type::Unknown && !matches!(arg_type, Type::Int | Type::U256 | Type::U64 | Type::Address | Type::Bytes32 | Type::Bytes | Type::String | Type::Bool) {
+                    {
+                        self.reject_v1_u64_storage(
+                            arg_type,
+                            &format!("'{qualified}' argument {i}"),
+                            span,
+                        );
+                        if *arg_type != Type::Unknown
+                            && !matches!(
+                                arg_type,
+                                Type::Int
+                                    | Type::U256
+                                    | Type::U64
+                                    | Type::Address
+                                    | Type::Bytes32
+                                    | Type::Bytes
+                                    | Type::String
+                                    | Type::Bool
+                            )
+                        {
                             self.errors.push(CompileError::type_error(
                                 &format!("'{}' expects an integer/address/bytes/string-compatible key/value, got {} (argument {})", qualified, Self::type_to_readable_name(arg_type), i),
+                                self.file.clone(), span.start.line, span.start.column,
+                            ));
+                        }
+                    } else if (qualified == "storage_map_get" && i == 0)
+                        || (qualified == "storage_map_set" && i == 0)
+                    {
+                        if *arg_type != Type::Unknown
+                            && !matches!(arg_type, Type::Int | Type::Bool | Type::Address)
+                        {
+                            self.errors.push(CompileError::type_error(
+                                &format!("'{}' map id type {} is not supported: current i32 storage-key ABI supports only Int/Bool/Address map ids (argument 0)", qualified, Self::type_to_readable_name(arg_type)),
+                                self.file.clone(), span.start.line, span.start.column,
+                            ));
+                        }
+                    } else if (qualified == "storage_map_get" && i == 1)
+                        || (qualified == "storage_map_set" && i == 1)
+                    {
+                        if *arg_type != Type::Unknown
+                            && !matches!(arg_type, Type::Int | Type::Bool | Type::Address)
+                        {
+                            self.errors.push(CompileError::type_error(
+                                &format!("'{}' map key type {} is not supported: current i32 storage-key ABI supports only Int/Bool/Address map keys (argument {})", qualified, Self::type_to_readable_name(arg_type), i),
+                                self.file.clone(), span.start.line, span.start.column,
+                            ));
+                        }
+                    } else if qualified == "storage_map_set" && i == 2 {
+                        self.reject_v1_u64_storage(arg_type, "'storage_map_set' argument 2", span);
+                        if *arg_type != Type::Unknown
+                            && !matches!(
+                                arg_type,
+                                Type::Int
+                                    | Type::U256
+                                    | Type::U64
+                                    | Type::Address
+                                    | Type::Bytes32
+                                    | Type::Bool
+                            )
+                        {
+                            self.errors.push(CompileError::type_error(
+                                &format!("'storage_map_set' map value must be an integer/address/bytes32/bool-compatible value (MVP), got {} (argument 2)", Self::type_to_readable_name(arg_type)),
                                 self.file.clone(), span.start.line, span.start.column,
                             ));
                         }
@@ -2748,6 +3274,20 @@ impl TypeChecker {
                     catch_all = Some((pattern_span.start.line, name.clone()))
                 }
                 PatternKind::Literal(expr) => {
+                    self.check_int_literal_range(expr);
+                    if let ExprKind::U64(_) = &expr.kind {
+                        self.errors.push(
+                            CompileError::type_error(
+                                "U64 literals require ABI v1 U64 execution support, which is not implemented yet",
+                                self.file.clone(),
+                                expr.span.start.line,
+                                expr.span.start.column,
+                            )
+                            .with_code("AX-TYP-0202")
+                            .with_stage(crate::error::DiagnosticStage::TypeChecking)
+                            .help("Use Int for supported ABI v0 i32 execution, or wait for explicit ABI v1 U64 execution support."),
+                        );
+                    }
                     let (key, written) = Self::pattern_key(expr);
 
                     if let Some((_, first)) = seen.iter().find(|(k, _)| *k == key) {
@@ -2838,6 +3378,7 @@ impl TypeChecker {
     fn pattern_key(expr: &Expr) -> (String, String) {
         match &expr.kind {
             ExprKind::Number(n) => (format!("int:{n}"), n.to_string()),
+            ExprKind::U64(n) => (format!("u64:{n}"), format!("{n}u64")),
             ExprKind::String(s) => (format!("str:{s}"), format!("\"{s}\"")),
             ExprKind::Bool(b) => (format!("bool:{b}"), b.to_string()),
             // The parser puts nothing else in a pattern, but the AST allows it,
@@ -2854,9 +3395,34 @@ impl TypeChecker {
     fn pattern_type(expr: &Expr) -> Type {
         match &expr.kind {
             ExprKind::Number(_) => Type::Int,
+            ExprKind::U64(_) => Type::U64,
             ExprKind::String(_) => Type::String,
             ExprKind::Bool(_) => Type::Bool,
             _ => Type::Unknown,
+        }
+    }
+
+    fn check_int_literal_range(&mut self, expr: &Expr) {
+        let ExprKind::Number(n) = &expr.kind else {
+            return;
+        };
+        if *n < i32::MIN as i64 || *n > i32::MAX as i64 {
+            self.errors.push(
+                CompileError::type_error(
+                    &format!(
+                        "integer literal {} is outside supported Int range ({} to {})",
+                        n,
+                        i32::MIN,
+                        i32::MAX
+                    ),
+                    self.file.clone(),
+                    expr.span.start.line,
+                    expr.span.start.column,
+                )
+                .with_code("AX-TYP-0001")
+                .with_stage(crate::error::DiagnosticStage::TypeChecking)
+                .help("ASTRIXA Int is currently i32-backed (32-bit). Use a value in range."),
+            );
         }
     }
 
@@ -2966,13 +3532,7 @@ impl TypeChecker {
 
     /// Type-check an equality comparison, where `operator` is the spelling the
     /// programmer used.
-    ///
-    /// The two string representations are both accepted on either side, so a
-    /// literal can be compared against a string the host returned. That mix is
-    /// the point: it is what lets a program's decision depend on what an AI
-    /// builtins answered.
     fn check_equality(&mut self, left: &Expr, right: &Expr, operator: &str) -> Type {
-        // The whole `a == b`, for the same reason as in `check_logical`.
         let span = Span {
             start: left.span.start,
             end: right.span.end,
@@ -2980,41 +3540,60 @@ impl TypeChecker {
         let left_type = self.check_expr(left);
         let right_type = self.check_expr(right);
 
-        // Two booleans is a comparison with an obvious answer, so it is allowed.
-        // It was not, and `if f == false` was a type error: "requires two Int
-        // operands or two text operands, got Bool and Bool". One line of
-        // `tests/test_booleans.ax`, and the whole program did not compile.
-        //
-        // It needs no representation work. A `true` is already `i32.const 1` and
-        // a `false` is `i32.const 0`, so this is `i32.eq` on the stack the
-        // compiler already produces. See RFC 0005.
-        //
-        // Two records stays rejected, and the reason is the one that has applied
-        // to every type check here: a record is an address, so `a == b` would
-        // answer "is this the same block" while a reader would take it for "do
-        // these have equal fields".
-        //
-        // Same tolerance for an unknown operand as the ordering operators use.
-        if (left_type == Type::Int && right_type == Type::Int)
+        if left_type == Type::Unknown || right_type == Type::Unknown {
+            Type::Bool
+        } else if left_type == Type::U64 && right_type == Type::U64 {
+            if self.abi_target != crate::abi::AbiTarget::V1 {
+                self.errors.push(
+                    CompileError::type_error(
+                        "U64 comparisons require ABI v1 U64 execution support",
+                        self.file.clone(),
+                        span.start.line,
+                        span.start.column,
+                    )
+                    .with_code("AX-TYP-0202")
+                    .with_stage(crate::error::DiagnosticStage::TypeChecking)
+                    .help("Select ABI v1 explicitly for supported U64 comparisons."),
+                );
+            }
+            Type::Bool
+        } else if (left_type == Type::U64 || right_type == Type::U64)
+            && is_numeric(&left_type)
+            && is_numeric(&right_type)
+        {
+            if self.abi_target == crate::abi::AbiTarget::V1 {
+                self.errors.push(
+                    CompileError::type_error(
+                        &format!(
+                            "mixed numeric operands in '{}' comparison involving U64 are not supported (got {} and {})",
+                            operator,
+                            Self::type_to_readable_name(&left_type),
+                            Self::type_to_readable_name(&right_type)
+                        ),
+                        self.file.clone(),
+                        span.start.line,
+                        span.start.column,
+                    )
+                    .with_code("AX-TYP-0201")
+                    .with_stage(crate::error::DiagnosticStage::TypeChecking)
+                    .help("Use the same numeric type on both sides. Explicit numeric conversions are not implemented yet."),
+                );
+            }
+            Type::Bool
+        } else if (left_type == Type::Int && right_type == Type::Int)
             || (left_type == Type::Bool && right_type == Type::Bool)
             || (left_type == Type::Address && right_type == Type::Address)
-            || ((left_type == Type::Address && right_type == Type::Int)
-                || (left_type == Type::Int && right_type == Type::Address))
             || (left_type == Type::Bytes32 && right_type == Type::Bytes32)
-            || ((left_type == Type::Bytes32 && right_type == Type::Int)
-                || (left_type == Type::Int && right_type == Type::Bytes32))
-            || ((left_type == Type::Bytes32 && right_type.is_text())
-                || (left_type.is_text() && right_type == Type::Bytes32))
-            || (is_numeric(&left_type) && is_numeric(&right_type))
+            || (left_type == Type::U256 && right_type == Type::U256)
+            || ((left_type == Type::Int && right_type == Type::U256)
+                || (left_type == Type::U256 && right_type == Type::Int))
             || (left_type.is_text() && right_type.is_text())
-            || left_type == Type::Unknown
-            || right_type == Type::Unknown
         {
             Type::Bool
         } else {
             self.errors.push(CompileError::type_error(
                 &format!(
-                    "'{}' requires two Int, Bool, Address or text operands, got {} and {}",
+                    "'{}' requires compatible Int, Bool, Address, Bytes32, U64, U256, or text operands, got {} and {}",
                     operator,
                     Self::type_to_readable_name(&left_type),
                     Self::type_to_readable_name(&right_type)
@@ -3043,9 +3622,15 @@ impl TypeChecker {
             .iter()
             .map(|(name, sig)| (name.clone(), sig.return_type.clone()))
             .collect();
+        let function_params = self
+            .functions
+            .iter()
+            .map(|(name, sig)| (name.clone(), sig.params.clone()))
+            .collect();
         TypeEnv {
             scopes: self.scopes.clone(),
             function_returns,
+            function_params,
             records: self.records.clone(),
         }
     }
@@ -3063,6 +3648,8 @@ pub struct TypeEnv {
     pub scopes: HashMap<String, HashMap<String, Type>>,
     /// Declared or inferred return type of each function.
     pub function_returns: HashMap<String, Type>,
+    /// Declared or inferred parameter types of each function (ordered).
+    pub function_params: HashMap<String, Vec<Type>>,
     /// Every declared record's fields, in declaration order.
     ///
     /// Lowering needs this to turn a field *name* into the offset it was
@@ -3178,6 +3765,7 @@ pub fn infer_type_in(env: &TypeEnv, function: Option<&str>, expr: &Expr) -> Type
         // the `Field` arm records.
         ExprKind::Neg(_) => Type::Int,
         ExprKind::Number(_) => Type::Int,
+        ExprKind::U64(_) => Type::U64,
         ExprKind::Float(_) => Type::Float,
         ExprKind::Bool(_) => Type::Bool,
         ExprKind::String(_) => Type::String,
@@ -3339,6 +3927,7 @@ fn collect_called_names<'a>(stmts: &'a [Stmt], out: &mut HashSet<&'a str>) {
 fn collect_called_names_in_expr<'a>(expr: &'a Expr, out: &mut HashSet<&'a str>) {
     match &expr.kind {
         ExprKind::Number(_)
+        | ExprKind::U64(_)
         | ExprKind::Float(_)
         | ExprKind::Bool(_)
         | ExprKind::String(_)
@@ -3519,6 +4108,7 @@ fn collect_let_bindings_into(stmts: &[Stmt], out: &mut Vec<(String, LetBinding)>
                     out.push((name.clone(), LetBinding::Name(other.clone())))
                 }
                 ExprKind::Number(_) => out.push((name.clone(), LetBinding::Literal(Type::Int))),
+                ExprKind::U64(_) => out.push((name.clone(), LetBinding::Literal(Type::U64))),
                 ExprKind::String(_) => out.push((name.clone(), LetBinding::Literal(Type::String))),
                 ExprKind::Float(_) => out.push((name.clone(), LetBinding::Literal(Type::Float))),
                 ExprKind::Bool(_) => out.push((name.clone(), LetBinding::Literal(Type::Bool))),
@@ -3542,6 +4132,7 @@ fn literal_element_type(items: &[Expr], locals: &HashMap<String, Type>) -> Type 
     for item in items {
         let item_type = match &item.kind {
             ExprKind::Number(_) => Type::Int,
+            ExprKind::U64(_) => Type::U64,
             ExprKind::String(_) => Type::String,
             ExprKind::Float(_) => Type::Float,
             ExprKind::Bool(_) => Type::Bool,
@@ -3619,8 +4210,6 @@ fn types_agree(value: &Type, declared: &Type) -> bool {
         (Type::Int, Type::U64) | (Type::U64, Type::Int) => true,
         (Type::Int, Type::Address) | (Type::Address, Type::Int) => true,
         (Type::Int, Type::Bytes32) | (Type::Bytes32, Type::Int) => true,
-        (Type::String, Type::Bytes32) | (Type::Bytes32, Type::String) => true,
-        (Type::Int, Type::Map) | (Type::Map, Type::Int) => true,
         _ => false,
     }
 }

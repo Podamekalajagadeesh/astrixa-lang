@@ -5,15 +5,15 @@
 //! Keeping one definition also means a stage cannot be silently skipped by one
 //! caller and applied by another.
 
-use crate::codegen::wasm::generate_wasm_module;
+use crate::abi::CompileOptions;
+use crate::codegen::abi_marker;
 use crate::error::CompileError;
 use crate::lexer::Lexer;
 use crate::loader::ModuleLoader;
-use crate::lowering::lower_with_types;
+use crate::lowering::lower_with_types_and_options;
 use crate::opt::optimize_module;
 use crate::parser::Parser;
 use crate::typechecker::TypeChecker;
-
 
 /// A failed compilation. Parse failures are a single error; type failures are
 /// a batch, because the checker reports every problem it finds.
@@ -21,12 +21,19 @@ use crate::typechecker::TypeChecker;
 pub enum CompileError_ {
     Parse(CompileError),
     Type(Vec<CompileError>),
+    /// Lowering-stage structured diagnostic (e.g. ABI/backend gating). Preserves
+    /// the original CompileError (kind/code/stage/span/help) unchanged.
+    Lowering(CompileError),
+    /// Codegen-stage structured diagnostic.
+    Codegen(CompileError),
 }
 
 impl std::fmt::Display for CompileError_ {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            CompileError_::Parse(e) => write!(f, "{e}"),
+            CompileError_::Parse(e) | CompileError_::Lowering(e) | CompileError_::Codegen(e) => {
+                write!(f, "{e}")
+            }
             CompileError_::Type(errors) => {
                 // Grouped, so twelve copies of two messages read as two errors
                 // with the lines named rather than as twelve lines of output.
@@ -63,6 +70,16 @@ pub fn compile_to_wat(source: &str, file: Option<&str>) -> Result<String, Compil
     Ok(wat)
 }
 
+/// Same as [`compile_to_wat`] with explicit compile options (ABI target selection).
+pub fn compile_to_wat_with_options(
+    source: &str,
+    file: Option<&str>,
+    options: CompileOptions,
+) -> Result<String, CompileError_> {
+    let (wat, _) = compile_to_wat_with_search_paths_and_options(source, file, &[], options)?;
+    Ok(wat)
+}
+
 #[derive(Debug, Clone)]
 pub struct ContractAbi {
     pub name: String,
@@ -71,7 +88,11 @@ pub struct ContractAbi {
     pub events: Vec<AbiEvent>,
 }
 #[derive(Debug, Clone)]
-pub struct AbiField { pub name: String, pub ty: String, pub slot: Option<usize> }
+pub struct AbiField {
+    pub name: String,
+    pub ty: String,
+    pub slot: Option<usize>,
+}
 #[derive(Debug, Clone)]
 pub struct AbiMethod {
     pub name: String,
@@ -92,27 +113,74 @@ pub struct AbiEvent {
 
 impl ContractAbi {
     pub fn to_json(&self) -> String {
-        fn esc(s: &str) -> String { s.replace('\\', "\\\\").replace('"', "\\\"") }
-        let state = self.state.iter().map(|f| {
-            let slot = f.slot.map(|n| format!(",\"slot\":{}", n)).unwrap_or_default();
-            format!("{{\"name\":\"{}\",\"type\":\"{}\"{} }}", esc(&f.name), esc(&f.ty), slot)
-        }).collect::<Vec<_>>().join(",");
+        fn esc(s: &str) -> String {
+            s.replace('\\', "\\\\").replace('"', "\\\"")
+        }
+        let state = self
+            .state
+            .iter()
+            .map(|f| {
+                let slot = f
+                    .slot
+                    .map(|n| format!(",\"slot\":{}", n))
+                    .unwrap_or_default();
+                format!(
+                    "{{\"name\":\"{}\",\"type\":\"{}\"{} }}",
+                    esc(&f.name),
+                    esc(&f.ty),
+                    slot
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
         let methods = self.methods.iter().map(|m| {
             let params = m.params.iter().map(|f| format!("{{\"name\":\"{}\",\"type\":\"{}\"}}", esc(&f.name), esc(&f.ty))).collect::<Vec<_>>().join(",");
             let ret = m.returns.as_ref().map(|r| format!(",\"returns\":\"{}\"", esc(r))).unwrap_or_default();
             let exp = if m.exported { ",\"exported\":true" } else { "" };
             format!("{{\"name\":\"{}\",\"wasm\":\"{}\",\"signature\":\"{}\",\"selector\":\"{}\",\"params\":[{}]{}{} }}", esc(&m.name), esc(&m.wasm_name), esc(&m.signature), esc(&m.selector), params, ret, exp)
         }).collect::<Vec<_>>().join(",");
-        let events = self.events.iter().map(|e| {
-            let fields = e.fields.iter().map(|f| format!("{{\"name\":\"{}\",\"type\":\"{}\"}}", esc(&f.name), esc(&f.ty))).collect::<Vec<_>>().join(",");
-            format!("{{\"name\":\"{}\",\"signature\":\"{}\",\"selector\":\"{}\",\"fields\":[{}]}}", esc(&e.name), esc(&e.signature), esc(&e.selector), fields)
-        }).collect::<Vec<_>>().join(",");
-        format!("{{\"name\":\"{}\",\"state\":[{}],\"methods\":[{}],\"events\":[{}]}}", esc(&self.name), state, methods, events)
+        let events = self
+            .events
+            .iter()
+            .map(|e| {
+                let fields = e
+                    .fields
+                    .iter()
+                    .map(|f| {
+                        format!(
+                            "{{\"name\":\"{}\",\"type\":\"{}\"}}",
+                            esc(&f.name),
+                            esc(&f.ty)
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",");
+                format!(
+                    "{{\"name\":\"{}\",\"signature\":\"{}\",\"selector\":\"{}\",\"fields\":[{}]}}",
+                    esc(&e.name),
+                    esc(&e.signature),
+                    esc(&e.selector),
+                    fields
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        format!(
+            "{{\"name\":\"{}\",\"state\":[{}],\"methods\":[{}],\"events\":[{}]}}",
+            esc(&self.name),
+            state,
+            methods,
+            events
+        )
     }
 }
 
 pub fn abis_to_json(abis: &[ContractAbi]) -> String {
-    let inner = abis.iter().map(|a| a.to_json()).collect::<Vec<_>>().join(",");
+    let inner = abis
+        .iter()
+        .map(|a| a.to_json())
+        .collect::<Vec<_>>()
+        .join(",");
     format!("[{}]", inner)
 }
 
@@ -121,7 +189,11 @@ fn type_name(t: &crate::types::Type) -> String {
 }
 
 fn abi_signature(name: &str, params: &[AbiField]) -> String {
-    let tys = params.iter().map(|p| p.ty.as_str()).collect::<Vec<_>>().join(",");
+    let tys = params
+        .iter()
+        .map(|p| p.ty.as_str())
+        .collect::<Vec<_>>()
+        .join(",");
     format!("{}({})", name, tys)
 }
 
@@ -138,36 +210,156 @@ fn selector_hex(sig: &str) -> String {
 /// Extract a minimal ABI from desugared contract declarations.
 pub fn extract_contract_abis(program: &[crate::ast::Stmt]) -> Vec<ContractAbi> {
     use crate::ast::StmtKind;
-    let mut contracts: std::collections::BTreeMap<String, ContractAbi> = std::collections::BTreeMap::new();
+    let mut contracts: std::collections::BTreeMap<String, ContractAbi> =
+        std::collections::BTreeMap::new();
     for stmt in program {
         if let StmtKind::Struct { name, fields } = &stmt.kind {
             if let Some(base) = name.strip_suffix("__State") {
-                contracts.entry(base.to_string()).or_insert(ContractAbi { name: base.to_string(), state: vec![], methods: vec![], events: vec![] }).state =
-                    fields.iter().enumerate().map(|(i,(n,t))| AbiField { name: n.clone(), ty: type_name(t), slot: Some(i) }).collect();
+                contracts
+                    .entry(base.to_string())
+                    .or_insert(ContractAbi {
+                        name: base.to_string(),
+                        state: vec![],
+                        methods: vec![],
+                        events: vec![],
+                    })
+                    .state = fields
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (n, t))| AbiField {
+                        name: n.clone(),
+                        ty: type_name(t),
+                        slot: Some(i),
+                    })
+                    .collect();
             } else if let Some((contract, ev)) = name.split_once("__Event__") {
-                let abi = contracts.entry(contract.to_string()).or_insert(ContractAbi { name: contract.to_string(), state: vec![], methods: vec![], events: vec![] });
-                let fields = fields.iter().map(|(n,t)| AbiField { name: n.clone(), ty: type_name(t), slot: None }).collect::<Vec<_>>();
+                let abi = contracts
+                    .entry(contract.to_string())
+                    .or_insert(ContractAbi {
+                        name: contract.to_string(),
+                        state: vec![],
+                        methods: vec![],
+                        events: vec![],
+                    });
+                let fields = fields
+                    .iter()
+                    .map(|(n, t)| AbiField {
+                        name: n.clone(),
+                        ty: type_name(t),
+                        slot: None,
+                    })
+                    .collect::<Vec<_>>();
                 let signature = abi_signature(ev, &fields);
                 let selector = selector_hex(&signature);
-                abi.events.push(AbiEvent { name: ev.to_string(), fields, signature, selector });
+                abi.events.push(AbiEvent {
+                    name: ev.to_string(),
+                    fields,
+                    signature,
+                    selector,
+                });
             }
         }
     }
     for stmt in program {
-        if let StmtKind::Function { name, params, return_type, exported, .. } = &stmt.kind {
+        if let StmtKind::Function {
+            name,
+            params,
+            return_type,
+            exported,
+            ..
+        } = &stmt.kind
+        {
             if let Some((contract, method)) = name.split_once("__") {
-                if method == "State" || method.contains("__Event__") { continue; }
+                if method == "State" || method.contains("__Event__") {
+                    continue;
+                }
                 if let Some(abi) = contracts.get_mut(contract) {
                     // skip injected context params (state,msg_sender,msg_value,tx_origin,tx_gas_price,block_number,block_timestamp,block_coinbase)
-                    let user_params = params.iter().skip(8).map(|p| AbiField { name: p.name.clone(), ty: p.ty.as_ref().map(type_name).unwrap_or_else(|| "unknown".into()), slot: None }).collect::<Vec<_>>();
+                    let user_params = params
+                        .iter()
+                        .skip(8)
+                        .map(|p| AbiField {
+                            name: p.name.clone(),
+                            ty: p
+                                .ty
+                                .as_ref()
+                                .map(type_name)
+                                .unwrap_or_else(|| "unknown".into()),
+                            slot: None,
+                        })
+                        .collect::<Vec<_>>();
                     let signature = abi_signature(method, &user_params);
                     let selector = selector_hex(&signature);
-                    abi.methods.push(AbiMethod { name: method.to_string(), wasm_name: name.clone(), params: user_params, returns: return_type.as_ref().map(type_name), exported: *exported, signature, selector });
+                    abi.methods.push(AbiMethod {
+                        name: method.to_string(),
+                        wasm_name: name.clone(),
+                        params: user_params,
+                        returns: return_type.as_ref().map(type_name),
+                        exported: *exported,
+                        signature,
+                        selector,
+                    });
                 }
             }
         }
     }
     contracts.into_values().collect()
+}
+
+/// Assemble WAT to WASM bytes and append ABI marker for ABI v1 targets only.
+/// ABI v0 returns assembled bytes with no marker.
+pub fn assemble_wasm_bytes(wat: &str, options: CompileOptions) -> Result<Vec<u8>, CompileError_> {
+    let bytes = wat::parse_str(wat).map_err(|e| {
+        CompileError_::Codegen(
+            CompileError::new(
+                crate::error::ErrorKind::Other,
+                &format!("WAT assembly failed: {e}"),
+                None,
+                0,
+                0,
+            )
+            .with_code("AX-CG-0100")
+            .with_stage(crate::error::DiagnosticStage::Codegen),
+        )
+    })?;
+    match abi_marker::profile_for_target(options.abi_target) {
+        Ok(None) => Ok(bytes),
+        Ok(Some(profile)) => abi_marker::append_abi_v1_marker(bytes, &profile).map_err(|e| {
+            CompileError_::Codegen(
+                CompileError::new(
+                    crate::error::ErrorKind::Other,
+                    &format!("ABI v1 marker encoding failed: {e}"),
+                    None,
+                    0,
+                    0,
+                )
+                .with_code("AX-CG-0101")
+                .with_stage(crate::error::DiagnosticStage::Codegen),
+            )
+        }),
+        Err(e) => Err(CompileError_::Codegen(
+            CompileError::new(
+                crate::error::ErrorKind::Other,
+                &format!("ABI v1 marker profile selection failed: {e}"),
+                None,
+                0,
+                0,
+            )
+            .with_code("AX-CG-0101")
+            .with_stage(crate::error::DiagnosticStage::Codegen),
+        )),
+    }
+}
+
+/// Compile source to WAT and assembled WASM bytes (ABI marker appended for ABI v1 only).
+pub fn compile_to_wasm_bytes_with_options(
+    source: &str,
+    file: Option<&str>,
+    options: CompileOptions,
+) -> Result<(String, Vec<u8>), CompileError_> {
+    let wat = compile_to_wat_with_options(source, file, options)?;
+    let bytes = assemble_wasm_bytes(&wat, options)?;
+    Ok((wat, bytes))
 }
 
 /// As [`compile_to_wat`], and also report where each imported module was found.
@@ -180,7 +372,26 @@ pub fn compile_to_wat_with_search_paths(
     file: Option<&str>,
     extra_search_paths: &[std::path::PathBuf],
 ) -> Result<(String, Vec<String>), CompileError_> {
-    let (wat, imported, _) = compile_to_wat_abis_with_search_paths(source, file, extra_search_paths)?;
+    compile_to_wat_with_search_paths_and_options(
+        source,
+        file,
+        extra_search_paths,
+        CompileOptions::default(),
+    )
+}
+
+pub fn compile_to_wat_with_search_paths_and_options(
+    source: &str,
+    file: Option<&str>,
+    extra_search_paths: &[std::path::PathBuf],
+    options: CompileOptions,
+) -> Result<(String, Vec<String>), CompileError_> {
+    let (wat, imported, _) = compile_to_wat_abis_with_search_paths_and_options(
+        source,
+        file,
+        extra_search_paths,
+        options,
+    )?;
     Ok((wat, imported))
 }
 
@@ -188,7 +399,16 @@ pub fn compile_to_wat_and_abis(
     source: &str,
     file: Option<&str>,
 ) -> Result<(String, Vec<ContractAbi>), CompileError_> {
-    let (wat, _, abis) = compile_to_wat_abis_with_search_paths(source, file, &[])?;
+    compile_to_wat_and_abis_with_options(source, file, CompileOptions::default())
+}
+
+pub fn compile_to_wat_and_abis_with_options(
+    source: &str,
+    file: Option<&str>,
+    options: CompileOptions,
+) -> Result<(String, Vec<ContractAbi>), CompileError_> {
+    let (wat, _, abis) =
+        compile_to_wat_abis_with_search_paths_and_options(source, file, &[], options)?;
     Ok((wat, abis))
 }
 
@@ -196,6 +416,20 @@ pub fn compile_to_wat_abis_with_search_paths(
     source: &str,
     file: Option<&str>,
     extra_search_paths: &[std::path::PathBuf],
+) -> Result<(String, Vec<String>, Vec<ContractAbi>), CompileError_> {
+    compile_to_wat_abis_with_search_paths_and_options(
+        source,
+        file,
+        extra_search_paths,
+        CompileOptions::default(),
+    )
+}
+
+pub fn compile_to_wat_abis_with_search_paths_and_options(
+    source: &str,
+    file: Option<&str>,
+    extra_search_paths: &[std::path::PathBuf],
+    options: CompileOptions,
 ) -> Result<(String, Vec<String>, Vec<ContractAbi>), CompileError_> {
     let lexer = Lexer::new(source);
     let mut parser = Parser::new(lexer, file.map(|f| f.to_string()));
@@ -260,7 +494,8 @@ pub fn compile_to_wat_abis_with_search_paths(
     program.extend(ast.iter().cloned());
     let abis = extract_contract_abis(&program);
 
-    let mut checker = TypeChecker::new(file.map(|f| f.to_string()));
+    let mut checker =
+        TypeChecker::new_with_abi_target(file.map(|f| f.to_string()), options.abi_target);
     checker.set_private_imports(imports.private);
     if let Err(errors) = checker.check(&program) {
         return Err(CompileError_::Type(errors));
@@ -268,7 +503,10 @@ pub fn compile_to_wat_abis_with_search_paths(
 
     // The symbol table lets lowering choose between the string and integer
     // host imports for `print`/`println`.
-    let ir = lower_with_types(&program, checker.type_env());
+    let ir = lower_with_types_and_options(&program, checker.type_env(), options)
+        .map_err(CompileError_::Lowering)?;
     let optimized = optimize_module(&ir);
-    Ok((generate_wasm_module(&optimized), imported_files, abis))
+    let wat = crate::codegen::wasm::generate_wasm_module_with_options_result(&optimized, options)
+        .map_err(CompileError_::Codegen)?;
+    Ok((wat, imported_files, abis))
 }

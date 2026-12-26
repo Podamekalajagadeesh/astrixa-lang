@@ -35,6 +35,12 @@ fn rejections(source: &str) -> Vec<String> {
         CompileError_::Parse(error) => {
             panic!("the fixture should parse, not fail to parse: {error}")
         }
+        CompileError_::Lowering(error) => {
+            panic!("the fixture should parse, not fail lowering: {error}")
+        }
+        CompileError_::Codegen(error) => {
+            panic!("the fixture should parse/lower, not fail codegen: {error}")
+        }
     }
 }
 

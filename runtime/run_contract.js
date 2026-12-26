@@ -14,6 +14,8 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 
+const { validateWasmBytes, AbiValidationError } = require("./abi_validation");
+
 let memoryInstance = null;
 let moduleAlloc = null;
 function cStringBytes(ptr) {
@@ -148,37 +150,19 @@ function ensureCompiled(input) {
   return input.replace(/\.ax$/, ".wat");
 }
 
-async function runOne(input, methodSpec, args, statePath, abiPath, ctx, flags, quietOverride) {
-  const quiet = quietOverride ?? (flags.quiet === "true");
-  let bytes;
-  const inputPath = ensureCompiled(input);
-  const abi = loadAbi(abiPath);
-  const [contractNameMaybe, methodNameMaybe] = methodSpec.includes(".") ? methodSpec.split(".", 2) : [abi?.[0]?.name, methodSpec];
-  const found = findMethod(abi, contractNameMaybe, methodNameMaybe) || { contract: abi?.[0], method: null };
-  const contract = found.contract;
-  const method = found.method;
-  if (!method && abi) {
-    const names = (contract?.methods || []).map(m => m.name || m.wasm_name || m.wasm);
-    throw new Error(`Method not found: ${methodSpec}` + (names.length ? ` (available: ${names.join(", ")})` : ""));
-  }
-  if (method && Array.isArray(method.params) && args.length !== method.params.length) {
-    throw new Error(`Argument count mismatch for ${method.name}: expected ${method.params.length}, got ${args.length}`);
-  }
-  const wasmName = method?.wasm || method?.wasm_name || ((contract && methodNameMaybe && !methodNameMaybe.startsWith("0x") && !methodNameMaybe.includes("(") && !methodNameMaybe.includes("__")) ? `${contract.name}__${methodNameMaybe}` : methodSpec);
+function buildImportObject(ctx = {}) {
+  const {
+    charge = (n) => {
+      const next = ((global.__ax_gas_left | 0) - (n | 0)) | 0;
+      global.__ax_gas_left = next;
+      if (next < 0) throw new Error("out of gas");
+    },
+    events = [],
+    contract = null,
+    quiet = true,
+  } = ctx;
 
-  const persisted = flags.__stateObj ?? (statePath && fs.existsSync(statePath) ? JSON.parse(fs.readFileSync(statePath, "utf8")) : {});
-  global.__ax_storage = new Map(Object.entries(persisted.storage || {}));
-  global.__ax_storage_maps = new Map();
-  global.__ax_gas_left = (ctx.gas_left ?? 1000000) | 0;
-  const gasStart = global.__ax_gas_left | 0;
-  const events = [];
-  const charge = (n) => {
-    const next = ((global.__ax_gas_left | 0) - (n | 0)) | 0;
-    global.__ax_gas_left = next;
-    if (next < 0) throw new Error("out of gas");
-  };
-
-  const importObject = {
+  return {
     env: {
       print_int(n){ console.log(n); }, println_int(n){ console.log(n); },
       print_text(ptr){ console.log(cString(ptr)); }, println_text(ptr){ console.log(cString(ptr)); },
@@ -220,15 +204,52 @@ async function runOne(input, methodSpec, args, statePath, abiPath, ctx, flags, q
       ai_ask(){ return allocHostString("{}"); }, ai_generate(){ return allocHostString(""); }, ai_classify(){ return allocHostString("unknown"); }, ai_embed(){ return allocHostString("[]"); },
     }
   };
+}
+
+async function runOne(input, methodSpec, args, statePath, abiPath, ctx, flags, quietOverride) {
+  const quiet = quietOverride ?? (flags.quiet === "true");
+  let bytes;
+  const inputPath = ensureCompiled(input);
+  const abi = loadAbi(abiPath);
+  const [contractNameMaybe, methodNameMaybe] = methodSpec.includes(".") ? methodSpec.split(".", 2) : [abi?.[0]?.name, methodSpec];
+  const found = findMethod(abi, contractNameMaybe, methodNameMaybe) || { contract: abi?.[0], method: null };
+  const contract = found.contract;
+  const method = found.method;
+  if (!method && abi) {
+    const names = (contract?.methods || []).map(m => m.name || m.wasm_name || m.wasm);
+    throw new Error(`Method not found: ${methodSpec}` + (names.length ? ` (available: ${names.join(", ")})` : ""));
+  }
+  if (method && Array.isArray(method.params) && args.length !== method.params.length) {
+    throw new Error(`Argument count mismatch for ${method.name}: expected ${method.params.length}, got ${args.length}`);
+  }
+  const wasmName = method?.wasm || method?.wasm_name || ((contract && methodNameMaybe && !methodNameMaybe.startsWith("0x") && !methodNameMaybe.includes("(") && !methodNameMaybe.includes("__")) ? `${contract.name}__${methodNameMaybe}` : methodSpec);
+
+  const persisted = flags.__stateObj ?? (statePath && fs.existsSync(statePath) ? JSON.parse(fs.readFileSync(statePath, "utf8")) : {});
+  global.__ax_storage = new Map(Object.entries(persisted.storage || {}));
+  global.__ax_storage_maps = new Map();
+  global.__ax_gas_left = (ctx.gas_left ?? 1000000) | 0;
+  const gasStart = global.__ax_gas_left | 0;
+  const events = [];
+  const charge = (n) => {
+    const next = ((global.__ax_gas_left | 0) - (n | 0)) | 0;
+    global.__ax_gas_left = next;
+    if (next < 0) throw new Error("out of gas");
+  };
 
   if (inputPath.endsWith(".wat")) {
-    let wabt; try { wabt = require("wabt"); } catch { console.error("Install wabt to run .wat (npm i wabt) or compile to .wasm"); process.exit(1); }
+    let wabt; try { wabt = require("wabt"); } catch { throw new Error("Install wabt to run .wat (npm i wabt) or compile to .wasm"); }
     const wabtMod = await wabt();
     const parsed = wabtMod.parseWat(inputPath, fs.readFileSync(inputPath, "utf8"));
-    bytes = parsed.toBinary({}).buffer;
+    const binary = parsed.toBinary({ write_debug_names: false, log: false });
+    bytes = Buffer.from(binary.buffer);
   } else {
     bytes = fs.readFileSync(inputPath);
   }
+
+  // ABI/structural validation before instantiation (contract runner is ABI v0-only).
+  validateWasmBytes(new Uint8Array(bytes), { runtimeKind: 'contract' });
+
+  const importObject = buildImportObject({ charge, events, contract, quiet });
   const { instance } = await WebAssembly.instantiate(bytes, importObject);
   memoryInstance = instance;
   moduleAlloc = instance.exports.__alloc;
@@ -394,8 +415,14 @@ async function main() {
   if (!receipt.ok) process.exit(1);
 }
 
-main().catch((e) => {
-  const msg = e && e.message ? e.message : String(e);
-  console.error(JSON.stringify({ ok: false, error: msg }));
-  process.exit(1);
-});
+if (require.main === module) {
+  main().catch((e) => {
+    const msg = e && e.message ? e.message : String(e);
+    console.error(JSON.stringify({ ok: false, error: msg }));
+    process.exit(1);
+  });
+}
+
+// Minimal testability seam (M1-C Phase 3): exposes actual runtime env without
+// changing CLI behavior.
+module.exports = { buildImportObject };

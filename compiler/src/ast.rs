@@ -73,6 +73,8 @@ impl Expr {
 #[derive(Debug, Clone)]
 pub enum ExprKind {
     Number(i64),
+    /// Unsigned 64-bit integer literal (`...u64`). Lossless; not representable via `Number(i64)`.
+    U64(u64),
     Float(f64),
     Bool(bool),
     String(String),

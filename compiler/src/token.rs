@@ -23,6 +23,12 @@ pub enum Token {
 
     Identifier(String),
     Number(i64),
+    /// Unsigned 64-bit integer literal written with `u64` suffix (e.g. `1u64`, `0xffu64`).
+    /// Kept separate from `Number(i64)` so existing Int/i32 behavior is unchanged and the
+    /// full U64 range is represented losslessly.
+    U64(u64),
+    /// Invalid numeric literal (overflow/malformed suffix). Carries a diagnostic message.
+    InvalidNumber(String),
     Float(f64),
     String(String),
 
@@ -89,6 +95,8 @@ impl Token {
         match self {
             Token::Identifier(name) => name.clone(),
             Token::Number(n) => n.to_string(),
+            Token::U64(n) => format!("{n}u64"),
+            Token::InvalidNumber(s) => s.clone(),
             Token::Float(f) => f.to_string(),
             Token::String(s) => format!("\"{s}\""),
             Token::Unknown(ch) => ch.to_string(),

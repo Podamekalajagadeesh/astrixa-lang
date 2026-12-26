@@ -395,6 +395,12 @@ fn instantiate(
         (end - ptr as usize) as i32
     },);
 
+    // Loop lowering emits a per-iteration gas meter (`env.gas_charge(i32)`).
+    // These execution tests assert program output/memory/termination behavior,
+    // not gas accounting, so a no-op test-only stub is sufficient and does not
+    // affect existing assertions.
+    wrap!(linker, "gas_charge", |_amount: i32| {});
+
     // Text equality, as codegen declares it since RFC 0009: two pointers to
     // NUL-terminated strings, rather than four values as two `(ptr, len)` pairs.
     // The `a_len != b_len` short-circuit went with the lengths - finding the end of

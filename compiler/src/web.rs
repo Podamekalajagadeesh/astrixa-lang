@@ -20,10 +20,7 @@ use wasm_bindgen::prelude::*;
 #[wasm_bindgen]
 pub fn compile(source: &str) -> Result<Vec<u8>, JsValue> {
     let wat = compile_wat_text(source)?;
-
-    // `wat` both assembles and validates, so a module that comes back is one a
-    // runtime will accept.
-    wat::parse_str(&wat)
+    crate::pipeline::assemble_wasm_bytes(&wat, crate::abi::CompileOptions::v0())
         .map_err(|e| JsValue::from_str(&format!("generated module is invalid: {e}")))
 }
 

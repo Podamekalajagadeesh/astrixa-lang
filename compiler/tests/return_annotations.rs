@@ -205,6 +205,12 @@ fn no_return_annotation_in_the_repository_fails_to_parse() {
         let message = match compile_to_wat(&source, None) {
             Ok(_) => continue,
             Err(CompileError_::Parse(error)) => error.message,
+            Err(CompileError_::Lowering(error)) => {
+                panic!("expected parse error, got lowering: {error}")
+            }
+            Err(CompileError_::Codegen(error)) => {
+                panic!("expected parse error, got codegen: {error}")
+            }
             // A type error means it parsed, which is the point.
             Err(CompileError_::Type(_)) => continue,
         };
@@ -317,6 +323,8 @@ fn type_errors(source: &str) -> Vec<String> {
                 error.message
             )
         }
+        Err(CompileError_::Lowering(error)) => panic!("unexpected lowering error: {error}"),
+        Err(CompileError_::Codegen(error)) => panic!("unexpected codegen error: {error}"),
     }
 }
 

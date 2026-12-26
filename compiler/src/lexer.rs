@@ -282,7 +282,7 @@ impl Lexer {
         let start = self.position;
         let mut is_float = false;
 
-        // Hex integer literal: 0xFF
+        // Hex integer literal: 0xFF / 0xFFu64
         if self.position + 2 < self.input.len()
             && self.input[self.position] == '0'
             && (self.input[self.position + 1] == 'x' || self.input[self.position + 1] == 'X')
@@ -290,11 +290,42 @@ impl Lexer {
         {
             self.advance(); // 0
             self.advance(); // x/X
-            while self.position < self.input.len() && self.input[self.position].is_ascii_hexdigit() {
+            while self.position < self.input.len() && self.input[self.position].is_ascii_hexdigit()
+            {
                 self.advance();
             }
-            let text: String = self.input[start + 2..self.position].iter().collect();
-            return match i64::from_str_radix(&text, 16) {
+            let digits: String = self.input[start + 2..self.position].iter().collect();
+            if self.peek_u64_suffix() {
+                if self.u64_suffix_has_valid_boundary() {
+                    self.consume_u64_suffix();
+                    return match u64::from_str_radix(&digits, 16) {
+                        Ok(num) => Token::U64(num),
+                        Err(_) => {
+                            let raw: String = self.input[start..self.position].iter().collect();
+                            Token::InvalidNumber(format!(
+                                "hex U64 literal '{}' overflows u64 (max 0xffffffffffffffff)",
+                                raw
+                            ))
+                        }
+                    };
+                }
+                // malformed suffix like 0xffu64x
+                let bad = self.consume_invalid_suffix_text();
+                let raw = format!("0x{}{}", digits, bad);
+                return Token::InvalidNumber(format!(
+                    "malformed u64 suffix in integer literal '{}'",
+                    raw
+                ));
+            }
+            if self.peek_u_suffix_start() {
+                let bad = self.consume_invalid_suffix_text();
+                let raw = format!("0x{}{}", digits, bad);
+                return Token::InvalidNumber(format!(
+                    "malformed integer suffix in literal '{}'",
+                    raw
+                ));
+            }
+            return match i64::from_str_radix(&digits, 16) {
                 Ok(num) => Token::Number(num),
                 Err(_) => Token::Identifier(self.input[start..self.position].iter().collect()),
             };
@@ -328,12 +359,78 @@ impl Lexer {
                 Token::Identifier(text)
             }
         } else {
+            if self.peek_u64_suffix() {
+                if self.u64_suffix_has_valid_boundary() {
+                    self.consume_u64_suffix();
+                    return match text.parse::<u64>() {
+                        Ok(num) => Token::U64(num),
+                        Err(_) => {
+                            let raw: String = self.input[start..self.position].iter().collect();
+                            Token::InvalidNumber(format!(
+                                "decimal U64 literal '{}' overflows u64 (max 18446744073709551615)",
+                                raw
+                            ))
+                        }
+                    };
+                }
+                let bad = self.consume_invalid_suffix_text();
+                let raw = format!("{}{}", text, bad);
+                return Token::InvalidNumber(format!(
+                    "malformed u64 suffix in integer literal '{}'",
+                    raw
+                ));
+            }
+            if self.peek_u_suffix_start() {
+                let bad = self.consume_invalid_suffix_text();
+                let raw = format!("{}{}", text, bad);
+                return Token::InvalidNumber(format!(
+                    "malformed integer suffix in literal '{}'",
+                    raw
+                ));
+            }
             if let Ok(num) = text.parse::<i64>() {
                 Token::Number(num)
             } else {
                 Token::Identifier(text)
             }
         }
+    }
+
+    fn peek_u64_suffix(&self) -> bool {
+        self.position + 3 <= self.input.len()
+            && self.input[self.position] == 'u'
+            && self.input[self.position + 1] == '6'
+            && self.input[self.position + 2] == '4'
+    }
+
+    fn u64_suffix_has_valid_boundary(&self) -> bool {
+        self.position + 3 == self.input.len() || {
+            let c = self.input[self.position + 3];
+            !(c.is_alphanumeric() || c == '_')
+        }
+    }
+
+    fn consume_u64_suffix(&mut self) {
+        self.advance(); // u
+        self.advance(); // 6
+        self.advance(); // 4
+    }
+
+    fn peek_u_suffix_start(&self) -> bool {
+        self.position < self.input.len() && self.input[self.position] == 'u'
+    }
+
+    fn consume_invalid_suffix_text(&mut self) -> String {
+        let start = self.position;
+        while self.position < self.input.len() {
+            let c = self.input[self.position];
+            if c.is_alphanumeric() || c == '_' {
+                self.advance();
+            } else {
+                break;
+            }
+        }
+        self.input[start..self.position].iter().collect()
     }
 
     fn read_string(&mut self) -> Token {

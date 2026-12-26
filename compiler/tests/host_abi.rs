@@ -13,10 +13,9 @@
 //! noticed the real one had moved.
 //!
 //! RFC 0009 moved text from `(ptr, len)` pairs to one pointer to NUL-terminated
-//! bytes, and every one of those arities changed with it. This file reads the
-//! four hosts as text and compares them to the declarations in
-//! `generate_import`, because that is the only check that fails while the diff
-//! is still open.
+//! bytes, and every one of those arities changed with it. This file compares
+//! each host's imports to the compiler's structured ABI registry, then
+//! instantiates generated modules against the imports they actually use.
 //!
 //! Reading the hosts as text is deliberate. A single shared table would have to
 //! live in the compiler and be threaded into a browser bundle *and* into a
@@ -25,18 +24,16 @@
 //! are small, their `env` object is unambiguous, and a parse that stops finding
 //! entries is a failure, not a silent pass.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
 
 /// The host ABI an ordinary program can rely on wherever it is run.
 ///
-/// These are the imports a `println` of either a string or a number needs, plus
-/// the ones every program reaches through a host-produced string. The CLI
-/// runner and the playground provide exactly this and nothing else: neither
-/// loads files, talks to a chain, nor reads the clock, and a program that needs
-/// more of the surface gets told which function it was missing rather than
-/// receiving a stub that invents an answer.
+/// These are the portable imports a `println` of either a string or a number
+/// needs, plus the ones reached through a host-produced string. The CLI runner
+/// provides exactly this set; the playground additionally exposes its
+/// experimental in-browser contract hooks.
 ///
 /// `exit` joined this set with RFC 0011 §5.1. It was already in the language —
 /// the registry has always called it `Core`, codegen has always emitted the
@@ -72,6 +69,17 @@ const NODE_RUNTIME_LEGACY: &[(&str, usize)] = &[("print", 1), ("println", 1)];
 /// about what an ungated runtime will do with a program it was handed.
 const FILESYSTEM: &[&str] = &["fs_read", "fs_write", "fs_delete"];
 
+/// Experimental contract hooks additionally exposed by the playground.
+const PLAYGROUND_CONTRACT_HOOKS: &[(&str, usize)] = &[
+    ("emit", 1),
+    ("gas_charge", 1),
+    ("gas_left", 0),
+    ("storage_get", 1),
+    ("storage_map_get", 2),
+    ("storage_map_set", 3),
+    ("storage_set", 2),
+];
+
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -79,76 +87,49 @@ fn repo_root() -> PathBuf {
         .to_path_buf()
 }
 
-/// Every `env` import `generate_import` can emit, with its parameter count.
-///
-/// Read out of the source rather than called: the function is private to the
-/// compiler crate, and a caller would have to know the names in advance - which
-/// is exactly the knowledge this file exists to supply.
-///
-/// The names come from the WAT the arm writes, not from the arm's own key. The
-/// key is the registry name - `ai.classify`, `fs.write` - and codegen translates
-/// it; comparing hosts against the keys would ask them to provide imports the
-/// compiler never emits.
+/// Every `env` import known to codegen, with its parameter count, from the
+/// canonical ABI declarations.
 fn codegen_imports() -> BTreeMap<String, usize> {
-    let path = repo_root().join("compiler/src/codegen/wasm.rs");
-    let source = fs::read_to_string(&path)
-        .unwrap_or_else(|e| panic!("{} should be readable: {e}", path.display()));
-
-    let start = source
-        .find("fn generate_import(")
-        .expect("codegen should declare generate_import");
-    let end = source[start..]
-        .find("fn generate_function")
-        .map(|offset| start + offset)
-        .expect("generate_import should be followed by generate_function");
-    let body = &source[start..end];
-
-    // `(import "env" "name"` as it is written inside a Rust string literal.
-    let marker = r#"(import \"env\" \""#;
-
     let mut imports = BTreeMap::new();
-    for line in body.lines() {
-        let Some(at) = line.find(marker) else {
-            continue;
-        };
-        let quoted = &line[at + marker.len()..];
-        let name: String = quoted
-            .chars()
-            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-            .collect();
-        // The `_ =>` arm builds its import from a `format!` placeholder, so the
-        // name it would contribute is `{}`. It is not a declaration of anything.
-        if name.is_empty() {
-            continue;
-        }
+    astrixa::stdlib::validate_metadata_consistency()
+        .unwrap_or_else(|e| panic!("compiler ABI metadata is inconsistent: {e}"));
+    for known in astrixa::stdlib::KNOWN_CODEGEN_IMPORTS {
+        assert_eq!(
+            known.decl.module, "env",
+            "{} is not an env import",
+            known.symbol
+        );
+        let name = known.decl.name.to_string();
         assert!(
-            imports.insert(name.clone(), param_count(line)).is_none(),
-            "`{name}` is declared twice with different signatures"
+            imports
+                .insert(name.clone(), known.decl.params.len())
+                .is_none(),
+            "`{name}` is declared more than once in the codegen ABI registry"
         );
     }
-
     assert!(
         !imports.is_empty(),
-        "no import declarations were found in {}",
-        path.display()
+        "the codegen ABI registry contains no imports"
     );
-
     imports
 }
 
-/// How many `(param …)` entries an arm's `(import …)` line declares.
-fn param_count(line: &str) -> usize {
-    match line.find("(param") {
-        // `input`, `time` and `web3_wallet` take no parameters at all.
-        None => 0,
-        Some(at) => {
-            let rest = &line[at + "(param".len()..];
-            let end = rest
-                .find(')')
-                .expect("(param must be closed on the same line");
-            rest[..end].split_whitespace().count()
+/// Function imports from a generated WASM module.
+fn wasm_imports(wasm: &[u8]) -> BTreeSet<String> {
+    let mut imports = BTreeSet::new();
+    for payload in wasmparser::Parser::new(0).parse_all(wasm) {
+        if let wasmparser::Payload::ImportSection(reader) =
+            payload.expect("generated wasm should have valid sections")
+        {
+            for import in reader.into_imports() {
+                let import = import.expect("generated wasm import should be valid");
+                if import.module == "env" {
+                    imports.insert(import.name.to_string());
+                }
+            }
         }
     }
+    imports
 }
 
 /// Every `env` entry a host registers, with its parameter count.
@@ -310,10 +291,14 @@ fn the_cli_runner_provides_the_core_host_abi() {
 #[test]
 fn the_playground_provides_the_core_host_abi() {
     let provided = host_imports("playground/index.html");
+    let mut expected = core();
+    for (name, arity) in PLAYGROUND_CONTRACT_HOOKS {
+        expected.insert(name.to_string(), *arity);
+    }
     assert_same_imports(
         "playground/index.html",
         &provided,
-        &core(),
+        &expected,
         &codegen_imports(),
     );
 }
@@ -366,8 +351,15 @@ macro_rules! abi_import {
     }};
 }
 
-fn register_host_imports(linker: &mut wasmi::Linker<AbiHost>, provided: &BTreeMap<String, usize>) {
-    for (name, arity) in provided {
+fn register_host_imports(
+    linker: &mut wasmi::Linker<AbiHost>,
+    provided: &BTreeMap<String, usize>,
+    used_imports: &BTreeSet<String>,
+) {
+    for name in used_imports {
+        if !provided.contains_key(name) {
+            continue;
+        }
         match name.as_str() {
             "print_text" => abi_import!(
                 linker,
@@ -516,8 +508,6 @@ fn register_host_imports(linker: &mut wasmi::Linker<AbiHost>, provided: &BTreeMa
                  says which) or this match is missing one"
             ),
         }
-        // The text tests compare arities; wasmi has just checked the real ones.
-        let _ = arity;
     }
 }
 
@@ -530,6 +520,13 @@ fn run_under(host: &str, source: &str) -> (String, Option<i32>) {
         .unwrap_or_else(|e| panic!("{host}: compilation failed: {e}\n--- source ---\n{source}"));
     let wasm = wat::parse_str(&wat)
         .unwrap_or_else(|e| panic!("{host}: generated WAT failed to encode: {e}"));
+    let used_imports = wasm_imports(&wasm);
+    for name in &used_imports {
+        assert!(
+            provided.contains_key(name),
+            "{host} does not provide required import `env.{name}`"
+        );
+    }
 
     let engine = wasmi::Engine::default();
     let module = wasmi::Module::new(&engine, &wasm[..]).expect("module should compile");
@@ -541,7 +538,7 @@ fn run_under(host: &str, source: &str) -> (String, Option<i32>) {
         },
     );
     let mut linker = <wasmi::Linker<AbiHost>>::new(&engine);
-    register_host_imports(&mut linker, &provided);
+    register_host_imports(&mut linker, &provided, &used_imports);
 
     // This is the line RFC 0011 §5.1's gap lived on: with `exit` missing from
     // the host's set, instantiation here fails the way the CLI runner and the

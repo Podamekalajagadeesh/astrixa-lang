@@ -89,7 +89,7 @@ fn len_takes_text_or_an_array() {
     // it found.
     let msg = error_for("fn main {\n  let n = len(42)\n  println(n)\n}\n");
     assert!(
-        msg.contains("'len' expects text or an array, got Int (argument 0)"),
+        msg.contains("'len' expects text, bytes, or an array, got Int (argument 0)"),
         "unexpected message: {msg}"
     );
 

@@ -8,12 +8,31 @@
 /// Design principles:
 /// - Stack-based (easy to translate to bytecode/WASM)
 /// - Explicit operations (no hidden conversions)
-/// - Type-erased (types are checked before lowering)
+/// - Mostly type-erased ops; slot/signature value types are carried as metadata
+///   for ABI/lowering/codegen validation (all existing ABI v0 paths remain i32).
+
+/// Minimal IR value type metadata (ABI/lowering/codegen boundary).
+/// Existing ABI v0 execution remains i32-only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum IRValueType {
+    I32,
+    I64,
+}
+
+impl IRValueType {
+    pub fn is_i32(self) -> bool {
+        matches!(self, IRValueType::I32)
+    }
+    pub fn is_i64(self) -> bool {
+        matches!(self, IRValueType::I64)
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum IRInstr {
     // Constants
     LoadConstInt(i64),
+    LoadConstU64(u64),
     LoadConstFloat(f64),
     LoadConstBool(bool),
     LoadConstString(String),
@@ -24,20 +43,33 @@ pub enum IRInstr {
     LoadLocal(u32),   // Load from local slot (new for Step 42)
     StoreLocal(u32),  // Store to local slot (new for Step 42)
 
-    // Arithmetic
+    // Arithmetic (i32)
     Add,
     Sub,
     Mul,
     Div,
     Mod,
+    // Arithmetic (u64/i64 bit-pattern; unsigned semantics where applicable)
+    AddU64,
+    SubU64,
+    MulU64,
+    DivU64,
+    RemU64,
 
-    // Comparison
+    // Comparison (i32 / existing)
     Eq,
     Ne,
     Lt,
     Le,
     Gt,
     Ge,
+    // Comparison (u64 unsigned)
+    EqU64,
+    NeU64,
+    LtU64,
+    LeU64,
+    GtU64,
+    GeU64,
     /// `== 0` on the value left on the stack, yielding 1 or 0.
     ///
     /// Needed where a host call already reports a boolean as 1/0 and the source
@@ -75,11 +107,19 @@ pub enum IRInstr {
     // has no enclosing label to target.
     Jump(usize),
     JumpIfFalse(usize),
-    Call(String, usize), // Function name, arg count
-    CallStd(String),     // Call standard library function (runtime-provided)
-    CallAI(String),      // STEP 52: Call AI function (runtime-provided AI)
-    CallWeb3(String),    // STEP 53: Call Web3 function (runtime-provided Web3)
-    CallFS(String),      // STEP 54: Call file system function (runtime-provided FS)
+    Call {
+        name: String,
+        /// Ordered expected parameter value types (resolved signature).
+        param_types: Vec<IRValueType>,
+        /// Ordered actual argument value types at call site.
+        arg_types: Vec<IRValueType>,
+        /// Expected return value type (resolved signature).
+        result_type: IRValueType,
+    },
+    CallStd(String),  // Call standard library function (runtime-provided)
+    CallAI(String),   // STEP 52: Call AI function (runtime-provided AI)
+    CallWeb3(String), // STEP 53: Call Web3 function (runtime-provided Web3)
+    CallFS(String),   // STEP 54: Call file system function (runtime-provided FS)
     Return,
     Panic, // STEP 48: Panic - abort execution with error
 
@@ -146,6 +186,13 @@ pub struct IRFunction {
     pub param_count: usize, // STEP 46: Number of parameters
     pub instructions: Vec<IRInstr>,
     pub local_count: usize, // Number of local variables
+    /// Explicit value types for params in order. Defaults to all-i32 for existing paths.
+    pub param_types: Vec<IRValueType>,
+    /// Explicit function result type. Defaults to i32 for existing ABI v0 behavior.
+    pub result_type: IRValueType,
+    /// Explicit type for every local slot index (params + locals + temps + scratch).
+    /// Defaults to all-i32 for existing paths.
+    pub local_types: Vec<IRValueType>,
 }
 
 impl IRFunction {
@@ -155,7 +202,22 @@ impl IRFunction {
             param_count: 0, // STEP 46: Initialize to 0
             instructions: Vec::new(),
             local_count: 0,
+            param_types: Vec::new(),
+            result_type: IRValueType::I32,
+            local_types: Vec::new(),
         }
+    }
+
+    /// Backward-compatible constructor used by existing code/tests that only
+    /// provide i32 counts. Slot/signature metadata defaults to i32.
+    pub fn new_i32(name: String, param_count: usize, local_count: usize) -> Self {
+        let mut f = Self::new(name);
+        f.param_count = param_count;
+        f.local_count = local_count;
+        f.param_types = vec![IRValueType::I32; param_count];
+        f.result_type = IRValueType::I32;
+        f.local_types = vec![IRValueType::I32; local_count];
+        f
     }
 
     pub fn add_instruction(&mut self, instr: IRInstr) {

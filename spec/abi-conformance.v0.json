@@ -1,0 +1,1780 @@
+{
+  "schema": "astrixa.abi-conformance.v0",
+  "abi_version": "v0-legacy-observed",
+  "status": "observational-non-normative",
+  "canonical_sources": {
+    "compiler_metadata": "compiler/src/stdlib.rs",
+    "codegen_import_rendering": "compiler/src/codegen/wasm.rs",
+    "spec": [
+      "spec/host-abi-v0.md",
+      "spec/capabilities-and-profiles.md",
+      "spec/compatibility-and-versioning.md"
+    ]
+  },
+  "runtimes": [
+    {
+      "id": "node-open",
+      "profile": "app-open",
+      "implementation": "runtime/run.js",
+      "observed_env_imports": [
+        {
+          "symbol": "print_text",
+          "params": [
+            "i32"
+          ],
+          "results": [],
+          "observed_status": "functional",
+          "capability": null,
+          "wasm_import_name": "print_text",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "println_text",
+          "params": [
+            "i32"
+          ],
+          "results": [],
+          "observed_status": "functional",
+          "capability": null,
+          "wasm_import_name": "println_text",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "print_int",
+          "params": [
+            "i32"
+          ],
+          "results": [],
+          "observed_status": "functional",
+          "capability": null,
+          "wasm_import_name": "print_int",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "println_int",
+          "params": [
+            "i32"
+          ],
+          "results": [],
+          "observed_status": "functional",
+          "capability": null,
+          "wasm_import_name": "println_int",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "input",
+          "params": [],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "stubbed",
+          "capability": null,
+          "note": "warns and returns 0",
+          "wasm_import_name": "input",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "len",
+          "params": [
+            "i32"
+          ],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "functional",
+          "capability": null,
+          "wasm_import_name": "len",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "string_eq",
+          "params": [
+            "i32",
+            "i32"
+          ],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "functional",
+          "capability": null,
+          "wasm_import_name": "string_eq",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "exit",
+          "params": [
+            "i32"
+          ],
+          "results": [],
+          "observed_status": "functional-host-effect",
+          "capability": null,
+          "wasm_import_name": "exit",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "panic",
+          "params": [
+            "i32"
+          ],
+          "results": [],
+          "observed_status": "functional-host-effect",
+          "capability": null,
+          "wasm_import_name": "panic",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "gas_left",
+          "params": [],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "experimental",
+          "capability": null,
+          "wasm_import_name": "gas_left",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "gas_charge",
+          "params": [
+            "i32"
+          ],
+          "results": [],
+          "observed_status": "experimental",
+          "capability": null,
+          "wasm_import_name": "gas_charge",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "emit",
+          "params": [
+            "i32"
+          ],
+          "results": [],
+          "observed_status": "experimental",
+          "capability": null,
+          "wasm_import_name": "emit",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "storage_get",
+          "params": [
+            "i32"
+          ],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "experimental",
+          "capability": null,
+          "note": "key normalized via axStorageKey",
+          "wasm_import_name": "storage_get",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "storage_set",
+          "params": [
+            "i32",
+            "i32"
+          ],
+          "results": [],
+          "observed_status": "experimental",
+          "capability": null,
+          "note": "key normalized via axStorageKey",
+          "wasm_import_name": "storage_set",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "storage_map_get",
+          "params": [
+            "i32",
+            "i32"
+          ],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "experimental",
+          "capability": null,
+          "wasm_import_name": "storage_map_get",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "storage_map_set",
+          "params": [
+            "i32",
+            "i32",
+            "i32"
+          ],
+          "results": [],
+          "observed_status": "experimental",
+          "capability": null,
+          "wasm_import_name": "storage_map_set",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "abs",
+          "params": [
+            "i32"
+          ],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "functional",
+          "capability": null,
+          "wasm_import_name": "abs",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "pow",
+          "params": [
+            "i32",
+            "i32"
+          ],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "functional",
+          "capability": null,
+          "wasm_import_name": "pow",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "sqrt",
+          "params": [
+            "i32"
+          ],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "functional",
+          "capability": null,
+          "wasm_import_name": "sqrt",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "min",
+          "params": [
+            "i32",
+            "i32"
+          ],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "functional",
+          "capability": null,
+          "wasm_import_name": "min",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "max",
+          "params": [
+            "i32",
+            "i32"
+          ],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "functional",
+          "capability": null,
+          "wasm_import_name": "max",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "rand",
+          "params": [
+            "i32"
+          ],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "functional-nondeterministic",
+          "capability": null,
+          "wasm_import_name": "rand",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "time",
+          "params": [],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "functional-nondeterministic",
+          "capability": null,
+          "wasm_import_name": "time",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "sleep",
+          "params": [
+            "i32"
+          ],
+          "results": [],
+          "observed_status": "stubbed-noop",
+          "capability": null,
+          "wasm_import_name": "sleep",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "hash",
+          "params": [
+            "i32"
+          ],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "functional-legacy-sha256",
+          "capability": null,
+          "wasm_import_name": "hash",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "keccak",
+          "params": [
+            "i32"
+          ],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "approximate",
+          "capability": null,
+          "note": "SHA-256 approximation, not Keccak-256",
+          "wasm_import_name": "keccak",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "sha256",
+          "params": [
+            "i32"
+          ],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "functional",
+          "capability": null,
+          "wasm_import_name": "sha256",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "print",
+          "params": [
+            "i32"
+          ],
+          "results": [],
+          "observed_status": "legacy-compatible",
+          "capability": null,
+          "note": "legacy numeric print; not emitted by current codegen",
+          "wasm_import_name": "print",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "println",
+          "params": [
+            "i32"
+          ],
+          "results": [],
+          "observed_status": "legacy-compatible",
+          "capability": null,
+          "note": "legacy numeric println; not emitted by current codegen",
+          "wasm_import_name": "println",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "ai.generate",
+          "params": [
+            "i32"
+          ],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "provider-mode-dependent",
+          "capability": null,
+          "wasm_import_name": "ai_generate",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "ai.embed",
+          "params": [
+            "i32"
+          ],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "provider-mode-dependent",
+          "capability": null,
+          "wasm_import_name": "ai_embed",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "ai.classify",
+          "params": [
+            "i32"
+          ],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "provider-mode-dependent",
+          "capability": null,
+          "wasm_import_name": "ai_classify",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "web3.wallet",
+          "params": [],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "provider-mode-dependent",
+          "capability": null,
+          "wasm_import_name": "web3_wallet",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "web3.sign",
+          "params": [
+            "i32"
+          ],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "provider-mode-dependent",
+          "capability": null,
+          "wasm_import_name": "web3_sign",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "web3.verify",
+          "params": [
+            "i32",
+            "i32"
+          ],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "legacy-inconsistent-stub",
+          "capability": null,
+          "note": "source-unreachable; local/provider-dependent stub, not ecrecover",
+          "wasm_import_name": "web3_verify",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "web3.keccak",
+          "params": [
+            "i32"
+          ],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "approximate-or-provider-dependent",
+          "capability": null,
+          "wasm_import_name": "web3_keccak",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "web3.balance",
+          "params": [
+            "i32"
+          ],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "provider-mode-dependent",
+          "capability": null,
+          "note": "truncates to i32",
+          "wasm_import_name": "web3_balance",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "web3.send",
+          "params": [
+            "i32"
+          ],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "provider-mode-dependent",
+          "capability": null,
+          "wasm_import_name": "web3_send",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        }
+      ]
+    },
+    {
+      "id": "node-secure",
+      "profile": "secure-app",
+      "implementation": "runtime/run_secure.js",
+      "observed_env_imports": [
+        {
+          "symbol": "print_text",
+          "params": [
+            "i32"
+          ],
+          "results": [],
+          "observed_status": "functional",
+          "capability": "io.print",
+          "wasm_import_name": "print_text",
+          "signature_compatible_with_compiler": "yes-if-compiler-known",
+          "actual_enforcement": "enforced",
+          "phase4_tested": "yes"
+        },
+        {
+          "symbol": "println_text",
+          "params": [
+            "i32"
+          ],
+          "results": [],
+          "observed_status": "functional",
+          "capability": "io.print",
+          "wasm_import_name": "println_text",
+          "signature_compatible_with_compiler": "yes-if-compiler-known",
+          "actual_enforcement": "enforced",
+          "phase4_tested": "yes"
+        },
+        {
+          "symbol": "print_int",
+          "params": [
+            "i32"
+          ],
+          "results": [],
+          "observed_status": "functional",
+          "capability": "io.print",
+          "wasm_import_name": "print_int",
+          "signature_compatible_with_compiler": "yes-if-compiler-known",
+          "actual_enforcement": "enforced",
+          "phase4_tested": "yes"
+        },
+        {
+          "symbol": "println_int",
+          "params": [
+            "i32"
+          ],
+          "results": [],
+          "observed_status": "functional",
+          "capability": "io.print",
+          "wasm_import_name": "println_int",
+          "signature_compatible_with_compiler": "yes-if-compiler-known",
+          "actual_enforcement": "enforced",
+          "phase4_tested": "yes"
+        },
+        {
+          "symbol": "input",
+          "params": [],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "stubbed",
+          "capability": "io.input",
+          "note": "capability-gated then warns/returns 0",
+          "wasm_import_name": "input",
+          "signature_compatible_with_compiler": "yes-if-compiler-known",
+          "actual_enforcement": "enforced",
+          "phase4_tested": "yes"
+        },
+        {
+          "symbol": "len",
+          "params": [
+            "i32"
+          ],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "functional",
+          "capability": null,
+          "wasm_import_name": "len",
+          "signature_compatible_with_compiler": "yes-if-compiler-known",
+          "actual_enforcement": "ungated",
+          "phase4_tested": "partial"
+        },
+        {
+          "symbol": "string_eq",
+          "params": [
+            "i32",
+            "i32"
+          ],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "functional",
+          "capability": null,
+          "wasm_import_name": "string_eq",
+          "signature_compatible_with_compiler": "yes-if-compiler-known",
+          "actual_enforcement": "ungated",
+          "phase4_tested": "partial"
+        },
+        {
+          "symbol": "exit",
+          "params": [
+            "i32"
+          ],
+          "results": [],
+          "observed_status": "functional-host-effect",
+          "capability": "process.exit",
+          "wasm_import_name": "exit",
+          "signature_compatible_with_compiler": "yes-if-compiler-known",
+          "actual_enforcement": "enforced",
+          "phase4_tested": "yes"
+        },
+        {
+          "symbol": "panic",
+          "params": [
+            "i32"
+          ],
+          "results": [],
+          "observed_status": "functional-host-effect",
+          "capability": null,
+          "wasm_import_name": "panic",
+          "signature_compatible_with_compiler": "yes-if-compiler-known",
+          "actual_enforcement": "ungated",
+          "phase4_tested": "partial"
+        },
+        {
+          "symbol": "gas_left",
+          "params": [],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "experimental",
+          "capability": null,
+          "wasm_import_name": "gas_left",
+          "signature_compatible_with_compiler": "yes-if-compiler-known",
+          "actual_enforcement": "ungated",
+          "phase4_tested": "partial"
+        },
+        {
+          "symbol": "gas_charge",
+          "params": [
+            "i32"
+          ],
+          "results": [],
+          "observed_status": "experimental",
+          "capability": null,
+          "wasm_import_name": "gas_charge",
+          "signature_compatible_with_compiler": "yes-if-compiler-known",
+          "actual_enforcement": "ungated",
+          "phase4_tested": "partial"
+        },
+        {
+          "symbol": "emit",
+          "params": [
+            "i32"
+          ],
+          "results": [],
+          "observed_status": "experimental",
+          "capability": null,
+          "note": "logs ptr only",
+          "wasm_import_name": "emit",
+          "signature_compatible_with_compiler": "yes-if-compiler-known",
+          "actual_enforcement": "ungated",
+          "phase4_tested": "partial"
+        },
+        {
+          "symbol": "storage_get",
+          "params": [
+            "i32"
+          ],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "experimental-divergent-semantics",
+          "capability": null,
+          "note": "raw numeric key (no axStorageKey normalization)",
+          "wasm_import_name": "storage_get",
+          "signature_compatible_with_compiler": "yes-if-compiler-known",
+          "actual_enforcement": "ungated",
+          "phase4_tested": "partial"
+        },
+        {
+          "symbol": "storage_set",
+          "params": [
+            "i32",
+            "i32"
+          ],
+          "results": [],
+          "observed_status": "experimental-divergent-semantics",
+          "capability": null,
+          "note": "raw numeric key",
+          "wasm_import_name": "storage_set",
+          "signature_compatible_with_compiler": "yes-if-compiler-known",
+          "actual_enforcement": "ungated",
+          "phase4_tested": "partial"
+        },
+        {
+          "symbol": "storage_map_get",
+          "params": [
+            "i32",
+            "i32"
+          ],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "experimental-divergent-semantics",
+          "capability": null,
+          "wasm_import_name": "storage_map_get",
+          "signature_compatible_with_compiler": "yes-if-compiler-known",
+          "actual_enforcement": "ungated",
+          "phase4_tested": "partial"
+        },
+        {
+          "symbol": "storage_map_set",
+          "params": [
+            "i32",
+            "i32",
+            "i32"
+          ],
+          "results": [],
+          "observed_status": "experimental-divergent-semantics",
+          "capability": null,
+          "wasm_import_name": "storage_map_set",
+          "signature_compatible_with_compiler": "yes-if-compiler-known",
+          "actual_enforcement": "ungated",
+          "phase4_tested": "partial"
+        },
+        {
+          "symbol": "fs.read",
+          "params": [
+            "i32"
+          ],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "functional",
+          "capability": "fs.read",
+          "wasm_import_name": "fs_read",
+          "signature_compatible_with_compiler": "yes-if-compiler-known",
+          "actual_enforcement": "enforced",
+          "phase4_tested": "yes",
+          "note": "Phase4: capability enforced; path traversal/sandboxing not enforced."
+        },
+        {
+          "symbol": "fs.write",
+          "params": [
+            "i32",
+            "i32"
+          ],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "functional",
+          "capability": "fs.write",
+          "note": "duplicate path bounds check in implementation (observation) Phase4: capability enforced; path traversal/sandboxing not enforced.",
+          "wasm_import_name": "fs_write",
+          "signature_compatible_with_compiler": "yes-if-compiler-known",
+          "actual_enforcement": "enforced",
+          "phase4_tested": "yes"
+        },
+        {
+          "symbol": "fs.delete",
+          "params": [
+            "i32"
+          ],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "functional",
+          "capability": "fs.delete",
+          "wasm_import_name": "fs_delete",
+          "signature_compatible_with_compiler": "yes-if-compiler-known",
+          "actual_enforcement": "enforced",
+          "phase4_tested": "yes",
+          "note": "Phase4: capability enforced; path traversal/sandboxing not enforced."
+        },
+        {
+          "symbol": "ai.generate",
+          "params": [
+            "i32"
+          ],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "provider-mode-dependent",
+          "capability": "net.http (live provider path only)",
+          "wasm_import_name": "ai_generate",
+          "signature_compatible_with_compiler": "yes-if-compiler-known",
+          "actual_enforcement": "no-direct-builtin-gate",
+          "phase4_tested": "yes",
+          "note": "Phase4: no direct securityContext.require in builtin; buildAiProvider wires net.http authorizer but builtin calls provider method directly."
+        },
+        {
+          "symbol": "ai.embed",
+          "params": [
+            "i32"
+          ],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "provider-mode-dependent",
+          "capability": "net.http (live provider path only)",
+          "wasm_import_name": "ai_embed",
+          "signature_compatible_with_compiler": "yes-if-compiler-known",
+          "actual_enforcement": "no-direct-builtin-gate",
+          "phase4_tested": "yes",
+          "note": "Phase4: no direct securityContext.require in builtin; buildAiProvider wires net.http authorizer but builtin calls provider method directly."
+        },
+        {
+          "symbol": "ai.classify",
+          "params": [
+            "i32"
+          ],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "provider-mode-dependent",
+          "capability": "net.http (live provider path only)",
+          "wasm_import_name": "ai_classify",
+          "signature_compatible_with_compiler": "yes-if-compiler-known",
+          "actual_enforcement": "no-direct-builtin-gate",
+          "phase4_tested": "yes",
+          "note": "Phase4: no direct securityContext.require in builtin; buildAiProvider wires net.http authorizer but builtin calls provider method directly."
+        },
+        {
+          "symbol": "abs",
+          "params": [
+            "i32"
+          ],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "functional",
+          "capability": null,
+          "wasm_import_name": "abs",
+          "signature_compatible_with_compiler": "yes-if-compiler-known",
+          "actual_enforcement": "ungated",
+          "phase4_tested": "partial"
+        },
+        {
+          "symbol": "pow",
+          "params": [
+            "i32",
+            "i32"
+          ],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "functional",
+          "capability": null,
+          "wasm_import_name": "pow",
+          "signature_compatible_with_compiler": "yes-if-compiler-known",
+          "actual_enforcement": "ungated",
+          "phase4_tested": "partial"
+        },
+        {
+          "symbol": "sqrt",
+          "params": [
+            "i32"
+          ],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "functional",
+          "capability": null,
+          "wasm_import_name": "sqrt",
+          "signature_compatible_with_compiler": "yes-if-compiler-known",
+          "actual_enforcement": "ungated",
+          "phase4_tested": "partial"
+        },
+        {
+          "symbol": "min",
+          "params": [
+            "i32",
+            "i32"
+          ],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "functional",
+          "capability": null,
+          "wasm_import_name": "min",
+          "signature_compatible_with_compiler": "yes-if-compiler-known",
+          "actual_enforcement": "ungated",
+          "phase4_tested": "partial"
+        },
+        {
+          "symbol": "max",
+          "params": [
+            "i32",
+            "i32"
+          ],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "functional",
+          "capability": null,
+          "wasm_import_name": "max",
+          "signature_compatible_with_compiler": "yes-if-compiler-known",
+          "actual_enforcement": "ungated",
+          "phase4_tested": "partial"
+        },
+        {
+          "symbol": "rand",
+          "params": [
+            "i32"
+          ],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "functional-nondeterministic",
+          "capability": null,
+          "note": "no capability gate observed; metadata declares random.secure",
+          "wasm_import_name": "rand",
+          "signature_compatible_with_compiler": "yes-if-compiler-known",
+          "actual_enforcement": "ungated",
+          "phase4_tested": "yes"
+        },
+        {
+          "symbol": "time",
+          "params": [],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "functional-nondeterministic",
+          "capability": null,
+          "note": "no capability gate observed; metadata declares time.now",
+          "wasm_import_name": "time",
+          "signature_compatible_with_compiler": "yes-if-compiler-known",
+          "actual_enforcement": "ungated",
+          "phase4_tested": "yes"
+        },
+        {
+          "symbol": "sleep",
+          "params": [
+            "i32"
+          ],
+          "results": [],
+          "observed_status": "stubbed-noop",
+          "capability": null,
+          "note": "no capability gate observed; metadata declares time.sleep",
+          "wasm_import_name": "sleep",
+          "signature_compatible_with_compiler": "yes-if-compiler-known",
+          "actual_enforcement": "ungated",
+          "phase4_tested": "yes"
+        },
+        {
+          "symbol": "hash",
+          "params": [
+            "i32"
+          ],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "functional-legacy-sha256",
+          "capability": null,
+          "wasm_import_name": "hash",
+          "signature_compatible_with_compiler": "yes-if-compiler-known",
+          "actual_enforcement": "ungated",
+          "phase4_tested": "yes"
+        },
+        {
+          "symbol": "keccak",
+          "params": [
+            "i32"
+          ],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "approximate",
+          "capability": null,
+          "note": "SHA-256 approximation, not Keccak-256",
+          "wasm_import_name": "keccak",
+          "signature_compatible_with_compiler": "yes-if-compiler-known",
+          "actual_enforcement": "ungated",
+          "phase4_tested": "yes"
+        },
+        {
+          "symbol": "sha256",
+          "params": [
+            "i32"
+          ],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "functional",
+          "capability": null,
+          "wasm_import_name": "sha256",
+          "signature_compatible_with_compiler": "yes-if-compiler-known",
+          "actual_enforcement": "ungated",
+          "phase4_tested": "yes"
+        },
+        {
+          "symbol": "web3.wallet",
+          "params": [],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "provider-mode-dependent",
+          "capability": "web3",
+          "wasm_import_name": "web3_wallet",
+          "signature_compatible_with_compiler": "yes-if-compiler-known",
+          "actual_enforcement": "enforced",
+          "phase4_tested": "yes"
+        },
+        {
+          "symbol": "web3.sign",
+          "params": [
+            "i32"
+          ],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "provider-mode-dependent",
+          "capability": "web3",
+          "wasm_import_name": "web3_sign",
+          "signature_compatible_with_compiler": "yes-if-compiler-known",
+          "actual_enforcement": "enforced",
+          "phase4_tested": "yes"
+        },
+        {
+          "symbol": "web3.verify",
+          "params": [
+            "i32",
+            "i32"
+          ],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "legacy-inconsistent-stub",
+          "capability": "web3",
+          "note": "source-unreachable; compares SHA-256(message) to signature text, not ecrecover",
+          "wasm_import_name": "web3_verify",
+          "signature_compatible_with_compiler": "yes-if-compiler-known",
+          "actual_enforcement": "enforced",
+          "phase4_tested": "yes"
+        },
+        {
+          "symbol": "web3.keccak",
+          "params": [
+            "i32"
+          ],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "approximate-or-provider-dependent",
+          "capability": "web3",
+          "wasm_import_name": "web3_keccak",
+          "signature_compatible_with_compiler": "yes-if-compiler-known",
+          "actual_enforcement": "enforced",
+          "phase4_tested": "yes"
+        },
+        {
+          "symbol": "web3.balance",
+          "params": [
+            "i32"
+          ],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "provider-mode-dependent",
+          "capability": "web3",
+          "note": "truncates to i32",
+          "wasm_import_name": "web3_balance",
+          "signature_compatible_with_compiler": "yes-if-compiler-known",
+          "actual_enforcement": "enforced",
+          "phase4_tested": "yes"
+        },
+        {
+          "symbol": "web3.send",
+          "params": [
+            "i32"
+          ],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "provider-mode-dependent",
+          "capability": "web3",
+          "wasm_import_name": "web3_send",
+          "signature_compatible_with_compiler": "yes-if-compiler-known",
+          "actual_enforcement": "enforced",
+          "phase4_tested": "yes"
+        }
+      ],
+      "phase4_capability_enforcement_observation": {
+        "status": "observed-by-tests",
+        "default_capabilities": [
+          "io.print"
+        ],
+        "notes": [
+          "Declared capability metadata and actual enforcement are compared by runtime/tests/capability_enforcement.test.mjs.",
+          "AI builtins do not directly call securityContext.require; live-provider net.http gate exists in provider authorizer wiring but is not directly invoked by ai_* builtins.",
+          "rand/time/sleep/hash/keccak/sha256 have no capability checks in secure runtime.",
+          "FS operations enforce capability but do not sandbox paths; traversal outside temp roots is possible when fs capability is granted (observed)."
+        ]
+      }
+    },
+    {
+      "id": "node-contract-runner",
+      "profile": "contract-runner-experimental",
+      "implementation": "runtime/run_contract.js",
+      "observed_env_imports": [
+        {
+          "symbol": "print_int",
+          "params": [
+            "i32"
+          ],
+          "results": [],
+          "observed_status": "functional",
+          "capability": null,
+          "wasm_import_name": "print_int",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "println_int",
+          "params": [
+            "i32"
+          ],
+          "results": [],
+          "observed_status": "functional",
+          "capability": null,
+          "wasm_import_name": "println_int",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "print_text",
+          "params": [
+            "i32"
+          ],
+          "results": [],
+          "observed_status": "functional",
+          "capability": null,
+          "wasm_import_name": "print_text",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "println_text",
+          "params": [
+            "i32"
+          ],
+          "results": [],
+          "observed_status": "functional",
+          "capability": null,
+          "wasm_import_name": "println_text",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "len",
+          "params": [
+            "i32"
+          ],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "functional",
+          "capability": null,
+          "wasm_import_name": "len",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "string_eq",
+          "params": [
+            "i32",
+            "i32"
+          ],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "functional",
+          "capability": null,
+          "wasm_import_name": "string_eq",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "abs",
+          "params": [
+            "i32"
+          ],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "functional",
+          "capability": null,
+          "wasm_import_name": "abs",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "pow",
+          "params": [
+            "i32",
+            "i32"
+          ],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "functional",
+          "capability": null,
+          "wasm_import_name": "pow",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "sqrt",
+          "params": [
+            "i32"
+          ],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "functional",
+          "capability": null,
+          "wasm_import_name": "sqrt",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "min",
+          "params": [
+            "i32",
+            "i32"
+          ],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "functional",
+          "capability": null,
+          "wasm_import_name": "min",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "max",
+          "params": [
+            "i32",
+            "i32"
+          ],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "functional",
+          "capability": null,
+          "wasm_import_name": "max",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "rand",
+          "params": [
+            "i32"
+          ],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "functional-nondeterministic",
+          "capability": null,
+          "wasm_import_name": "rand",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "time",
+          "params": [],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "functional-nondeterministic",
+          "capability": null,
+          "wasm_import_name": "time",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "sleep",
+          "params": [],
+          "results": [],
+          "observed_status": "stubbed-noop",
+          "capability": null,
+          "note": "observed signature differs (no params)",
+          "wasm_import_name": "sleep",
+          "signature_compatible_with_compiler": "no"
+        },
+        {
+          "symbol": "input",
+          "params": [],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "stubbed",
+          "capability": null,
+          "note": "returns 0",
+          "wasm_import_name": "input",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "exit",
+          "params": [
+            "i32"
+          ],
+          "results": [],
+          "observed_status": "functional-host-effect",
+          "capability": null,
+          "wasm_import_name": "exit",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "panic",
+          "params": [
+            "i32"
+          ],
+          "results": [],
+          "observed_status": "functional-host-effect",
+          "capability": null,
+          "wasm_import_name": "panic",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "gas_left",
+          "params": [],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "experimental",
+          "capability": null,
+          "wasm_import_name": "gas_left",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "gas_charge",
+          "params": [
+            "i32"
+          ],
+          "results": [],
+          "observed_status": "experimental",
+          "capability": null,
+          "wasm_import_name": "gas_charge",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "emit",
+          "params": [
+            "i32"
+          ],
+          "results": [],
+          "observed_status": "experimental",
+          "capability": null,
+          "note": "event decode/log/receipt behavior",
+          "wasm_import_name": "emit",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "storage_get",
+          "params": [
+            "i32"
+          ],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "experimental",
+          "capability": null,
+          "note": "key normalized via axStorageKey",
+          "wasm_import_name": "storage_get",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "storage_set",
+          "params": [
+            "i32",
+            "i32"
+          ],
+          "results": [],
+          "observed_status": "experimental",
+          "capability": null,
+          "wasm_import_name": "storage_set",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "storage_map_get",
+          "params": [
+            "i32",
+            "i32"
+          ],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "experimental",
+          "capability": null,
+          "wasm_import_name": "storage_map_get",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "storage_map_set",
+          "params": [
+            "i32",
+            "i32",
+            "i32"
+          ],
+          "results": [],
+          "observed_status": "experimental",
+          "capability": null,
+          "wasm_import_name": "storage_map_set",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "hash",
+          "params": [
+            "i32"
+          ],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "functional-legacy-sha256",
+          "capability": null,
+          "wasm_import_name": "hash",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "sha256",
+          "params": [
+            "i32"
+          ],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "functional",
+          "capability": null,
+          "wasm_import_name": "sha256",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "keccak",
+          "params": [
+            "i32"
+          ],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "approximate",
+          "capability": null,
+          "note": "sha256-based 0x-prefixed approximation",
+          "wasm_import_name": "keccak",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "ai.generate",
+          "params": [],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "stubbed",
+          "capability": null,
+          "note": "returns empty string; signature differs from codegen",
+          "wasm_import_name": "ai_generate",
+          "signature_compatible_with_compiler": "no"
+        },
+        {
+          "symbol": "ai.classify",
+          "params": [],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "stubbed",
+          "capability": null,
+          "note": "returns unknown; signature differs from codegen",
+          "wasm_import_name": "ai_classify",
+          "signature_compatible_with_compiler": "no"
+        },
+        {
+          "symbol": "ai.embed",
+          "params": [],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "stubbed",
+          "capability": null,
+          "note": "returns [] ; signature differs from codegen",
+          "wasm_import_name": "ai_embed",
+          "signature_compatible_with_compiler": "no"
+        },
+        {
+          "symbol": "ai_ask",
+          "params": [],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "stubbed-runtime-only",
+          "capability": null,
+          "wasm_import_name": "ai_ask",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "web3_get_balance",
+          "params": [],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "stubbed-runtime-only",
+          "capability": null,
+          "wasm_import_name": "web3_get_balance",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "web3_transfer",
+          "params": [],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "stubbed-runtime-only",
+          "capability": null,
+          "wasm_import_name": "web3_transfer",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "web3_call",
+          "params": [],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "stubbed-runtime-only",
+          "capability": null,
+          "wasm_import_name": "web3_call",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        },
+        {
+          "symbol": "web3_gas_price",
+          "params": [],
+          "results": [
+            "i32"
+          ],
+          "observed_status": "stubbed-runtime-only",
+          "capability": null,
+          "wasm_import_name": "web3_gas_price",
+          "signature_compatible_with_compiler": "yes-if-compiler-known"
+        }
+      ]
+    }
+  ],
+  "known_compatibility_exceptions": [
+    {
+      "symbol": "web3.verify",
+      "kind": "source-unreachable",
+      "reason": "compile-time rejected by compiler; legacy runtime import/mappings remain inconsistent"
+    },
+    {
+      "symbols": [
+        "print",
+        "println"
+      ],
+      "kind": "legacy-runtime-only",
+      "reason": "open runtime compatibility aliases; not emitted by current codegen"
+    },
+    {
+      "symbols": [
+        "ai_ask",
+        "web3_get_balance",
+        "web3_transfer",
+        "web3_call",
+        "web3_gas_price"
+      ],
+      "kind": "runtime-only",
+      "reason": "contract runner stubs; not source builtins"
+    },
+    {
+      "symbols": [
+        "require",
+        "assert",
+        "revert"
+      ],
+      "kind": "no-direct-import",
+      "reason": "source builtins lowered to control flow/panic; no runtime env import expected"
+    },
+    {
+      "symbols": [
+        "storage_get",
+        "storage_set",
+        "storage_map_get",
+        "storage_map_set"
+      ],
+      "kind": "semantic-divergence",
+      "reason": "secure runtime uses raw numeric keys while open/contract normalize keys via axStorageKey"
+    },
+    {
+      "symbols": [
+        "keccak",
+        "web3.keccak"
+      ],
+      "kind": "approximate-algorithm",
+      "reason": "legacy approximate implementations; not Ethereum Keccak-256"
+    },
+    {
+      "symbol": "input",
+      "kind": "stubbed",
+      "reason": "present in runtimes but not functionally implemented"
+    },
+    {
+      "symbols": [
+        "ai_generate",
+        "ai_embed",
+        "ai_classify"
+      ],
+      "kind": "profile-signature-divergence",
+      "reason": "contract runner stubs use no-arg signatures; app runtimes use (i32)->i32"
+    }
+  ],
+  "determinism_observations": [
+    {
+      "id": "math-pure",
+      "operations": [
+        "abs",
+        "pow",
+        "sqrt",
+        "min",
+        "max"
+      ],
+      "profiles": [
+        "node-open",
+        "node-secure",
+        "node-contract-runner"
+      ],
+      "classification": [
+        "deterministic-within-runtime",
+        "environment-dependent-float-semantics"
+      ],
+      "evidence": "runtime/tests/determinism_conformance.test.mjs (repeatable identical inputs; sqrt truncation observed). Source uses JS Math + |0 truncation.",
+      "limitations": "Not a cross-platform bit-for-bit proof; JS/host numeric semantics and integer truncation apply.",
+      "verified": "tested-observational"
+    },
+    {
+      "id": "time-clock",
+      "operations": [
+        "time",
+        "sleep"
+      ],
+      "profiles": [
+        "node-open",
+        "node-secure",
+        "node-contract-runner"
+      ],
+      "classification": [
+        "time-dependent",
+        "environment-dependent",
+        "nondeterministic-for-replay"
+      ],
+      "evidence": "time() returns Date.now()|0 in all runtimes; sleep() warns/no-op (non-blocking). Test confirms no throw and integer return.",
+      "limitations": "No deterministic scheduler/virtual clock; same-ms values possible but not replay-stable.",
+      "verified": "tested-observational"
+    },
+    {
+      "id": "rand-nondeterministic",
+      "operations": [
+        "rand"
+      ],
+      "profiles": [
+        "node-open",
+        "node-secure",
+        "node-contract-runner"
+      ],
+      "classification": [
+        "random/nondeterministic",
+        "environment-dependent"
+      ],
+      "evidence": "Math.random() based in all runtimes; repeated samples diverged in test. No seed/state API exposed.",
+      "limitations": "Probabilistic observation; deterministic replay not possible with current implementation.",
+      "verified": "tested-observational"
+    },
+    {
+      "id": "crypto-hash-sha256",
+      "operations": [
+        "hash",
+        "sha256"
+      ],
+      "profiles": [
+        "node-open",
+        "node-secure",
+        "node-contract-runner"
+      ],
+      "classification": [
+        "deterministic-within-runtime",
+        "algorithm-specific"
+      ],
+      "evidence": "Known SHA-256('abc') vector verified in secure runtime (ba7816...). Secure/open source use Node crypto SHA-256 for hash/sha256.",
+      "limitations": "Not cross-implementation certified; algorithm identity is SHA-256 only.",
+      "verified": "tested-observational"
+    },
+    {
+      "id": "crypto-keccak-approx",
+      "operations": [
+        "keccak",
+        "web3_keccak",
+        "web3.keccak"
+      ],
+      "profiles": [
+        "node-open",
+        "node-secure",
+        "node-contract-runner"
+      ],
+      "classification": [
+        "approximate",
+        "cryptographically-unsafe-for-ethereum",
+        "algorithm-mismatch"
+      ],
+      "evidence": "Secure/runtime keccak() returns SHA-256('abc') vector (same as sha256) and logs SHA256 approximation. web3 local keccak returns SHA3-256('abc') (3a985d...) marked approximate, != Ethereum Keccak-256('abc') (4e0365...).",
+      "limitations": "No Ethereum Keccak-256 implementation verified in local path; naming/meaning is unsafe to treat as Ethereum-compatible.",
+      "verified": "tested-observational"
+    },
+    {
+      "id": "ai-provider-dependent",
+      "operations": [
+        "ai_generate",
+        "ai_classify",
+        "ai_embed"
+      ],
+      "profiles": [
+        "node-open",
+        "node-secure",
+        "node-contract-runner"
+      ],
+      "classification": [
+        "provider-dependent",
+        "network-dependent-when-live",
+        "nondeterministic-for-live-provider",
+        "mock-deterministic-when-configured"
+      ],
+      "evidence": "Mock provider returns configured constants (deterministic for same config); live provider requires API key/network and calls external model endpoint (not called in tests).",
+      "limitations": "No live network calls made. Live model outputs are not guaranteed reproducible even for identical prompts.",
+      "verified": "inspected+mock-tested"
+    },
+    {
+      "id": "fs-state-dependent",
+      "operations": [
+        "fs_read",
+        "fs_write",
+        "fs_delete"
+      ],
+      "profiles": [
+        "node-secure"
+      ],
+      "classification": [
+        "filesystem-dependent",
+        "environment-dependent",
+        "nondeterministic-across-environments"
+      ],
+      "evidence": "Temp-dir test shows same read operation returns different content after external state mutation; delete depends on existing state.",
+      "limitations": "Open/contract runner do not expose fs source imports; secure path only. No real user files touched.",
+      "verified": "tested-observational"
+    },
+    {
+      "id": "web3-network-dependent",
+      "operations": [
+        "web3_wallet",
+        "web3_sign",
+        "web3_verify",
+        "web3_balance",
+        "web3_send",
+        "web3_get_balance",
+        "web3_transfer",
+        "web3_call",
+        "web3_gas_price"
+      ],
+      "profiles": [
+        "node-open",
+        "node-secure",
+        "node-contract-runner"
+      ],
+      "classification": [
+        "provider-dependent",
+        "network-dependent-when-live",
+        "environment-dependent",
+        "local-mock-deterministic-when-configured",
+        "verify-local-only-unsafe-as-signature-proof"
+      ],
+      "evidence": "Local provider returns configured constants/derived hashes and marks keccak approximate; live mode configured by RPC URL and uses network. web3.verify is local SHA-256 comparison, not signature recovery. No network calls made.",
+      "limitations": "Live node behavior not exercised. Balance truncation/32-bit return and local verify semantics limit correctness.",
+      "verified": "inspected+mock-tested"
+    }
+  ],
+  "m1c_phase5_notes": {
+    "status": "observational",
+    "notes": [
+      "Capability enforcement does not imply determinism.",
+      "Secure runtime is not automatically deterministic: it still exposes time/rand/fs/provider-dependent operations depending on capability/config.",
+      "Experimental contract runner is not production blockchain execution and is not proven deterministic across hosts.",
+      "No runtime/compiler semantic fixes were applied in Phase 5."
+    ]
+  }
+}

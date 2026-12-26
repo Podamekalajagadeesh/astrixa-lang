@@ -27,6 +27,13 @@ fn type_errors(source: &str) -> Vec<CompileError> {
         CompileError_::Parse(error) => {
             panic!("the fixture should reach the type checker, not fail to parse: {error}")
         }
+
+        CompileError_::Lowering(error) => {
+            panic!("the fixture should reach the type checker, not fail lowering: {error}")
+        }
+        CompileError_::Codegen(error) => {
+            panic!("the fixture should reach the type checker, not fail codegen: {error}")
+        }
     }
 }
 

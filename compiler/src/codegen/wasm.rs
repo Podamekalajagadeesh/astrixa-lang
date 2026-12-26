@@ -19,6 +19,7 @@
 //! Return           → return
 //! etc.
 
+use crate::abi::CompileOptions;
 use crate::ir::{IRInstr, IRModule};
 use std::collections::{BTreeSet, HashMap};
 
@@ -201,6 +202,23 @@ fn emit_allocator(heap_start: usize) -> String {
 
 /// Generate WASM module from IR
 pub fn generate_wasm_module(module: &IRModule) -> String {
+    generate_wasm_module_with_options(module, CompileOptions::default())
+}
+
+/// Generate WASM module from IR with explicit compile options (ABI target selection).
+pub fn generate_wasm_module_with_options(module: &IRModule, options: CompileOptions) -> String {
+    generate_wasm_module_with_options_result(module, options).expect("WASM codegen failed")
+}
+
+/// Result-returning WASM codegen (used for structured unsupported-feature diagnostics).
+pub fn generate_wasm_module_with_options_result(
+    module: &IRModule,
+    options: CompileOptions,
+) -> Result<String, crate::error::CompileError> {
+    // ABI v1 binary marker emission is handled by the WASM-bytes assembly path
+    // (see codegen::abi_marker + pipeline::assemble_wasm_bytes). WAT text output
+    // never embeds the binary custom section. ABI v0 must emit no v1 marker.
+    // (options is used for conservative typing/gating below)
     let mut wasm = String::new();
     let mut allocator = MemoryAllocator::new();
 
@@ -263,20 +281,35 @@ pub fn generate_wasm_module(module: &IRModule) -> String {
     // per-function allocator would restart at offset 0 and hand functions
     // pointers into the wrong string.
     for func in &module.functions {
-        wasm.push_str(&generate_function(
+        let param_types = if func.param_types.is_empty() {
+            vec![crate::ir::IRValueType::I32; func.param_count]
+        } else {
+            func.param_types.clone()
+        };
+        let local_types = if func.local_types.is_empty() {
+            vec![crate::ir::IRValueType::I32; func.local_count]
+        } else {
+            func.local_types.clone()
+        };
+        let generated = generate_function_typed(
             func.name.as_str(),
             &func.instructions,
             &allocator,
-            func.param_count, // STEP 46: Pass param count
+            func.param_count,
             func.local_count,
-        ));
+            &param_types,
+            func.result_type,
+            &local_types,
+            options,
+        )?;
+        wasm.push_str(&generated);
         wasm.push('\n');
     }
 
     // Module footer
     wasm.push_str(")\n");
 
-    wasm
+    Ok(wasm)
 }
 
 /// Collect all stdlib function calls from the module.
@@ -321,147 +354,32 @@ fn collect_stdlib_imports(module: &IRModule) -> BTreeSet<String> {
     imports
 }
 
-/// Generate WASM import declaration for a stdlib function
-fn generate_import(func_name: &str) -> String {
-    // Handle different stdlib functions with their signatures
-    match func_name {
-        // Core I/O
-        // A pointer to NUL-terminated bytes. One value, because a literal is
-        // stored terminated (`MemoryAllocator`) and a host builtin returns a
-        // pointer to a terminated buffer - RFC 0009.
-        "print_text" => {
-            "  (import \"env\" \"print_text\" (func $print_text (param i32)))\n".to_string()
-        }
-        "println_text" => {
-            "  (import \"env\" \"println_text\" (func $println_text (param i32)))\n".to_string()
-        }
-        "print_int" => {
-            "  (import \"env\" \"print_int\" (func $print_int (param i32)))\n".to_string()
-        }
-        "println_int" => {
-            "  (import \"env\" \"println_int\" (func $println_int (param i32)))\n".to_string()
-        }
-        "input" => "  (import \"env\" \"input\" (func $input (result i32)))\n".to_string(),
-        "len" => "  (import \"env\" \"len\" (func $len (param i32) (result i32)))\n".to_string(),
-        // Text equality takes two pointers, each to NUL-terminated bytes. It was
-        // four arguments, two (ptr, len) pairs, and lowering had to call `len` to
-        // recover the length of a host string before it could build one. Scanning
-        // to the terminator finds the end, so the lengths are redundant - and the
-        // `aLen !== bLen` short-circuit the runtime used to make goes with them.
-        "string_eq" => {
-            "  (import \"env\" \"string_eq\" (func $string_eq (param i32 i32) (result i32)))\n"
-                .to_string()
-        }
-        "exit" => "  (import \"env\" \"exit\" (func $exit (param i32)))\n".to_string(),
-        "panic" => {
-            // One pointer to a NUL-terminated message, as every other text import
-            // now takes. It was `(ptr, len)`.
-            "  (import \"env\" \"panic\" (func $panic (param i32)))\n".to_string()
-        }
-        "emit" => {
-            // Contract event hook (MVP): takes the event record/address value; runtime may log/ignore.
-            "  (import \"env\" \"emit\" (func $emit (param i32)))\n".to_string()
-        }
-        "storage_get" => {
-            "  (import \"env\" \"storage_get\" (func $storage_get (param i32) (result i32)))\n".to_string()
-        }
-        "storage_set" => {
-            "  (import \"env\" \"storage_set\" (func $storage_set (param i32 i32)))\n".to_string()
-        }
-        "storage_map_get" => {
-            "  (import \"env\" \"storage_map_get\" (func $storage_map_get (param i32 i32) (result i32)))\n".to_string()
-        }
-        "storage_map_set" => {
-            "  (import \"env\" \"storage_map_set\" (func $storage_map_set (param i32 i32 i32)))\n".to_string()
-        }
-        "gas_left" => "  (import \"env\" \"gas_left\" (func $gas_left (result i32)))\n".to_string(),
-        "gas_charge" => "  (import \"env\" \"gas_charge\" (func $gas_charge (param i32)))\n".to_string(),
-
-        // Math functions
-        "abs" => "  (import \"env\" \"abs\" (func $abs (param i32) (result i32)))\n".to_string(),
-        "pow" => {
-            "  (import \"env\" \"pow\" (func $pow (param i32 i32) (result i32)))\n".to_string()
-        }
-        "sqrt" => "  (import \"env\" \"sqrt\" (func $sqrt (param i32) (result i32)))\n".to_string(),
-        "min" => {
-            "  (import \"env\" \"min\" (func $min (param i32 i32) (result i32)))\n".to_string()
-        }
-        "max" => {
-            "  (import \"env\" \"max\" (func $max (param i32 i32) (result i32)))\n".to_string()
-        }
-        "rand" => "  (import \"env\" \"rand\" (func $rand (param i32) (result i32)))\n".to_string(),
-
-        // Time functions
-        "time" => "  (import \"env\" \"time\" (func $time (result i32)))\n".to_string(),
-        "sleep" => "  (import \"env\" \"sleep\" (func $sleep (param i32)))\n".to_string(),
-
-        // Crypto functions
-        "hash" => "  (import \"env\" \"hash\" (func $hash (param i32) (result i32)))\n".to_string(),
-        "keccak" => {
-            "  (import \"env\" \"keccak\" (func $keccak (param i32) (result i32)))\n".to_string()
-        }
-        "sha256" => {
-            "  (import \"env\" \"sha256\" (func $sha256 (param i32) (result i32)))\n".to_string()
-        }
-
-        // STEP 52: AI functions
-        "ai.generate" => {
-            "  (import \"env\" \"ai_generate\" (func $ai_generate (param i32) (result i32)))\n"
-                .to_string()
-        }
-        "ai.embed" => "  (import \"env\" \"ai_embed\" (func $ai_embed (param i32) (result i32)))\n"
-            .to_string(),
-        "ai.classify" => {
-            "  (import \"env\" \"ai_classify\" (func $ai_classify (param i32) (result i32)))\n"
-                .to_string()
-        }
-
-        // STEP 53: Web3 functions
-        "web3.wallet" => {
-            "  (import \"env\" \"web3_wallet\" (func $web3_wallet (result i32)))\n".to_string()
-        }
-        "web3.sign" => {
-            "  (import \"env\" \"web3_sign\" (func $web3_sign (param i32) (result i32)))\n"
-                .to_string()
-        }
-        "web3.verify" => {
-            "  (import \"env\" \"web3_verify\" (func $web3_verify (param i32 i32) (result i32)))\n"
-                .to_string()
-        }
-        "web3.keccak" => {
-            "  (import \"env\" \"web3_keccak\" (func $web3_keccak (param i32) (result i32)))\n"
-                .to_string()
-        }
-        "web3.balance" => {
-            "  (import \"env\" \"web3_balance\" (func $web3_balance (param i32) (result i32)))\n"
-                .to_string()
-        }
-        "web3.send" => {
-            "  (import \"env\" \"web3_send\" (func $web3_send (param i32) (result i32)))\n"
-                .to_string()
-        }
-
-        // STEP 54: File system functions
-        "fs.read" => {
-            "  (import \"env\" \"fs_read\" (func $fs_read (param i32) (result i32)))\n".to_string()
-        }
-        "fs.write" => {
-            "  (import \"env\" \"fs_write\" (func $fs_write (param i32 i32) (result i32)))\n"
-                .to_string()
-        }
-        "fs.delete" => {
-            "  (import \"env\" \"fs_delete\" (func $fs_delete (param i32) (result i32)))\n"
-                .to_string()
-        }
-
-        _ => {
-            // Default: function with one i32 parameter
-            format!(
-                "  (import \"env\" \"{}\" (func ${} (param i32)))\n",
-                func_name, func_name
-            )
-        }
+/// Generate WASM import declaration for a stdlib function.
+///
+/// Known symbols are rendered from canonical stdlib ABI metadata
+/// (`compiler/src/stdlib.rs::KNOWN_CODEGEN_IMPORTS`), which includes fixed
+/// source-callable imports, variant options (print/println), internal compiler
+/// imports (string_eq), and legacy codegen-known entries that are not
+/// source-reachable (web3.verify). The fallback is preserved for compatibility
+/// with any pre-existing unknown symbol behavior, but tests assert no drift.
+fn wasm_val_type(ty: crate::ir::IRValueType) -> &'static str {
+    match ty {
+        crate::ir::IRValueType::I32 => "i32",
+        crate::ir::IRValueType::I64 => "i64",
     }
+}
+
+fn generate_import(func_name: &str) -> String {
+    if let Some(k) = crate::stdlib::known_codegen_import(func_name) {
+        return crate::stdlib::format_wasm_import(&k.decl);
+    }
+
+    // Default: function with one i32 parameter (compatibility fallback; must not
+    // be hit by known stdlib/codegen symbols).
+    format!(
+        "  (import \"env\" \"{}\" (func ${} (param i32)))\n",
+        func_name, func_name
+    )
 }
 
 /// Generate a single function in WASM
@@ -472,6 +390,117 @@ pub fn generate_function(
     param_count: usize, // STEP 46: Number of parameters
     local_count: usize,
 ) -> String {
+    let param_types = vec![crate::ir::IRValueType::I32; param_count];
+    let local_types = vec![crate::ir::IRValueType::I32; local_count];
+    generate_function_typed(
+        name,
+        instrs,
+        allocator,
+        param_count,
+        local_count,
+        &param_types,
+        crate::ir::IRValueType::I32,
+        &local_types,
+        CompileOptions::default(),
+    )
+    .expect("legacy i32 function signature should be valid")
+}
+
+pub fn generate_function_typed(
+    name: &str,
+    instrs: &[IRInstr],
+    allocator: &MemoryAllocator,
+    param_count: usize,
+    local_count: usize,
+    param_types: &[crate::ir::IRValueType],
+    result_type: crate::ir::IRValueType,
+    local_types: &[crate::ir::IRValueType],
+    options: CompileOptions,
+) -> Result<String, crate::error::CompileError> {
+    if param_types.len() != param_count {
+        return Err(crate::error::CompileError::new(
+            crate::error::ErrorKind::Other,
+            &format!(
+                "internal codegen error: param type metadata length mismatch for '{}'",
+                name
+            ),
+            None,
+            0,
+            0,
+        )
+        .with_code("AX-CG-0001")
+        .with_stage(crate::error::DiagnosticStage::Codegen));
+    }
+    if local_types.len() != local_count {
+        return Err(crate::error::CompileError::new(
+            crate::error::ErrorKind::Other,
+            &format!(
+                "internal codegen error: local type metadata length mismatch for '{}'",
+                name
+            ),
+            None,
+            0,
+            0,
+        )
+        .with_code("AX-CG-0001")
+        .with_stage(crate::error::DiagnosticStage::Codegen));
+    }
+    if local_count < param_count {
+        return Err(crate::error::CompileError::new(
+            crate::error::ErrorKind::Other,
+            &format!(
+                "internal codegen error: local_count < param_count for '{}'",
+                name
+            ),
+            None,
+            0,
+            0,
+        )
+        .with_code("AX-CG-0001")
+        .with_stage(crate::error::DiagnosticStage::Codegen));
+    }
+    if local_types
+        .iter()
+        .take(param_count)
+        .copied()
+        .collect::<Vec<_>>()
+        != param_types.to_vec()
+    {
+        return Err(crate::error::CompileError::new(
+            crate::error::ErrorKind::Other,
+            &format!(
+                "internal codegen error: param/local slot type metadata mismatch for '{}'",
+                name
+            ),
+            None,
+            0,
+            0,
+        )
+        .with_code("AX-CG-0001")
+        .with_stage(crate::error::DiagnosticStage::Codegen));
+    }
+
+    let has_i64 = param_types.iter().any(|t| t.is_i64())
+        || result_type.is_i64()
+        || local_types.iter().any(|t| t.is_i64());
+    // ABI v0 must not emit i64/U64 execution.
+    // (This is a safety net; typechecker/lowering should reject unsupported U64 usage.)
+    if has_i64 && options.abi_target != crate::abi::AbiTarget::V1 {
+        return Err(crate::error::CompileError::new(
+            crate::error::ErrorKind::TypeError,
+            &format!(
+                "I64/U64 typed WASM codegen requires explicit ABI v1 target for function '{}'",
+                name
+            ),
+            None,
+            0,
+            0,
+        )
+        .with_code("AX-CG-0201")
+        .with_stage(crate::error::DiagnosticStage::Codegen)
+        .help("Select ABI v1 explicitly for the supported U64 subset; ABI v0 remains i32-only."));
+    }
+
     // The array scratch locals at the end of the function, which lowering
     // reserved by raising `local_count`: base, index, value, a copy of the stack
     // top, and the element count.
@@ -485,29 +514,29 @@ pub fn generate_function(
     // Parameters are the first `param_count` locals
     func_def.push_str(&format!("  (func ${}", wasm_func_name));
 
-    // Add parameters (all as i32 for V1)
-    for _ in 0..param_count {
-        func_def.push_str(" (param i32)");
+    // Add parameters
+    for ty in param_types.iter() {
+        func_def.push_str(&format!(" (param {})", wasm_val_type(*ty)));
     }
 
     // Add result type
-    func_def.push_str(" (result i32)\n");
+    func_def.push_str(&format!(" (result {})\n", wasm_val_type(result_type)));
 
     // STEP 46: Declare non-parameter local variables
     // In WASM, parameters are already declared, so we only need to declare
     // locals that are NOT parameters
     let non_param_locals = local_count.saturating_sub(param_count);
-
     if non_param_locals > 0 {
         func_def.push_str("    (local");
-        for _ in 0..non_param_locals {
-            func_def.push_str(" i32");
+        for ty in local_types.iter().skip(param_count) {
+            func_def.push_str(" ");
+            func_def.push_str(wasm_val_type(*ty));
         }
         func_def.push_str(")\n");
     }
 
     // Generate function body
-    let body = generate_body(instrs, allocator, scratch);
+    let body = generate_body(instrs, allocator, scratch)?;
     func_def.push_str(&body);
 
     // Function close
@@ -519,7 +548,7 @@ pub fn generate_function(
         name, wasm_func_name
     ));
 
-    func_def
+    Ok(func_def)
 }
 
 /// Push the bounds check an element access runs before it touches memory.
@@ -589,7 +618,11 @@ fn push_bounds_check(body: &mut String, base: usize, index: usize) {
 }
 
 /// Generate function body from IR instructions
-fn generate_body(instrs: &[IRInstr], allocator: &MemoryAllocator, scratch: usize) -> String {
+fn generate_body(
+    instrs: &[IRInstr],
+    allocator: &MemoryAllocator,
+    scratch: usize,
+) -> Result<String, crate::error::CompileError> {
     let (base, index, value, dup, len) =
         (scratch, scratch + 1, scratch + 2, scratch + 3, scratch + 4);
     let mut body = String::new();
@@ -599,6 +632,16 @@ fn generate_body(instrs: &[IRInstr], allocator: &MemoryAllocator, scratch: usize
             // Constants
             IRInstr::LoadConstInt(n) => {
                 body.push_str(&format!("    i32.const {}\n", n));
+            }
+            IRInstr::LoadConstU64(n) => {
+                // Emit as a decimal WAT i64 literal. For values > i64::MAX this uses
+                // two's-complement signed spelling so the 64-bit pattern is preserved.
+                let lit = if *n > i64::MAX as u64 {
+                    format!("-{}", (u64::MAX - *n + 1) as u128)
+                } else {
+                    (*n).to_string()
+                };
+                body.push_str(&format!("    i64.const {}\n", lit));
             }
             IRInstr::LoadConstFloat(f) => {
                 body.push_str(&format!("    f32.const {}\n", f));
@@ -667,6 +710,22 @@ fn generate_body(instrs: &[IRInstr], allocator: &MemoryAllocator, scratch: usize
             IRInstr::Mod => {
                 body.push_str("    i32.rem_s\n");
             }
+            // Arithmetic (u64 unsigned/wrapping where applicable)
+            IRInstr::AddU64 => {
+                body.push_str("    i64.add\n");
+            }
+            IRInstr::SubU64 => {
+                body.push_str("    i64.sub\n");
+            }
+            IRInstr::MulU64 => {
+                body.push_str("    i64.mul\n");
+            }
+            IRInstr::DivU64 => {
+                body.push_str("    i64.div_u\n");
+            }
+            IRInstr::RemU64 => {
+                body.push_str("    i64.rem_u\n");
+            }
 
             // Comparison (i32)
             IRInstr::Eq => {
@@ -689,6 +748,25 @@ fn generate_body(instrs: &[IRInstr], allocator: &MemoryAllocator, scratch: usize
             }
             IRInstr::Ge => {
                 body.push_str("    i32.ge_s\n");
+            }
+            // Comparison (u64 unsigned) -> i32 bool result
+            IRInstr::EqU64 => {
+                body.push_str("    i64.eq\n");
+            }
+            IRInstr::NeU64 => {
+                body.push_str("    i64.ne\n");
+            }
+            IRInstr::LtU64 => {
+                body.push_str("    i64.lt_u\n");
+            }
+            IRInstr::LeU64 => {
+                body.push_str("    i64.le_u\n");
+            }
+            IRInstr::GtU64 => {
+                body.push_str("    i64.gt_u\n");
+            }
+            IRInstr::GeU64 => {
+                body.push_str("    i64.ge_u\n");
             }
 
             // Logical
@@ -756,9 +834,30 @@ fn generate_body(instrs: &[IRInstr], allocator: &MemoryAllocator, scratch: usize
             }
 
             // Function calls
-            IRInstr::Call(func_name, _arg_count) => {
-                // STEP 49: Sanitize function names for WASM (replace dots with underscores)
-                let wasm_func_name = func_name.replace('.', "_");
+            IRInstr::Call {
+                name,
+                param_types,
+                result_type: _,
+                arg_types,
+            } => {
+                if param_types.len() != arg_types.len()
+                    || param_types
+                        .iter()
+                        .zip(arg_types.iter())
+                        .any(|(p, a)| p != a)
+                {
+                    return Err(crate::error::CompileError::new(
+                        crate::error::ErrorKind::TypeError,
+                        &format!("internal typed call metadata mismatch for '{}'", name),
+                        None,
+                        0,
+                        0,
+                    )
+                    .with_code("AX-CG-0300")
+                    .with_stage(crate::error::DiagnosticStage::Codegen));
+                }
+                // I64 call signatures are supported in this vertical slice.
+                let wasm_func_name = name.replace('.', "_");
                 body.push_str(&format!("    call ${}\n", wasm_func_name));
             }
 
@@ -928,7 +1027,7 @@ fn generate_body(instrs: &[IRInstr], allocator: &MemoryAllocator, scratch: usize
         }
     }
 
-    body
+    Ok(body)
 }
 
 /// Escape strings for WAT comments

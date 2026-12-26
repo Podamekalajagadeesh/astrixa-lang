@@ -129,6 +129,10 @@ fn run(source: &str) -> Result<RunOutcome, String> {
     linker
         .func_wrap("env", "panic", |_ptr: i32| {})
         .expect("panic should register");
+    // These tests check control flow, not gas accounting.
+    linker
+        .func_wrap("env", "gas_charge", |_amount: i32| {})
+        .expect("gas_charge should register");
 
     let instance = linker
         .instantiate_and_start(&mut store, &module)

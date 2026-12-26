@@ -10,6 +10,12 @@ any of it yourself.
 
 ---
 
+## M1 specification baseline
+- Normative M1 index: [`../spec/README.md`](../spec/README.md) and RFC 0014 (`../rfcs/0014-m1-spec-abi-baseline.md`).
+- ABI v0 is a **legacy baseline** (not a correctness guarantee). Inconsistent/approximate/unsupported legacy behavior is labeled in `spec/host-abi-v0.md`.
+- String/memory ABI is **non-normative** (`spec/string-memory-abi-draft.md`).
+- Builtin/import counts are provisional until automated parity checks derive them from compiler/runtime code.
+
 ## 📊 Feature Status Overview
 
 | Feature | Status | Production Ready? | Notes |
@@ -17,14 +23,14 @@ any of it yourself.
 | **Core Language** | ✅ Alpha | ⚠️ Experimental | Functions, variables, control flow, loops, arrays |
 | **Type System** | ✅ Working | ⚠️ Alpha | Static typing with inference; records with field access; no generics |
 | **WebAssembly** | ✅ Working | ✅ Yes | Full compilation pipeline |
-| **Standard Library** | ✅ Partial | ⚠️ Basic only | 29 host builtins; 2 of 11 `.ax` modules parse |
-| **Smart Contracts (Astrixcoin subset)** | 🚧 MVP (compiler+local runner) | ❌ No | `contract/state/event/fn`, `Address/u256/u64/bytes32/bytes/map`, `msg/tx/block`, `require/assert/revert/emit`, internal contract calls, hex literals, storage/map hooks, `gas_left/gas_charge`, ABI JSON (wasm/signature/selector/slots); `runtime/run_contract.js` runs/inspects/exec-batches methods (selector dispatch, dry-run, receipts, JSON state); no real 256-bit ABI/storage layout/instruction gas/VM/tx/chain |
+| **Standard Library** | ✅ Partial | ⚠️ Basic only | Compiler registry has 39 entries (provisional until automated parity checks); category counts and support status are in `spec/host-abi-v0.md`. 2 of 11 `.ax` modules parse (`math.ax`, `risk.ax`) |
+| **Smart Contracts (Astrixcoin subset)** | 🚧 MVP (compiler+local runner) | ❌ No | Experimental RFC 0013 subset only. `runtime/run_contract.js` executes local methods with JSON state/context; no real 256-bit ABI/storage layout/instruction gas/VM/tx/ledger/consensus/chain. Not a production blockchain VM |
 | **Astrixcoin (ETH-like chain)** | 🚧 Planned | ❌ No | Not started; see [ASTRIXCOIN_ROADMAP.md](ASTRIXCOIN_ROADMAP.md) |
-| **AI Operations** | ✅ Mock + live provider | ⚠️ Limited | OpenAI-compatible; mock when offline, and it says so |
+| **AI Operations** | ✅ Mock + live provider | ⚠️ Limited | `ai.generate/classify/embed` host builtins; mock when unconfigured, OpenAI-compatible live mode when configured |
 | **Web Server Runtime** | 🚧 Not implemented | ❌ No | Design only; `stdlib/web.ax` does not parse |
 | **Package Manager** | ⚠️ Local only | ❌ No | `add`/`remove`/`list` work; no registry, version ignored |
-| **VS Code Extension** | 🚧 Compiles | ❌ No | ~420 lines; built in CI, but not published and not launched against a real editor |
-| **Language Server (LSP)** | ✅ Working | ⚠️ Limited | Hover, completion, diagnostics, symbols, go-to-definition — all textual, and checked against the compiler by `lsp/tests/differential.rs` |
+| **VS Code Extension** | 🚧 Compiles | ❌ No | ~420 lines; TS compiles in CI; not published and not launched against a real editor |
+| **Language Server (LSP)** | ✅ Working | ⚠️ Limited | Hover/completion/diagnostics/symbols/definition; textual + compiler-assisted diagnostics paths exist, protocol-tested (`lsp/tests/protocol.rs`, `lsp/tests/differential.rs`) |
 
 ---
 
