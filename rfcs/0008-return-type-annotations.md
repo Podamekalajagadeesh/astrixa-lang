@@ -55,7 +55,7 @@ that is about neither `Server` nor the arrow.
 measurement contradicts the reading the table above invites:
 
 - 270 annotations exist, across 13 files.
-- **21** of them are in files the parser accepts once the annotation is removed.
+- **25** of them are in files the parser accepts once the annotation is removed.
 - Stripping the annotations from all 13 files leaves **zero** that compile.
 
 The rest are blocked by features this RFC does not touch: `export type X { }`
