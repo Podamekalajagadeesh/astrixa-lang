@@ -5,6 +5,9 @@
 //! Keeping one definition also means a stage cannot be silently skipped by one
 //! caller and applied by another.
 
+// Keep the public structured diagnostic type by value for API compatibility.
+#![allow(clippy::result_large_err)]
+
 use crate::abi::CompileOptions;
 use crate::codegen::abi_marker;
 use crate::error::CompileError;

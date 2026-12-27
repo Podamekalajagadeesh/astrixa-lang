@@ -8,6 +8,9 @@
 //! 2. Generates linear instruction sequences
 //! 3. Resolves control flow to jump targets
 //! 4. Produces optimizable IR
+
+// Keep the public structured diagnostic type by value for API compatibility.
+#![allow(clippy::result_large_err)]
 //! 5. Maps stdlib calls to CallStd instructions
 
 use crate::abi::{AbiTarget, CompileOptions};

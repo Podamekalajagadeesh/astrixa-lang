@@ -2109,7 +2109,7 @@ impl TypeChecker {
                     if let Some(arity) = crate::stdlib::builtin_arity(name) {
                         let ok = match name.as_str() {
                             "require" => args.len() == 1 || args.len() == 2,
-                            "revert" => args.len() == 0 || args.len() == 1,
+                            "revert" => args.is_empty() || args.len() == 1,
                             _ => args.len() == arity,
                         };
                         if !ok {
@@ -2933,7 +2933,7 @@ impl TypeChecker {
                     // `ai.classify("a", "b")` arrives here and not at `ExprKind::Call`.
                     let ok = match qualified.as_str() {
                         "require" => args.len() == 1 || args.len() == 2,
-                        "revert" => args.len() == 0 || args.len() == 1,
+                        "revert" => args.is_empty() || args.len() == 1,
                         _ => args.len() == arity,
                     };
                     if !ok {

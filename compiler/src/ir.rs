@@ -1,15 +1,15 @@
-/// ASTRIXA Intermediate Representation (IR)
-///
-/// The IR is a simplified, linear representation of the program that is:
-/// - Easy to analyze
-/// - Easy to optimize
-/// - Easy to target multiple backends (WASM, native, bytecode)
-///
-/// Design principles:
-/// - Stack-based (easy to translate to bytecode/WASM)
-/// - Explicit operations (no hidden conversions)
-/// - Mostly type-erased ops; slot/signature value types are carried as metadata
-///   for ABI/lowering/codegen validation (all existing ABI v0 paths remain i32).
+//! ASTRIXA Intermediate Representation (IR)
+//!
+//! The IR is a simplified, linear representation of the program that is:
+//! - Easy to analyze
+//! - Easy to optimize
+//! - Easy to target multiple backends (WASM, native, bytecode)
+//!
+//! Design principles:
+//! - Stack-based (easy to translate to bytecode/WASM)
+//! - Explicit operations (no hidden conversions)
+//! - Mostly type-erased ops; slot/signature value types are carried as metadata
+//!   for ABI/lowering/codegen validation (all existing ABI v0 paths remain i32).
 
 /// Minimal IR value type metadata (ABI/lowering/codegen boundary).
 /// Existing ABI v0 execution remains i32-only.

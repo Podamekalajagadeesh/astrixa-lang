@@ -159,9 +159,10 @@ fn inline_in_function(function: &mut IRFunction, candidates: &HashMap<String, In
                                 .local_types
                                 .extend(callee.local_types.iter().copied());
                         } else if added_locals > 0 {
-                            function.local_types.extend(
-                                std::iter::repeat(crate::ir::IRValueType::I32).take(added_locals),
-                            );
+                            let target_len = function.local_types.len() + added_locals;
+                            function
+                                .local_types
+                                .resize(target_len, crate::ir::IRValueType::I32);
                         }
                         if function.param_types.is_empty() {
                             function.param_types =

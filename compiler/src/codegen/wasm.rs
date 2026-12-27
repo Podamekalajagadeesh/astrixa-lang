@@ -19,6 +19,9 @@
 //! Return           → return
 //! etc.
 
+// Keep the public structured diagnostic type by value for API compatibility.
+#![allow(clippy::result_large_err)]
+
 use crate::abi::CompileOptions;
 use crate::ir::{IRInstr, IRModule};
 use std::collections::{BTreeSet, HashMap};
@@ -406,6 +409,7 @@ pub fn generate_function(
     .expect("legacy i32 function signature should be valid")
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn generate_function_typed(
     name: &str,
     instrs: &[IRInstr],
@@ -529,7 +533,7 @@ pub fn generate_function_typed(
     if non_param_locals > 0 {
         func_def.push_str("    (local");
         for ty in local_types.iter().skip(param_count) {
-            func_def.push_str(" ");
+            func_def.push(' ');
             func_def.push_str(wasm_val_type(*ty));
         }
         func_def.push_str(")\n");

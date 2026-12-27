@@ -1,3 +1,6 @@
+// Keep the public structured diagnostic type by value for API compatibility.
+#![allow(clippy::result_large_err)]
+
 use crate::ast::{
     Expr, ExprKind, MatchArm, Param, Pattern, PatternKind, Pos, Span, Stmt, StmtKind,
 };
@@ -2860,12 +2863,12 @@ impl Parser {
             }
             Token::InvalidNumber(msg) => {
                 let msg = msg.clone();
-                return Err(CompileError::syntax_error(
+                Err(CompileError::syntax_error(
                     &msg,
                     self.file.clone(),
                     start.line,
                     start.column,
-                ));
+                ))
             }
             Token::String(s) => {
                 let s = s.clone();

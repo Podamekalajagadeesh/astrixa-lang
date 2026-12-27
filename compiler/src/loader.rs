@@ -1,3 +1,6 @@
+// Keep the public structured diagnostic type by value for API compatibility.
+#![allow(clippy::result_large_err)]
+
 use crate::ast::{Expr, ExprKind, MatchArm, Module, Param, Span, Stmt, StmtKind};
 use crate::error::{CompileError, ErrorKind};
 use crate::lexer::Lexer;
