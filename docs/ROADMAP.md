@@ -44,7 +44,7 @@ test, and the test asserts on behaviour rather than on a substring.
 ## Current status
 
 **Version:** 0.2.0-dev (pre-release)
-**Tests:** 687 compiler (649 integration in `compiler/tests/`, 38 unit in
+**Tests:** 879 compiler (824 integration in `compiler/tests/`, 55 unit in
 `compiler/src/`), 16 language server (11 differential against the compiler, 5
 protocol), 26 CLI — every figure checked by
 `compiler/tests/docs_claims.rs`
