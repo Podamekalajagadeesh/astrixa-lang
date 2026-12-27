@@ -175,6 +175,22 @@ fn the_dotted_spelling_is_checked_as_well() {
             "fn main {\n  let b = web3.balance(42)\n  println(b)\n}\n",
             "'web3.balance'",
         ),
+        (
+            "fn main {\n  let ok = string.contains(42, \"a\")\n  println(ok)\n}\n",
+            "'string.contains'",
+        ),
+        (
+            "fn main {\n  let ok = string.starts_with(42, \"a\")\n  println(ok)\n}\n",
+            "'string.starts_with'",
+        ),
+        (
+            "fn main {\n  let ok = string.ends_with(42, \"a\")\n  println(ok)\n}\n",
+            "'string.ends_with'",
+        ),
+        (
+            "fn main {\n  let t = string.trim(42)\n  println(t)\n}\n",
+            "'string.trim'",
+        ),
     ];
     for (source, name) in cases {
         let msg = error_for(source);
@@ -217,6 +233,10 @@ fn the_accepted_arguments_still_compile() {
         "fn main {\n  let r = ai.classify(\"routine payroll transfer\")\n  println(r)\n}\n",
         "fn main {\n  let b = web3.balance(\"0xabc\")\n  println(b)\n}\n",
         "fn main {\n  let xs = [1, 2]\n  println(len(xs))\n}\n",
+        "fn main {\n  println(string.contains(\"abc\", \"b\"))\n}\n",
+        "fn main {\n  println(string.starts_with(\"abc\", \"a\"))\n}\n",
+        "fn main {\n  println(string.ends_with(\"abc\", \"c\"))\n}\n",
+        "fn main {\n  println(string.trim(\"  abc  \"))\n}\n",
     ];
     for source in programs {
         accepts(source);

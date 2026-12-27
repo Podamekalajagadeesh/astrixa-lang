@@ -43,7 +43,7 @@ fn manifest_matches_compiler_metadata_contract() {
         .iter()
         .map(|f| f.name.to_string())
         .collect();
-    assert_eq!(source_names.len(), 39);
+    assert_eq!(source_names.len(), 43);
 
     let known: BTreeSet<String> = astrixa::stdlib::KNOWN_CODEGEN_IMPORTS
         .iter()

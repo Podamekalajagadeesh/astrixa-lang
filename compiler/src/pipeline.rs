@@ -511,5 +511,6 @@ pub fn compile_to_wat_abis_with_search_paths_and_options(
     let optimized = optimize_module(&ir);
     let wat = crate::codegen::wasm::generate_wasm_module_with_options_result(&optimized, options)
         .map_err(CompileError_::Codegen)?;
+    let wat = crate::codegen::string_helpers::inject_string_helpers(wat, &optimized);
     Ok((wat, imported_files, abis))
 }

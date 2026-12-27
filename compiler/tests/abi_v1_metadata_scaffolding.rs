@@ -209,7 +209,7 @@ fn u256_limbs_remain_private_and_no_v1_reachability_claims() {
         assert!(stdlib::known_codegen_import(sig.name).is_none());
     }
     stdlib::validate_metadata_consistency().expect("v0 metadata must remain consistent");
-    assert_eq!(STDLIB_FUNCTIONS.len(), 39);
+    assert_eq!(STDLIB_FUNCTIONS.len(), 43);
 }
 
 #[test]

@@ -219,6 +219,17 @@ fn a_literal_may_still_be_printed_compared_and_passed_to_a_builtin() {
     compiles_to_valid("fn main {\n  println(\"hello\")\n}\n");
     compiles_to_valid("fn main {\n  if \"a\" == \"a\" {\n    println(\"same\")\n  }\n}\n");
     compiles_to_valid("fn main {\n  println(web3.keccak(\"hello\"))\n}\n");
+
+    for source in [
+        "fn main {\n  let ok = string.contains(\"hello\", \"ell\")\n  println(ok)\n}\n",
+        "fn main {\n  println(string.starts_with(\"hello\", \"he\"))\n}\n",
+        "fn main {\n  println(string.ends_with(\"hello\", \"lo\"))\n}\n",
+        "fn main {\n  let t = string.trim(\"  hello  \")\n  println(t)\n}\n",
+        "fn announce(s: string) -> string {\n  return string.trim(s)\n}\nfn main {\n  println(announce(\" hi \"))\n}\n",
+        "fn main {\n  let s = ai.classify(\"x\")\n  if string.contains(s, \"pos\") {\n    println(string.trim(s))\n  }\n}\n",
+    ] {
+        compiles_to_valid(source);
+    }
 }
 
 #[test]

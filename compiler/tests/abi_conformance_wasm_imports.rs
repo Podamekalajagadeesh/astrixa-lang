@@ -132,6 +132,24 @@ fn core_ops_len_panic_exit() {
     );
     assert_imports_exact(r#"fn main() { panic("boom") }"#, &["panic"]);
     assert_imports_exact(r#"fn main() { exit(0) }"#, &["exit"]);
+    // String utilities are internal WASM helpers, not host imports. Only the
+    // result consumer's import should appear.
+    assert_imports_exact(
+        r#"fn main() { println(string.contains("abc", "b")) }"#,
+        &["println_int"],
+    );
+    assert_imports_exact(
+        r#"fn main() { println(string.starts_with("abc", "a")) }"#,
+        &["println_int"],
+    );
+    assert_imports_exact(
+        r#"fn main() { println(string.ends_with("abc", "c")) }"#,
+        &["println_int"],
+    );
+    assert_imports_exact(
+        r#"fn main() { println(string.trim(" abc ")) }"#,
+        &["println_text"],
+    );
 }
 
 #[test]

@@ -16,7 +16,7 @@ errors**:
 ```text
 TypeError in app.ax:0
 no function named 'ai.model'. It is neither a stdlib function nor one brought in by
-an `import`; the stdlib modules are: ai, web3, fs
+an `import`; the stdlib modules are: ai, web3, fs, string
 ```
 
 `stdlib/ai.ax` is a design sketch describing the wider API. It does not parse, and

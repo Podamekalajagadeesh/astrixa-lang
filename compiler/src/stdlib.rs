@@ -27,6 +27,7 @@ pub enum StdlibCategory {
 pub enum AbiValueKind {
     Int,
     String,
+    Bool,
     Void,
 }
 
@@ -86,6 +87,7 @@ pub enum WasmImportMapping {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoDirectImportReason {
     LoweredToControlFlowAndPanic,
+    InternalWasmHelper,
     ReservedUnmapped,
 }
 
@@ -916,6 +918,10 @@ pub fn builtin_arg_kind(name: &str, index: usize) -> Option<ArgKind> {
         ("web3.sign", 0) | ("web3.keccak", 0) | ("web3.balance", 0) | ("web3.send", 0) => {
             Some(Text)
         }
+        ("string.contains", 0 | 1)
+        | ("string.starts_with", 0 | 1)
+        | ("string.ends_with", 0 | 1)
+        | ("string.trim", 0) => Some(Text),
         // storage hooks are MVP numeric-slot based; typechecker special-cases these.
         // NOTE (metadata limitation): ArgKind is scalar and cannot express the real
         // storage_map_* distinctions (explicit mapId/key restricted to Int|Bool|Address;
@@ -989,6 +995,20 @@ pub fn is_stdlib(name: &str) -> bool {
     STDLIB_FUNCTIONS.iter().any(|f| f.name == name)
 }
 
+/// IR symbol of the internal WASM helper for a `string.*` utility builtin.
+///
+/// These builtins emit typed internal calls rather than host imports; codegen
+/// injects the matching helper definitions from `codegen::string_helpers`.
+pub fn string_helper_symbol(name: &str) -> Option<&'static str> {
+    match name {
+        "string.contains" => Some(crate::codegen::string_helpers::STR_CONTAINS_HELPER),
+        "string.starts_with" => Some(crate::codegen::string_helpers::STR_STARTS_WITH_HELPER),
+        "string.ends_with" => Some(crate::codegen::string_helpers::STR_ENDS_WITH_HELPER),
+        "string.trim" => Some(crate::codegen::string_helpers::STR_TRIM_HELPER),
+        _ => None,
+    }
+}
+
 /// Builtins whose argument may be text.
 ///
 /// `print` and `println` reach the runtime as two imports — `print_text` for a
@@ -1049,6 +1069,7 @@ pub fn builtin_return_type(name: &str) -> crate::types::Type {
         // since RFC 0009 a literal is stored the same way, so there is one type
         // for both.
         Some("string") => crate::types::Type::String,
+        Some("bool") => crate::types::Type::Bool,
         // `void` builtins leave no value behind, and an unknown name is not a
         // builtin at all.
         _ => crate::types::Type::Unknown,
@@ -1175,11 +1196,12 @@ pub fn validate_metadata_consistency() -> Result<(), String> {
         // return type mapping consistency
         let expected_rt = match f.return_type {
             "int" | "string" => AbiValueKind::Int,
+            "bool" => AbiValueKind::Bool,
             "void" => AbiValueKind::Void,
             _ => return Err(format!("{}: unknown return_type {}", f.name, f.return_type)),
         };
         let expected_wasm_results: &[WasmVal] = match expected_rt {
-            AbiValueKind::Int | AbiValueKind::String => R_I32,
+            AbiValueKind::Int | AbiValueKind::String | AbiValueKind::Bool => R_I32,
             AbiValueKind::Void => R_NONE,
         };
         // source callability vs mapping
@@ -1225,9 +1247,17 @@ pub fn validate_metadata_consistency() -> Result<(), String> {
                     }
                 }
             }
-            (SourceCallability::Callable, WasmImportMapping::NoDirectImport(_)) => {
-                // only allowed for control-flow-lowered builtins; currently require/assert/revert
-                if !matches!(f.name, "require" | "assert" | "revert") {
+            (SourceCallability::Callable, WasmImportMapping::NoDirectImport(reason)) => {
+                let allowed = match reason {
+                    NoDirectImportReason::LoweredToControlFlowAndPanic => {
+                        matches!(f.name, "require" | "assert" | "revert")
+                    }
+                    NoDirectImportReason::InternalWasmHelper => {
+                        string_helper_symbol(f.name).is_some()
+                    }
+                    NoDirectImportReason::ReservedUnmapped => false,
+                };
+                if !allowed {
                     return Err(format!(
                         "{}: callable source builtin missing direct import mapping",
                         f.name
@@ -2054,6 +2084,66 @@ pub static STDLIB_FUNCTIONS: &[StdlibFunction] = &[
         },
     },
     StdlibFunction {
+        name: "string.contains",
+        category: StdlibCategory::String,
+        description: "Return true when a string contains a substring",
+        param_count: 2,
+        return_type: "bool",
+        abi: SourceBuiltinAbi {
+            args: A_STR_STR,
+            callability: SourceCallability::Callable,
+            wasm_mapping: no_direct(NoDirectImportReason::InternalWasmHelper),
+            capability: CAP_NONE,
+            determinism: DeterminismClass::Deterministic,
+            support: SupportStatus::Supported,
+        },
+    },
+    StdlibFunction {
+        name: "string.starts_with",
+        category: StdlibCategory::String,
+        description: "Return true when a string begins with a prefix",
+        param_count: 2,
+        return_type: "bool",
+        abi: SourceBuiltinAbi {
+            args: A_STR_STR,
+            callability: SourceCallability::Callable,
+            wasm_mapping: no_direct(NoDirectImportReason::InternalWasmHelper),
+            capability: CAP_NONE,
+            determinism: DeterminismClass::Deterministic,
+            support: SupportStatus::Supported,
+        },
+    },
+    StdlibFunction {
+        name: "string.ends_with",
+        category: StdlibCategory::String,
+        description: "Return true when a string ends with a suffix",
+        param_count: 2,
+        return_type: "bool",
+        abi: SourceBuiltinAbi {
+            args: A_STR_STR,
+            callability: SourceCallability::Callable,
+            wasm_mapping: no_direct(NoDirectImportReason::InternalWasmHelper),
+            capability: CAP_NONE,
+            determinism: DeterminismClass::Deterministic,
+            support: SupportStatus::Supported,
+        },
+    },
+    StdlibFunction {
+        name: "string.trim",
+        category: StdlibCategory::String,
+        description: "Return a copy with leading and trailing ASCII whitespace removed",
+        param_count: 1,
+        return_type: "string",
+        abi: SourceBuiltinAbi {
+            args: A_STR,
+            callability: SourceCallability::Callable,
+            wasm_mapping: no_direct(NoDirectImportReason::InternalWasmHelper),
+            capability: CAP_NONE,
+            determinism: DeterminismClass::Deterministic,
+            support: SupportStatus::Supported,
+        },
+    },
+    StdlibFunction {
         name: "abs",
         category: StdlibCategory::Math,
         description: "Absolute value of a number",
@@ -2603,15 +2693,15 @@ mod tests {
     }
 
     #[test]
-    fn source_builtin_metadata_is_present_and_consistent_for_all_39() {
-        assert_eq!(STDLIB_FUNCTIONS.len(), 39);
+    fn source_builtin_metadata_is_present_and_consistent_for_all_43() {
+        assert_eq!(STDLIB_FUNCTIONS.len(), 43);
         validate_metadata_consistency().unwrap();
 
         // Existing source arity/return types remain unchanged (spot-check full set by invariant).
         for f in STDLIB_FUNCTIONS {
             assert_eq!(f.abi.args.len(), f.param_count, "{}", f.name);
             match f.return_type {
-                "int" | "string" | "void" => {}
+                "int" | "string" | "bool" | "void" => {}
                 other => panic!("{} unexpected return type {}", f.name, other),
             }
         }

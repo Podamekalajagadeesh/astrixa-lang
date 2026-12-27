@@ -107,6 +107,18 @@ fn a_qualified_builtin_is_checked_too() {
         msg.contains("'ai.classify' expects 1 argument, got 2"),
         "unexpected message: {msg}"
     );
+
+    let msg = error_for("fn main {\n  let ok = string.contains(\"a\")\n  println(ok)\n}\n");
+    assert!(
+        msg.contains("'string.contains' expects 2 arguments, got 1"),
+        "unexpected message: {msg}"
+    );
+
+    let msg = error_for("fn main {\n  let t = string.trim(\"a\", \"b\")\n  println(t)\n}\n");
+    assert!(
+        msg.contains("'string.trim' expects 1 argument, got 2"),
+        "unexpected message: {msg}"
+    );
 }
 
 #[test]
@@ -119,6 +131,10 @@ fn a_correct_number_of_arguments_still_compiles() {
     accepts("fn main {\n  let r = ai.classify(\"a\")\n  println(r)\n}\n");
     accepts("fn main {\n  let s = web3.sign(\"a\")\n  println(s)\n}\n");
     accepts("fn main {\n  panic(\"boom\")\n}\n");
+    accepts("fn main {\n  println(string.contains(\"abc\", \"b\"))\n}\n");
+    accepts("fn main {\n  println(string.starts_with(\"abc\", \"a\"))\n}\n");
+    accepts("fn main {\n  println(string.ends_with(\"abc\", \"c\"))\n}\n");
+    accepts("fn main {\n  println(string.trim(\" abc \"))\n}\n");
 }
 
 #[test]

@@ -212,6 +212,8 @@ fn main() {
     // Code generation (IR → WAT)
     println!("🧬 Generating WASM/WAT...");
     let wat_module = wasm::generate_wasm_module_with_options(&optimized_ir, options);
+    let wat_module =
+        astrixa::codegen::string_helpers::inject_string_helpers(wat_module, &optimized_ir);
     println!("✅ WAT generation successful");
 
     let output_is_wasm = emit_wasm || output_file.ends_with(".wasm");

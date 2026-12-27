@@ -1112,6 +1112,153 @@ fn concatenation_handles_empty_and_unicode_strings() {
         "#);
 
     assert_eq!(output, "\nleft\nright\ncafé🚀世界\n15\n");
+
+    assert_string_utilities_behave();
+}
+
+fn assert_string_utilities_behave() {
+    let output = run(r#"
+        fn main {
+            println(string.contains("hello world", "world"))
+            println(string.contains("hello world", "xyz"))
+            println(string.contains("hello", ""))
+            println(string.contains("", ""))
+            println(string.contains("", "a"))
+            println(string.contains("ab", "abc"))
+            println(string.starts_with("hello", "he"))
+            println(string.starts_with("hello", "lo"))
+            println(string.starts_with("hello", ""))
+            println(string.starts_with("", ""))
+            println(string.starts_with("ab", "abc"))
+            println(string.ends_with("hello", "lo"))
+            println(string.ends_with("hello", "he"))
+            println(string.ends_with("hello", ""))
+            println(string.ends_with("", ""))
+            println(string.ends_with("ab", "abc"))
+            println(string.contains("aaaa", "aa"))
+            let ok = string.contains("abc", "b")
+            println(ok)
+            println(string.trim(" \t\r\nhello world \t\r\n"))
+            println(len(string.trim(" \t\r\nhello world \t\r\n")))
+            println(string.trim(" \t\r\n"))
+            println(len(string.trim(" \t\r\n")))
+            let original = "  keep  "
+            let trimmed = string.trim(original)
+            println(original)
+            println(trimmed)
+            original = " assigned "
+            println(string.trim(original))
+            println(string.trim("  café🚀  "))
+            println(len(string.trim("  café🚀  ")))
+            println(string.contains("café🚀世界", "🚀世"))
+            let answer = ai.generate("prompt")
+            println(string.starts_with(answer, "a generated"))
+            println(string.ends_with(answer, "answer"))
+            println(string.contains(answer, "generated"))
+            println(string.trim("  " + answer + "  "))
+        }
+        "#);
+
+    assert_eq!(
+        output,
+        "1\n0\n1\n1\n0\n0\n1\n0\n1\n1\n0\n1\n0\n1\n1\n0\n1\n1\n\
+         hello world\n11\n\n0\n  keep  \nkeep\nassigned\ncafé🚀\n9\n1\n\
+         1\n1\n1\na generated answer\n"
+    );
+
+    assert_string_helpers_trap_on_invalid_pointers();
+}
+
+fn assert_string_helpers_trap_on_invalid_pointers() {
+    let (mut store, instance) = instantiate(
+        r#"
+        fn text() -> string {
+            return "ok"
+        }
+        fn probe_contains(text: string, needle: string) -> int {
+            if string.contains(text, needle) {
+                return 1
+            }
+            return 0
+        }
+        fn probe_starts(text: string, prefix: string) -> int {
+            if string.starts_with(text, prefix) {
+                return 1
+            }
+            return 0
+        }
+        fn probe_ends(text: string, suffix: string) -> int {
+            if string.ends_with(text, suffix) {
+                return 1
+            }
+            return 0
+        }
+        fn probe_trim(text: string) -> string {
+            return string.trim(text)
+        }
+        fn main {}
+        "#,
+        HostAnswers::default(),
+        HostAlloc::Shared,
+    );
+
+    let memory = match instance.get_export(&store, "memory") {
+        Some(Extern::Memory(memory)) => memory,
+        _ => panic!("module did not export its memory"),
+    };
+    let memory_len = memory.data(&store).len() as i32;
+
+    let text = instance
+        .get_typed_func::<(), i32>(&store, "text")
+        .expect("text export");
+    let valid = text
+        .call(&mut store, ())
+        .expect("text should return a string");
+    let contains = instance
+        .get_typed_func::<(i32, i32), i32>(&store, "probe_contains")
+        .expect("probe_contains export");
+    let starts = instance
+        .get_typed_func::<(i32, i32), i32>(&store, "probe_starts")
+        .expect("probe_starts export");
+    let ends = instance
+        .get_typed_func::<(i32, i32), i32>(&store, "probe_ends")
+        .expect("probe_ends export");
+    let trim = instance
+        .get_typed_func::<i32, i32>(&store, "probe_trim")
+        .expect("probe_trim export");
+
+    for bad in [memory_len, -1, i32::MAX] {
+        for (left, right) in [(bad, valid), (valid, bad)] {
+            assert!(
+                contains.call(&mut store, (left, right)).is_err(),
+                "string.contains({left}, {right}) should trap"
+            );
+            assert!(
+                starts.call(&mut store, (left, right)).is_err(),
+                "string.starts_with({left}, {right}) should trap"
+            );
+            assert!(
+                ends.call(&mut store, (left, right)).is_err(),
+                "string.ends_with({left}, {right}) should trap"
+            );
+        }
+        assert!(
+            trim.call(&mut store, bad).is_err(),
+            "string.trim({bad}) should trap"
+        );
+    }
+
+    {
+        let bytes = memory.data_mut(&mut store);
+        let tail = bytes.len() - 8;
+        for byte in &mut bytes[tail..] {
+            *byte = b'a';
+        }
+    }
+    assert!(
+        trim.call(&mut store, memory_len - 8).is_err(),
+        "string.trim on an unterminated tail string should trap"
+    );
 }
 
 #[test]

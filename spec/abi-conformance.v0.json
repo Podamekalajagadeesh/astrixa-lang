@@ -1565,6 +1565,16 @@
     },
     {
       "symbols": [
+        "string.contains",
+        "string.starts_with",
+        "string.ends_with",
+        "string.trim"
+      ],
+      "kind": "no-direct-import",
+      "reason": "source builtins lowered to compiler-injected internal WASM string helpers; no runtime env import expected"
+    },
+    {
+      "symbols": [
         "storage_get",
         "storage_set",
         "storage_map_get",

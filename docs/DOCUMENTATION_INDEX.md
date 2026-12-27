@@ -45,6 +45,7 @@
 
 ### Standard Library
 - **[stdlib/math.md](stdlib/math.md)** - Executable integer math module
+- **[stdlib/string.md](stdlib/string.md)** - String search, prefix/suffix, and trim builtins
 - **[stdlib/ai.md](stdlib/ai.md)** - AI operations
 - **[stdlib/web3.md](stdlib/web3.md)** - Web3 operations
 - **[stdlib/web.md](stdlib/web.md)** - Web server framework

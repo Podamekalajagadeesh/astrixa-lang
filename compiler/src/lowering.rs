@@ -1159,6 +1159,37 @@ fn lower_expression(
             // Generate fully qualified function name: module.func
             let qualified_name = format!("{}.{}", module_name, func_name);
 
+            // `string.*` utilities lower to internal WASM helper calls injected
+            // by codegen, not to host imports.
+            if let Some(helper_name) = crate::stdlib::string_helper_symbol(&qualified_name) {
+                let helper_arity =
+                    crate::stdlib::builtin_arity(&qualified_name).unwrap_or(args.len());
+                if args.len() != helper_arity {
+                    return Err(crate::error::CompileError::new(
+                        crate::error::ErrorKind::TypeError,
+                        &format!(
+                            "'{}' expects {} arguments, got {}",
+                            qualified_name,
+                            helper_arity,
+                            args.len()
+                        ),
+                        None,
+                        expr.span.start.line,
+                        expr.span.start.column,
+                    )
+                    .with_code("AX-TYP-0301")
+                    .with_stage(crate::error::DiagnosticStage::Lowering));
+                }
+                let arg_types = args.iter().map(|_| IRValueType::I32).collect::<Vec<_>>();
+                function.add_instruction(IRInstr::Call {
+                    name: helper_name.to_string(),
+                    param_types: arg_types.clone(),
+                    arg_types,
+                    result_type: IRValueType::I32,
+                });
+                return Ok(());
+            }
+
             // STEP 52: Check if this is an AI function
             if is_ai_function(&qualified_name) {
                 function.add_instruction(IRInstr::CallAI(qualified_name));

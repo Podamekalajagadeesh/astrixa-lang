@@ -11,6 +11,7 @@ pub mod typechecker;
 pub mod types;
 pub mod codegen {
     pub mod abi_marker;
+    pub mod string_helpers;
     pub mod wasm;
 }
 pub mod abi;

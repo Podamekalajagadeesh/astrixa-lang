@@ -3024,7 +3024,7 @@ impl TypeChecker {
                 if !crate::stdlib::is_stdlib(&qualified) {
                     self.errors.push(CompileError::type_error(
                         &format!(
-                            "no function named '{}'. It is neither a stdlib function nor one brought in by an `import`; the stdlib modules are: ai, web3, fs",
+                            "no function named '{}'. It is neither a stdlib function nor one brought in by an `import`; the stdlib modules are: ai, web3, fs, string",
                             qualified
                         ),
                         self.file.clone(),
@@ -3191,10 +3191,11 @@ impl TypeChecker {
                     }
                 }
 
-                if crate::stdlib::returns_host_string(&qualified) {
-                    Type::String
-                } else {
-                    Type::Int
+                match crate::stdlib::builtin_return_type(&qualified) {
+                    Type::String => Type::String,
+                    Type::Bool => Type::Bool,
+                    Type::Void => Type::Void,
+                    _ => Type::Int,
                 }
             }
             ExprKind::Match(scrutinee, arms) => {
