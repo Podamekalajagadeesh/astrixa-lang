@@ -44,6 +44,7 @@
 - **[../lsp/README.md](../lsp/README.md)** - LSP implementation details
 
 ### Standard Library
+- **[stdlib/math.md](stdlib/math.md)** - Executable integer math module
 - **[stdlib/ai.md](stdlib/ai.md)** - AI operations
 - **[stdlib/web3.md](stdlib/web3.md)** - Web3 operations
 - **[stdlib/web.md](stdlib/web.md)** - Web server framework

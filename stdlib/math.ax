@@ -50,3 +50,20 @@ export fn power(base, exponent) {
   }
   return result
 }
+
+/// Restrict `value` to the inclusive range from `lower` to `upper`.
+///
+/// The bounds must be ordered. Reversed bounds panic rather than producing a
+/// value that is outside an ill-defined interval.
+export fn clamp(value, lower, upper) {
+  if lower > upper {
+    panic("math.clamp: lower bound exceeds upper bound")
+  }
+  if value < lower {
+    return lower
+  }
+  if value > upper {
+    return upper
+  }
+  return value
+}

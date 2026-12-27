@@ -248,7 +248,7 @@ fn error_in(project: &Project, source: &str) -> String {
 }
 
 #[test]
-fn an_imported_function_runs_and_returns_its_value() {
+fn an_imported_function_runs_and_math_clamp_obeys_bounds() {
     let project = Project::new("basic");
     project.module(
         "risk",
@@ -261,6 +261,21 @@ fn an_imported_function_runs_and_returns_its_value() {
     );
 
     assert_eq!(output, "60\n");
+
+    let project = Project::new("stdlib_math_clamp");
+    project.module("math", include_str!("../../stdlib/math.ax"));
+
+    let output = run(
+        &project,
+        "import math\n\nfn main {\n  println(math.clamp(-5, 0, 10))\n  println(math.clamp(0, 0, 10))\n  println(math.clamp(5, 0, 10))\n  println(math.clamp(10, 0, 10))\n  println(math.clamp(15, 0, 10))\n  println(math.clamp(8, 7, 7))\n}\n",
+    );
+    assert_eq!(output, "0\n0\n5\n10\n10\n7\n");
+
+    let output = run_until_panic(
+        &project,
+        "import math\n\nfn main {\n  println(math.clamp(1, 10, 0))\n}\n",
+    );
+    assert_eq!(output, "math.clamp: lower bound exceeds upper bound\n");
 }
 
 #[test]
