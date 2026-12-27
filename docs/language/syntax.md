@@ -165,17 +165,24 @@ while count < 5 {
 ### For Loops
 
 ```astrixa
-// Range-based
-for i in 0..10 {
-    print(i)
-}
+fn main {
+    // Half-open range: prints 0 through 9.
+    for i in 0..10 {
+        println(i)
+    }
 
-// Array iteration
-let names = ["Alice", "Bob", "Charlie"]
-for name in names {
-    print(name)
+    // Visits each integer or text value in order.
+    let names = ["Alice", "Bob", "Charlie"]
+    for name in names {
+        println(name)
+    }
 }
 ```
+
+`for value in array` evaluates the array expression once. Array iteration
+supports arrays of integers and text; nested arrays and arrays of records are
+not supported. `break` exits the nearest loop and `continue` advances to the
+next value.
 
 ### Break and Continue
 

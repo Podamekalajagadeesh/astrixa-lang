@@ -2105,22 +2105,23 @@ impl Parser {
         }
     }
 
-    /// Parse `for name in start..end { body }`.
+    /// Parse `for name in start..end { body }` or `for name in array { body }`.
     ///
-    /// Rewritten here into what it means - a binding, a `while`, and an
-    /// increment - so the type checker and lowering learn nothing new:
+    /// A range loop is rewritten into a binding, a `while`, and an increment,
+    /// so the type checker and lowering learn nothing new:
     ///
     /// ```text
-    /// let name = start
-    /// while name < end {
-    ///   body
+    /// let name = start - 1
+    /// while true {
     ///   name = name + 1
+    ///   if name >= end { break }
+    ///   body
     /// }
     /// ```
     ///
-    /// The increment goes after the body, so a `return` from inside the body
-    /// leaves the loop the way it would in any other language. The range is
-    /// half-open, matching `0..10` being ten iterations.
+    /// Incrementing at the top means `continue` advances to the next value.
+    /// The range is half-open, matching `0..10` being ten iterations. Array
+    /// loops similarly bind the array once, then index it until `len` is reached.
     fn parse_for(&mut self) -> Result<Stmt, CompileError> {
         // Every node the desugaring below invents - the `i = i + 1` increment, the
         // `i >= end` test, the `i = start - 1` - is given the span of the whole
@@ -2158,24 +2159,17 @@ impl Parser {
         }
         self.advance();
 
-        let start = self.parse_additive()?;
-
-        if self.current != Token::DotDot {
-            return Err(CompileError::syntax_error(
-                "Expected '..' in a for loop range",
-                self.file.clone(),
-                self.lexer.line,
-                self.lexer.column,
-            )
-            .help("The range is half-open: `for i in 0..10` runs ten times."));
-        }
-        self.advance();
-
-        let end = self.parse_additive()?;
+        let start_or_array = self.parse_additive()?;
+        let range_end = if self.current == Token::DotDot {
+            self.advance();
+            Some(self.parse_additive()?)
+        } else {
+            None
+        };
 
         if self.current != Token::LBrace {
             return Err(CompileError::syntax_error(
-                "Expected '{' after the for loop range",
+                "Expected '{' after the for loop range or array",
                 self.file.clone(),
                 self.lexer.line,
                 self.lexer.column,
@@ -2210,42 +2204,99 @@ impl Parser {
         let synth = |kind: ExprKind| Expr::new(kind, for_span);
         let synth_stmt = |kind: StmtKind| Stmt::new(kind, for_span);
 
-        let mut inner = vec![
-            synth_stmt(StmtKind::Assign {
-                name: name.clone(),
-                value: synth(ExprKind::Add(
-                    Box::new(synth(ExprKind::Identifier(name.clone()))),
-                    Box::new(synth(ExprKind::Number(1))),
-                )),
-            }),
-            synth_stmt(StmtKind::If {
-                condition: synth(ExprKind::Ge(
-                    Box::new(synth(ExprKind::Identifier(name.clone()))),
-                    Box::new(end),
-                )),
-                then_body: vec![synth_stmt(StmtKind::Break)],
-                else_body: None,
-            }),
-        ];
-        inner.extend(body);
+        let block = if let Some(end) = range_end {
+            let mut inner = vec![
+                synth_stmt(StmtKind::Assign {
+                    name: name.clone(),
+                    value: synth(ExprKind::Add(
+                        Box::new(synth(ExprKind::Identifier(name.clone()))),
+                        Box::new(synth(ExprKind::Number(1))),
+                    )),
+                }),
+                synth_stmt(StmtKind::If {
+                    condition: synth(ExprKind::Ge(
+                        Box::new(synth(ExprKind::Identifier(name.clone()))),
+                        Box::new(end),
+                    )),
+                    then_body: vec![synth_stmt(StmtKind::Break)],
+                    else_body: None,
+                }),
+            ];
+            inner.extend(body);
 
-        let block = vec![
-            synth_stmt(StmtKind::Let {
-                name: name.clone(),
-                ty: None,
-                value: synth(ExprKind::Sub(
-                    Box::new(start),
-                    Box::new(synth(ExprKind::Number(1))),
-                )),
-            }),
-            synth_stmt(StmtKind::While {
-                // `true`, because leaving is the `break` above rather than a
-                // condition. A `continue` skips that test too, which is right:
-                // it should get straight to the next value.
-                condition: synth(ExprKind::Bool(true)),
-                body: inner,
-            }),
-        ];
+            vec![
+                synth_stmt(StmtKind::Let {
+                    name: name.clone(),
+                    ty: None,
+                    value: synth(ExprKind::Sub(
+                        Box::new(start_or_array),
+                        Box::new(synth(ExprKind::Number(1))),
+                    )),
+                }),
+                synth_stmt(StmtKind::While {
+                    // A continue returns to the increment before testing the bound.
+                    condition: synth(ExprKind::Bool(true)),
+                    body: inner,
+                }),
+            ]
+        } else {
+            // These names cannot collide with source identifiers: the lexer
+            // cannot produce a NUL byte inside an identifier.
+            let array_name = format!(
+                "\0__astrixa_for_array_{}_{}",
+                for_span_start.line, for_span_start.column
+            );
+            let index_name = format!(
+                "\0__astrixa_for_index_{}_{}",
+                for_span_start.line, for_span_start.column
+            );
+            let array = || synth(ExprKind::Identifier(array_name.clone()));
+            let index = || synth(ExprKind::Identifier(index_name.clone()));
+
+            let mut inner = vec![
+                synth_stmt(StmtKind::Assign {
+                    name: index_name.clone(),
+                    value: synth(ExprKind::Add(
+                        Box::new(index()),
+                        Box::new(synth(ExprKind::Number(1))),
+                    )),
+                }),
+                synth_stmt(StmtKind::If {
+                    condition: synth(ExprKind::Ge(
+                        Box::new(index()),
+                        Box::new(synth(ExprKind::Call("len".to_string(), vec![array()]))),
+                    )),
+                    then_body: vec![synth_stmt(StmtKind::Break)],
+                    else_body: None,
+                }),
+                synth_stmt(StmtKind::Let {
+                    name,
+                    ty: None,
+                    value: synth(ExprKind::Index(Box::new(array()), Box::new(index()))),
+                }),
+            ];
+            inner.extend(body);
+
+            vec![
+                synth_stmt(StmtKind::Let {
+                    name: array_name,
+                    ty: None,
+                    value: start_or_array,
+                }),
+                synth_stmt(StmtKind::Let {
+                    name: index_name,
+                    ty: None,
+                    value: synth(ExprKind::Sub(
+                        Box::new(synth(ExprKind::Number(0))),
+                        Box::new(synth(ExprKind::Number(1))),
+                    )),
+                }),
+                synth_stmt(StmtKind::While {
+                    condition: synth(ExprKind::Bool(true)),
+                    body: inner,
+                }),
+            ]
+        };
 
         Ok(Stmt::new(
             StmtKind::Block(block),

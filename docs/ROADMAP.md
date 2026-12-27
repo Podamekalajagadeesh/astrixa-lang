@@ -44,7 +44,7 @@ test, and the test asserts on behaviour rather than on a substring.
 ## Current status
 
 **Version:** 0.2.0-dev (pre-release)
-**Tests:** 887 compiler (832 integration in `compiler/tests/`, 55 unit in
+**Tests:** 892 compiler (837 integration in `compiler/tests/`, 55 unit in
 `compiler/src/`), 16 language server (11 differential against the compiler, 5
 protocol), 26 CLI — every figure checked by
 `compiler/tests/docs_claims.rs`
@@ -76,7 +76,7 @@ WebAssembly validation while reporting success.
 ### Language
 
 Implemented: functions, `let`, assignment, `if`/`else`, `while`, `for i in a..b`
-(half-open), `break`/`continue`, arrays of integers,
+(half-open), `for value in array` over integer/text arrays, `break`/`continue`,
 `+ - * / %` (including `String + String`),
 `== != < <= > >=`, short-circuiting `&& || !`, `//` and `/* */` comments,
 optional `;`, `print`, `println`, `panic`, and comparisons in conditions.
@@ -274,9 +274,9 @@ depended on other work got marked done anyway. This sequence is ordered by what
 unblocks what.
 
 **1. Make the language usable for real programs**
-Done so far: `for` loops, `break`/`continue`, logical operators (`&&`, `||`,
-`!`) that short-circuit, arrays of integers, type annotations, an optional
-statement terminator, imports that can be called without qualifying,
+Done so far: range and array-value `for` loops, `break`/`continue`, logical
+operators (`&&`, `||`, `!`) that short-circuit, integer/text arrays, type
+annotations, an optional statement terminator, imports that can be called without qualifying,
 **records and field access** (RFC 0004), and **a unary minus and boolean
 comparison** (RFC 0005) — `abs(-42)` and `flag == false` were both rejected, and
 between them they were the recorded reason for four of the corpus programs.

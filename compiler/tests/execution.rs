@@ -1775,15 +1775,111 @@ fn a_for_loop_may_return_from_inside_its_body() {
 }
 
 #[test]
-fn a_for_loop_needs_a_range() {
+fn a_for_loop_iterable_must_be_an_array() {
     let err = astrixa::pipeline::compile_to_wat("fn main { for i in 10 { println(i) } }", None)
-        .expect_err("a single bound is not a range");
+        .expect_err("an integer is not an iterable array");
 
     let message = err.to_string();
     assert!(
-        message.contains(".."),
-        "the error should mention the range operator, got: {message}"
+        message.contains("'len' expects text, bytes, or an array, got Int"),
+        "the diagnostic should identify the invalid iterable, got: {message}"
     );
+
+    astrixa::pipeline::compile_to_wat(
+        r#"fn main { for character in "text" { println(character) } }"#,
+        None,
+    )
+    .expect_err("a text value is not an iterable array");
+}
+
+#[test]
+fn for_in_iterates_integer_and_text_arrays() {
+    let output = run(include_str!("../../examples/array_iteration.ax"));
+
+    assert_eq!(output, "16\nreview\napprove\n");
+}
+
+#[test]
+fn for_in_continue_advances_and_break_exits() {
+    let output = run(r#"
+        fn main {
+            let values = [1, 2, 3, 4, 5]
+            let total = 0
+            for value in values {
+                if value == 2 {
+                    continue
+                }
+                if value == 5 {
+                    break
+                }
+                total = total + value
+            }
+            println(total)
+        }
+        "#);
+
+    assert_eq!(output, "8\n");
+}
+
+#[test]
+fn for_in_requires_a_type_for_empty_arrays() {
+    let err = astrixa::pipeline::compile_to_wat("fn main { for value in [] { println(0) } }", None)
+        .expect_err("the compiler cannot infer the element type of an empty array");
+
+    assert!(
+        err.to_string().contains("nothing has said what is in it"),
+        "the diagnostic should explain why an empty array cannot be indexed: {err}"
+    );
+
+    assert_eq!(
+        run(
+            "fn main { let values: array = []; for value in values { println(value) } println(1) }"
+        ),
+        "1\n"
+    );
+}
+
+#[test]
+fn for_in_evaluates_its_array_expression_once() {
+    let output = run(r#"
+        fn item(value) {
+            println(value)
+            return value
+        }
+        fn main {
+            for value in [item(1), item(2)] {
+                println(value)
+            }
+        }
+        "#);
+
+    assert_eq!(output, "1\n2\n1\n2\n");
+}
+
+#[test]
+fn nested_for_in_control_flow_stays_with_the_inner_loop() {
+    let output = run(r#"
+        fn main {
+            let sentinel = 99
+            let outer = [1, 2]
+            let inner = [10, 20, 30]
+            for outer_value in outer {
+                for inner_value in inner {
+                    if inner_value == 10 {
+                        continue
+                    }
+                    if inner_value == 30 {
+                        break
+                    }
+                    println(inner_value)
+                }
+                println(outer_value)
+            }
+            println(sentinel)
+        }
+        "#);
+
+    assert_eq!(output, "20\n1\n20\n2\n99\n");
 }
 
 // --------------------------------------------------------- break and continue

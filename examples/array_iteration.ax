@@ -1,0 +1,13 @@
+fn main {
+    let scores = [3, 5, 8]
+    let total = 0
+    for score in scores {
+        total = total + score
+    }
+    println(total)
+
+    let decisions = ["review", "approve"]
+    for decision in decisions {
+        println(decision)
+    }
+}
