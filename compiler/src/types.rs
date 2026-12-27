@@ -40,9 +40,8 @@ pub enum Type {
     /// structurally equal one is wanted without saying so.
     ///
     /// One slot however many fields it has, which is what lets a record cross a
-    /// function boundary and be stored in a local without changing the calling
-    /// convention. Its pointer representation would fit an array slot, but
-    /// source arrays still reject record elements. A field may hold text because
+    /// function boundary, be stored in a local, and occupy an array element
+    /// without changing the calling convention. A field may hold text because
     /// RFC 0009 made a string one pointer. See RFC 0004 for records and RFC 0009
     /// for the string representation.
     Record(String),

@@ -230,16 +230,23 @@ fn a_record_crosses_a_function_boundary_in_both_directions() {
         fn shift(p: Point, by: int) {
             return Point { x: p.x + by, y: p.y + by }
         }
+        fn echo(p) {
+            return p
+        }
         fn main {
             let a = Point { x: 1, y: 2 }
             let b = shift(a, 10)
+            let inferred = echo(a)
+            let inferred_literal = echo(Point { x: 4, y: 5 })
             println(b.x)
             println(b.y)
+            println(inferred.x)
+            println(inferred_literal.y)
             // `a` is its own block and is unchanged.
             println(a.x)
         }
         "#);
-    assert_eq!(output, "11\n12\n1\n");
+    assert_eq!(output, "11\n12\n1\n5\n1\n");
 }
 
 #[test]
@@ -278,6 +285,24 @@ fn two_records_with_the_same_fields_are_not_interchangeable() {
     assert!(
         msg.contains("argument 0 of function 'takes_b' expects B, got A"),
         "unexpected message: {msg}"
+    );
+
+    let inferred_mismatch = error_for(
+        r#"
+        struct A { x: int }
+        struct B { x: int }
+        fn read_x(value) { return value.x }
+        fn main {
+            let a = A { x: 1 }
+            let b = B { x: 2 }
+            println(read_x(a))
+            println(read_x(b))
+        }
+        "#,
+    );
+    assert!(
+        inferred_mismatch.contains("argument 0 of function 'read_x' expects A, got B"),
+        "unexpected message: {inferred_mismatch}"
     );
 }
 

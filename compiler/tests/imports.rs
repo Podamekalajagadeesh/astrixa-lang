@@ -955,17 +955,19 @@ fn an_imported_struct_can_be_constructed_with_its_bare_name() {
 #[test]
 fn an_imported_struct_can_name_a_parameter_in_both_spellings() {
     let project = Project::new("struct_param");
-    project.module("shapes", point_module());
+    let mut module = point_module().to_string();
+    module.push_str("\nexport fn get_x_inferred(p) -> int {\n  return p.x\n}\n");
+    project.module("shapes", &module);
 
     // Both forms of the annotation in one program, each calling into the module
     // with the module's own value. If the bare `Point` were a different type
     // than the `shapes.Point` that arrives, `get_x` would reject the argument.
     let output = run(
         &project,
-        "import shapes\n\nfn via_bare(p: Point) -> int {\n  return p.x\n}\n\nfn via_qualified(p: shapes.Point) -> int {\n  return p.y\n}\n\nfn via_bare_array(points: array<Point>) -> int {\n  return points[0].x\n}\n\nfn via_qualified_grid(grid: array<array<shapes.Point>>) -> int {\n  return grid[0][0].y\n}\n\nfn main {\n  println(via_bare(shapes.origin()))\n  println(via_qualified(shapes.origin()))\n  let points: array<Point> = shapes.points()\n  println(via_bare_array(points))\n  let grid: array<array<shapes.Point>> = shapes.grid()\n  println(via_qualified_grid(grid))\n  println(shapes.first_x(points))\n}\n",
+        "import shapes\n\nfn via_bare(p: Point) -> int {\n  return p.x\n}\n\nfn via_qualified(p: shapes.Point) -> int {\n  return p.y\n}\n\nfn via_bare_array(points: array<Point>) -> int {\n  return points[0].x\n}\n\nfn via_qualified_grid(grid: array<array<shapes.Point>>) -> int {\n  return grid[0][0].y\n}\n\nfn main {\n  println(via_bare(shapes.origin()))\n  println(via_qualified(shapes.origin()))\n  let points: array<Point> = shapes.points()\n  println(via_bare_array(points))\n  let grid: array<array<shapes.Point>> = shapes.grid()\n  println(via_qualified_grid(grid))\n  println(shapes.first_x(points))\n  let local_point = Point { x: 13, y: 14 }\n  println(shapes.get_x_inferred(local_point))\n}\n",
     );
 
-    assert_eq!(output, "1\n2\n7\n12\n7\n");
+    assert_eq!(output, "1\n2\n7\n12\n7\n13\n");
 }
 
 #[test]

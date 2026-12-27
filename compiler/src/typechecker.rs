@@ -243,10 +243,9 @@ impl TypeChecker {
     }
 
     pub fn check(&mut self, stmts: &[Stmt]) -> Result<(), Vec<CompileError>> {
-        // Parameter types have no annotation to read, so they are inferred from
-        // the calls. That has to happen before any body is checked: a body that
-        // indexes a parameter needs to know the parameter is an array, and a
-        // function is usually defined before it is first called.
+        // Unannotated parameter types are inferred from calls before any body
+        // is checked: a body that indexes an array parameter or reads a record
+        // field needs to know its type, and functions may precede their callers.
         self.infer_param_types_from_calls(stmts);
 
         // Records are registered before anything is checked, so a field may name
@@ -422,18 +421,18 @@ impl TypeChecker {
 
     /// Widen parameter types from the arguments each function is called with.
     ///
-    /// Parameters have no annotation to read, so they start as `Int` and become
-    /// `Array` when a call passes one. That is what lets an array cross a
-    /// function boundary: a WebAssembly local is untyped, so the address arrives
-    /// intact and only the checker has to agree.
+    /// Parameters without annotations start as `Int` and widen when calls pass
+    /// arrays or records. Those aggregates cross a function boundary in one
+    /// pointer-sized slot; the checker only has to agree on their element or
+    /// nominal record type.
     ///
     /// This has to run before any body is checked, because a body that indexes a
     /// parameter needs to know that parameter is an array, and a function is
     /// usually defined before it is first called. It iterates to a fixpoint
     /// because a function's type can depend on a call that only appears in a
-    /// body checked later - `main` calling `f` which calls `g` - and the only
-    /// widening is from `Int` to an array and then filling unknown nested
-    /// element types, so it terminates.
+    /// body checked later. Widening is from the `Int` placeholder to an
+    /// aggregate, and array elements only become more specific, so it
+    /// terminates.
     fn infer_param_types_from_calls(&mut self, stmts: &[Stmt]) {
         let mut arities: HashMap<String, usize> = HashMap::new();
         for stmt in stmts {
@@ -460,10 +459,8 @@ impl TypeChecker {
             for body in &bodies {
                 // Locals are resolved from the body's own `let` bindings, in
                 // source order, because the symbol table the checker will build
-                // later does not exist yet. A name is present only when it is
-                // known to be an array, and the value is that array's element
-                // type - `Unknown` for a literal with nothing in it. Absence
-                // means "not an array", which is what a non-array `let` binds.
+                // later does not exist yet. Known record and array values are
+                // retained so calls can infer aggregate parameter types.
                 let mut locals: HashMap<String, Type> = HashMap::new();
                 for (name, binding) in collect_let_bindings(body) {
                     let bound = match binding {
@@ -491,19 +488,24 @@ impl TypeChecker {
                         if i >= callee.len() {
                             continue;
                         }
-                        let Some(element) = array_element_of(arg, &locals) else {
+                        let incoming = literal_expression_type(arg, &locals);
+                        if !matches!(incoming, Type::Array(_) | Type::Record(_)) {
                             continue;
-                        };
-                        // Widen an unpinned parameter. `Int` is the starting
-                        // guess for every parameter, and `Array(Unknown)` is an
-                        // array nothing has described yet - a later call that
-                        // carries a real element type is the more informative
-                        // one, so it replaces the placeholder rather than
-                        // disagreeing with it.
-                        let widened = match &callee[i] {
-                            Type::Int => Some(Type::Array(Box::new(element))),
-                            Type::Array(existing) => merge_array_element_types(existing, &element)
-                                .map(|merged| Type::Array(Box::new(merged))),
+                        }
+                        // A later, more specific array argument can pin an
+                        // earlier empty-array argument. Records are nominal:
+                        // repeated calls widen only when they name the same one.
+                        let widened = match (&callee[i], &incoming) {
+                            (Type::Int, Type::Array(_) | Type::Record(_)) => Some(incoming.clone()),
+                            (Type::Array(existing), Type::Array(incoming)) => {
+                                merge_array_element_types(existing, incoming)
+                                    .map(|merged| Type::Array(Box::new(merged)))
+                            }
+                            (Type::Record(existing), Type::Record(incoming))
+                                if existing == incoming =>
+                            {
+                                Some(Type::Record(existing.clone()))
+                            }
                             _ => None,
                         };
                         if let Some(widened) = widened {
@@ -4110,6 +4112,12 @@ fn collect_calls_in_expr<'a>(expr: &'a Expr, out: &mut Vec<(String, &'a Vec<Expr
                 collect_calls_in_expr(arg, out);
             }
         }
+        ExprKind::ModuleCall(module, name, args) => {
+            out.push((format!("{module}.{name}"), args));
+            for arg in args {
+                collect_calls_in_expr(arg, out);
+            }
+        }
         ExprKind::And(a, b)
         | ExprKind::Or(a, b)
         | ExprKind::Add(a, b)
@@ -4143,8 +4151,8 @@ enum LetBinding {
 
 /// The `let` bindings of a body, in source order.
 ///
-/// Only types visible from literals, aliases, nested array literals, and array
-/// indexing are tracked. Anything else remains the type checker's responsibility.
+/// Types visible from literals, aliases, nested arrays, and array indexing are
+/// tracked. Anything else remains the type checker's responsibility.
 fn collect_let_bindings(stmts: &[Stmt]) -> Vec<(String, LetBinding)> {
     let mut out = Vec::new();
     collect_let_bindings_into(stmts, &mut out);
@@ -4177,14 +4185,11 @@ fn collect_let_bindings_into(stmts: &[Stmt], out: &mut Vec<(String, LetBinding)>
     }
 }
 
-/// The type of an array literal's elements, read without checking the items.
+/// The element type of an array literal, read without checking its items.
 ///
-/// `Unknown` when the answer is not there to be read: an empty literal, a
-/// literal whose items disagree, an item that is a call or an index, or a name
-/// this pass has not seen bound. The checker reports what is actually wrong
-/// with a mixed or over-wide literal; this answers the narrower question the
-/// parameter-inference pass asks and never reports anything, because it runs
-/// before there is anywhere to report to.
+/// `Unknown` when an item has no visible type or the items disagree. The
+/// checker reports errors; this helper only answers the parameter-inference
+/// pass's narrower question.
 fn literal_element_type(items: &[Expr], locals: &HashMap<String, Type>) -> Type {
     let mut element = Type::Unknown;
     for item in items {
@@ -4200,6 +4205,10 @@ fn literal_element_type(items: &[Expr], locals: &HashMap<String, Type>) -> Type 
     element
 }
 
+/// The type of a literal-shaped expression, read without checking it.
+///
+/// `Unknown` when the answer is not visible here: an empty literal, a literal
+/// whose items disagree, a call, or a name this pass has not seen bound.
 fn literal_expression_type(expr: &Expr, locals: &HashMap<String, Type>) -> Type {
     match &expr.kind {
         ExprKind::Number(_) => Type::Int,
@@ -4215,19 +4224,6 @@ fn literal_expression_type(expr: &Expr, locals: &HashMap<String, Type>) -> Type 
         },
         ExprKind::RecordLit(name, _) => Type::Record(name.clone()),
         _ => Type::Unknown,
-    }
-}
-
-/// The element type of an expression that is an array, or `None` if it is not
-/// one this pass can see.
-///
-/// Given the body's locals and the literal types bound to them, which is what
-/// lets `fn f(xs) { xs[0] }` called as `f([x])` know that `x` is an integer
-/// without running the checker twice.
-fn array_element_of(expr: &Expr, locals: &HashMap<String, Type>) -> Option<Type> {
-    match literal_expression_type(expr, locals) {
-        Type::Array(element) => Some(*element),
-        _ => None,
     }
 }
 

@@ -233,6 +233,11 @@ fn greet(name: string) -> string {
 let message = greet("Alice")  // "Hello, Alice"
 ```
 
+A record literal or known local record binding passed at a call site can infer
+an unannotated parameter's type. Because records are nominal, calls to that
+function must pass the same declared record type; use an annotation to make
+the parameter's type explicit.
+
 ### Multiple Parameters
 
 ```astrixa
