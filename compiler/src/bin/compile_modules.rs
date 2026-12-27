@@ -32,7 +32,10 @@ fn parse_abi_value(value: &str, prog: &str) -> AbiTarget {
 }
 
 fn parse_cli_args(args: &[String]) -> (AbiTarget, bool, Option<String>) {
-    let prog = args.get(0).map(String::as_str).unwrap_or("compile_modules");
+    let prog = args
+        .first()
+        .map(String::as_str)
+        .unwrap_or("compile_modules");
     let mut abi_target: Option<AbiTarget> = None;
     let mut emit_wasm = false;
     let mut output_file: Option<String> = None;

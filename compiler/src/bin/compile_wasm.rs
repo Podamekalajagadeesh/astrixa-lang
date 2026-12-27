@@ -32,7 +32,7 @@ fn parse_abi_value(value: &str, prog: &str) -> AbiTarget {
 }
 
 fn parse_cli_args(args: &[String]) -> (AbiTarget, bool, Option<String>) {
-    let prog = args.get(0).map(String::as_str).unwrap_or("compile_wasm");
+    let prog = args.first().map(String::as_str).unwrap_or("compile_wasm");
     let mut abi_target: Option<AbiTarget> = None;
     let mut emit_wasm = false;
     let mut output_file: Option<String> = None;
@@ -43,7 +43,7 @@ fn parse_cli_args(args: &[String]) -> (AbiTarget, bool, Option<String>) {
             emit_wasm = true;
             i += 1;
         } else if arg == "--output" {
-            let value = args.get(i + 1).ok_or_else(|| ()).unwrap_or_else(|_| {
+            let value = args.get(i + 1).ok_or(()).unwrap_or_else(|_| {
                 eprintln!("❌ Missing value for --output");
                 eprintln!("{}", usage(prog));
                 process::exit(2);
