@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Meet ASTRIXA: an experimental language and WebAssembly toolchain for clear, auditable workflows.">
+  <meta name="theme-color" content="#0a0f18">
+  <title>ASTRIXA — make decisions readable</title>
+  <link rel="icon" href="assets/mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+  <script src="site.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="index.html" aria-label="ASTRIXA home">
+        <img src="assets/mark.svg" alt="">
+        <span class="brand-word">ASTRIXA<small>LANGUAGE & TOOLCHAIN</small></span>
+      </a>
+      <button class="menu-toggle" type="button" aria-expanded="false" aria-controls="primary-nav" aria-label="Toggle navigation">☰</button>
+      <nav class="site-nav" id="primary-nav" aria-label="Main navigation">
+        <a aria-current="page" href="index.html">Overview</a>
+        <a href="language.html">Language</a>
+        <a href="examples.html">Examples</a>
+        <a href="getting-started.html">Get started</a>
+        <a href="download.html">Downloads</a>
+        <a class="nav-cta" href="playground/">Try the playground</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero">
+      <div class="wrap hero-grid">
+        <div class="hero-copy">
+          <span class="eyebrow">A language for thoughtful workflows</span>
+          <h1>Make important decisions <em>readable.</em></h1>
+          <p class="lead">ASTRIXA is an experimental programming language and WebAssembly toolchain for expressing AI-assisted approval logic in code people can inspect, test, and discuss.</p>
+          <div class="hero-actions">
+            <a class="button primary" href="getting-started.html">Build your first project <span aria-hidden="true">→</span></a>
+            <a class="button ghost" href="playground/">Open browser playground</a>
+          </div>
+          <p class="hero-note"><span class="status-dot" aria-hidden="true"></span> Version 0.2.0-dev · experimental preview · not production-ready</p>
+        </div>
+        <div class="code-card" aria-label="ASTRIXA source code example">
+          <div class="code-card-head"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><span>approval.ax</span><span>ASTRIXA</span></div>
+          <pre><code><span class="tok-key">fn</span> should_approve(score) {
+  <span class="tok-key">if</span> score &gt; 75 {
+    <span class="tok-key">return</span> <span class="tok-call">true</span>
+  }
+  <span class="tok-key">return</span> <span class="tok-call">false</span>
+}
+
+<span class="tok-key">fn</span> main {
+  <span class="tok-key">let</span> score = 90
+  <span class="tok-key">if</span> should_approve(score) {
+    <span class="tok-call">println</span>(<span class="tok-str">"APPROVE"</span>)
+  } <span class="tok-key">else</span> {
+    <span class="tok-call">println</span>(<span class="tok-str">"REVIEW"</span>)
+  }
+}</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-alt">
+      <div class="wrap">
+        <div class="section-heading">
+          <div><span class="eyebrow">The idea</span><h2>Put the rule where everyone can see it.</h2><p>ASTRIXA explores a small, explicit language for workflows where an input, a policy, and a decision need to stay understandable together.</p></div>
+          <a class="button ghost" href="language.html">Explore the language <span aria-hidden="true">→</span></a>
+        </div>
+        <div class="grid-3">
+          <article class="feature-card"><span class="feature-icon" aria-hidden="true">01</span><h3>Readable logic</h3><p>Functions, conditions, loops, arrays, records, and text values make core decision logic direct to review.</p><a href="language.html#core">See the supported subset</a></article>
+          <article class="feature-card"><span class="feature-icon" aria-hidden="true">02</span><h3>Real compiler</h3><p>The Rust compiler checks ASTRIXA source and emits WebAssembly text; the toolchain can build and run a project.</p><a href="getting-started.html">Follow the getting-started guide</a></article>
+          <article class="feature-card"><span class="feature-icon" aria-hidden="true">03</span><h3>Try it in a browser</h3><p>The playground runs the compiler in your browser. Source is compiled on the page rather than uploaded to a service.</p><a href="playground/">Open the playground</a></article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="wrap grid-2">
+        <div>
+          <span class="eyebrow">An honest preview</span>
+          <h2>Useful today. Still evolving.</h2>
+          <p class="lead">ASTRIXA is an alpha-stage developer preview. Its supported core and limitations are documented; APIs and syntax may change before a stable release.</p>
+          <div class="pill-row"><span class="pill">Compiler: Rust</span><span class="pill">Target: WebAssembly</span><span class="pill">Current: 0.2.0-dev</span><span class="pill">ABI v0 default</span></div>
+        </div>
+        <aside class="callout">
+          <strong>Not a production smart-contract platform</strong>
+          <p>The experimental contract subset and local runner are not an EVM, blockchain, or production VM. Do not rely on ASTRIXA for high-stakes production decisions.</p>
+          <a href="language.html#limits">Read current limitations</a>
+        </aside>
+      </div>
+    </section>
+
+    <section class="section section-alt">
+      <div class="wrap">
+        <div class="section-heading"><div><span class="eyebrow">Keep exploring</span><h2>Learn from the source.</h2><p>Documentation, examples, roadmap, and discussions are open in the project repository.</p></div></div>
+        <div class="grid-3">
+          <article class="feature-card"><h3>Examples</h3><p>Start with a greeting, string concatenation, array iteration, or the AI-assisted approval example.</p><a href="examples.html">Browse examples</a></article>
+          <article class="feature-card"><h3>Documentation</h3><p>Read the syntax reference, status notes, and installation guide maintained with the compiler.</p><a class="external" href="https://github.com/Podamekalajagadeesh/astrixa-lang/tree/main/docs">Open repository docs</a></article>
+          <article class="feature-card"><h3>Community</h3><p>Share feedback, ask questions, or report a reproducible issue with the preview.</p><a class="external" href="https://github.com/Podamekalajagadeesh/astrixa-lang/discussions">Join discussions</a></article>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <div><a class="brand" href="index.html"><img src="assets/mark.svg" alt=""><span class="brand-word">ASTRIXA<small>0.2.0-dev · EXPERIMENTAL</small></span></a><p>A small language project exploring clear, auditable AI-assisted workflows.</p></div>
+      <div><h2>Explore</h2><div class="footer-links"><a href="language.html">Language overview</a><a href="examples.html">Examples</a><a href="changelog.html">Changelog</a><a href="download.html">Install from source</a></div></div>
+      <div><h2>Project</h2><div class="footer-links"><a href="https://github.com/Podamekalajagadeesh/astrixa-lang">GitHub repository</a><a href="https://github.com/Podamekalajagadeesh/astrixa-lang/issues">Issues</a><a href="https://github.com/Podamekalajagadeesh/astrixa-lang/discussions">Discussions</a><a href="https://github.com/Podamekalajagadeesh/astrixa-lang/security/advisories/new">Security advisories</a></div></div>
+    </div>
+    <div class="wrap footer-bottom"><span>© 2026 ASTRIXA contributors</span><span>Experimental software. Breaking changes expected before 1.0.</span></div>
+  </footer>
+</body>
+</html>

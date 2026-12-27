@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="A fact-based guide to the implemented ASTRIXA language subset and its experimental limitations.">
+  <meta name="theme-color" content="#0a0f18"><title>Language overview — ASTRIXA</title>
+  <link rel="icon" href="assets/mark.svg" type="image/svg+xml"><link rel="stylesheet" href="styles.css"><script src="site.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header"><div class="wrap header-inner">
+    <a class="brand" href="index.html" aria-label="ASTRIXA home"><img src="assets/mark.svg" alt=""><span class="brand-word">ASTRIXA<small>LANGUAGE & TOOLCHAIN</small></span></a>
+    <button class="menu-toggle" type="button" aria-expanded="false" aria-controls="primary-nav" aria-label="Toggle navigation">☰</button>
+    <nav class="site-nav" id="primary-nav" aria-label="Main navigation"><a href="index.html">Overview</a><a aria-current="page" href="language.html">Language</a><a href="examples.html">Examples</a><a href="getting-started.html">Get started</a><a href="download.html">Downloads</a><a class="nav-cta" href="playground/">Try the playground</a></nav>
+  </div></header>
+  <main id="main">
+    <section class="page-hero"><div class="wrap"><span class="eyebrow">The implemented subset</span><h1>Small enough to inspect. Real enough to run.</h1><p class="lead">This overview describes current compiler behavior—not every idea in the roadmap. ASTRIXA is experimental, and its language surface is still changing.</p></div></section>
+    <section class="content"><div class="wrap content-grid">
+      <article class="prose">
+        <div class="callout safe"><strong>Current toolchain</strong><p>Version 0.2.0-dev compiles supported source to WebAssembly. Existing entry points default to legacy ABI v0. ABI v1 runtime execution is not claimed.</p></div>
+        <h2 id="core">What works in the core subset</h2>
+        <ul>
+          <li>Functions, parameters, local variables, type inference, supported annotations, and return values.</li>
+          <li>Conditionals, <code>while</code>, range and array iteration, <code>break</code>, <code>continue</code>, and literal/binding <code>match</code> arms.</li>
+          <li>Integer and boolean operations, comparisons, and short-circuit logical expressions.</li>
+          <li>Strings as values, including string-to-string concatenation, equality, function arguments/returns, and printing.</li>
+          <li>Integer or string arrays (not nested arrays), records with fields, and a limited import/export module system.</li>
+          <li>WASM output and a CLI workflow to create, build, and run projects.</li>
+        </ul>
+        <h2 id="sample">A working example</h2>
+        <pre><code>fn main {
+    let greeting = "Hello, " + "ASTRIXA"
+    println(greeting)
+}</code></pre>
+        <p>See the full <a href="examples.html">examples collection</a> or open the <a href="playground/">browser playground</a>.</p>
+        <h2 id="limits">Important limitations</h2>
+        <ul>
+          <li>This is a pre-release developer preview, not production-ready software; breaking changes are expected.</li>
+          <li>No generics, closures, async/await, or working <code>try/catch</code>. A parsed <code>try/catch</code> is rejected rather than pretending to handle errors.</li>
+          <li>No EVM, consensus, persistent chain storage, or production smart-contract VM. The separate contract syntax/runtime subset is experimental and local-only.</li>
+          <li>The standard library and package manager are partial; package operations are local and there is no public package registry.</li>
+          <li>Some runtime allocations use a bump allocator that does not reclaim memory. Long-running allocations can exhaust WASM memory.</li>
+          <li>The browser playground runs locally in the page, but provides only its documented host functions; it is not a hosted application runtime.</li>
+        </ul>
+        <h2 id="docs">Language documentation</h2>
+        <div class="link-list">
+          <a class="link-card" href="https://github.com/Podamekalajagadeesh/astrixa-lang/blob/main/docs/language/syntax.md">Syntax reference <span aria-hidden="true">↗</span></a>
+          <a class="link-card" href="https://github.com/Podamekalajagadeesh/astrixa-lang/blob/main/docs/STATUS_REFERENCE.md">Detailed status reference <span aria-hidden="true">↗</span></a>
+          <a class="link-card" href="https://github.com/Podamekalajagadeesh/astrixa-lang/blob/main/docs/ROADMAP.md">Roadmap and verification commands <span aria-hidden="true">↗</span></a>
+        </div>
+      </article>
+      <aside class="sidebar"><h3>On this page</h3><ul><li><a href="#core">Supported core</a></li><li><a href="#sample">Example</a></li><li><a href="#limits">Limitations</a></li><li><a href="#docs">Documentation</a></li></ul></aside>
+    </div></section>
+  </main>
+  <footer class="site-footer"><div class="wrap footer-inner">
+    <div><a class="brand" href="index.html"><img src="assets/mark.svg" alt=""><span class="brand-word">ASTRIXA<small>0.2.0-dev · EXPERIMENTAL</small></span></a><p>Read the status notes before depending on a feature.</p></div>
+    <div><h2>Explore</h2><div class="footer-links"><a href="getting-started.html">Getting started</a><a href="examples.html">Examples</a><a href="changelog.html">Changelog</a></div></div>
+    <div><h2>Project</h2><div class="footer-links"><a href="https://github.com/Podamekalajagadeesh/astrixa-lang">GitHub</a><a href="https://github.com/Podamekalajagadeesh/astrixa-lang/discussions">Discussions</a><a href="https://github.com/Podamekalajagadeesh/astrixa-lang/issues">Issues</a></div></div>
+  </div><div class="wrap footer-bottom"><span>© 2026 ASTRIXA contributors</span><span>Experimental · not production-ready</span></div></footer>
+</body>
+</html>

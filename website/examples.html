@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Runnable ASTRIXA examples, with links to their source in the repository.">
+  <meta name="theme-color" content="#0a0f18"><title>Examples — ASTRIXA</title>
+  <link rel="icon" href="assets/mark.svg" type="image/svg+xml"><link rel="stylesheet" href="styles.css"><script src="site.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header"><div class="wrap header-inner">
+    <a class="brand" href="index.html" aria-label="ASTRIXA home"><img src="assets/mark.svg" alt=""><span class="brand-word">ASTRIXA<small>LANGUAGE & TOOLCHAIN</small></span></a>
+    <button class="menu-toggle" type="button" aria-expanded="false" aria-controls="primary-nav" aria-label="Toggle navigation">☰</button>
+    <nav class="site-nav" id="primary-nav" aria-label="Main navigation"><a href="index.html">Overview</a><a href="language.html">Language</a><a aria-current="page" href="examples.html">Examples</a><a href="getting-started.html">Get started</a><a href="download.html">Downloads</a><a class="nav-cta" href="playground/">Try the playground</a></nav>
+  </div></header>
+  <main id="main">
+    <section class="page-hero"><div class="wrap"><span class="eyebrow">Learn by running code</span><h1>Examples from the real compiler.</h1><p class="lead">Each card links to source in the repository. Run examples with the CLI or try supported snippets in the browser playground.</p></div></section>
+    <section class="content"><div class="wrap">
+      <div class="grid-2">
+        <article class="feature-card"><span class="feature-icon" aria-hidden="true">01</span><h3>String concatenation</h3><p>Build a message from string values, pass a string through a function, and print the result. Concatenation is byte-based UTF-8 and uses the existing WASM allocator.</p><pre><code>let message = "Hello, " + "ASTRIXA"
+println(message)</code></pre><a class="external" href="https://github.com/Podamekalajagadeesh/astrixa-lang/blob/main/examples/string_concatenation.ax">View source</a></article>
+        <article class="feature-card"><span class="feature-icon" aria-hidden="true">02</span><h3>AI-assisted approval</h3><p>A concrete workflow combines a reason score, a classifier verdict, and an explicit approve/reject threshold. Runtime answers may be mock or provider-backed depending on configuration.</p><a class="external" href="https://github.com/Podamekalajagadeesh/astrixa-lang/blob/main/examples/ai_transaction_approval.ax">View source</a></article>
+        <article class="feature-card"><span class="feature-icon" aria-hidden="true">03</span><h3>Array iteration</h3><p>Iterate through the supported array subset using the existing loop and indexed access operations. Arrays are not nested and the allocator does not free memory.</p><a class="external" href="https://github.com/Podamekalajagadeesh/astrixa-lang/blob/main/examples/array_iteration.ax">View source</a></article>
+        <article class="feature-card"><span class="feature-icon" aria-hidden="true">04</span><h3>Hello, ASTRIXA</h3><p>A small starting point for creating a project and printing text with the CLI.</p><a class="external" href="https://github.com/Podamekalajagadeesh/astrixa-lang/blob/main/examples/hello.ax">View source</a></article>
+      </div>
+      <div class="button-row"><a class="button primary" href="getting-started.html">Create a project</a><a class="button ghost" href="playground/">Try in the browser</a></div>
+    </div></section>
+  </main>
+  <footer class="site-footer"><div class="wrap footer-inner">
+    <div><a class="brand" href="index.html"><img src="assets/mark.svg" alt=""><span class="brand-word">ASTRIXA<small>0.2.0-dev · EXPERIMENTAL</small></span></a><p>Examples are guides to the tested subset—not promises of future syntax.</p></div>
+    <div><h2>Explore</h2><div class="footer-links"><a href="language.html">Language</a><a href="getting-started.html">Getting started</a><a href="changelog.html">Changelog</a></div></div>
+    <div><h2>Project</h2><div class="footer-links"><a href="https://github.com/Podamekalajagadeesh/astrixa-lang">GitHub</a><a href="https://github.com/Podamekalajagadeesh/astrixa-lang/discussions">Discussions</a><a href="https://github.com/Podamekalajagadeesh/astrixa-lang/issues">Issues</a></div></div>
+  </div><div class="wrap footer-bottom"><span>© 2026 ASTRIXA contributors</span><span>Experimental · not production-ready</span></div></footer>
+</body>
+</html>

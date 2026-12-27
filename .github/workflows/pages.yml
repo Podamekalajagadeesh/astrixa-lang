@@ -1,0 +1,80 @@
+name: Deploy ASTRIXA website
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: read
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Install Rust and WebAssembly target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Rust and wasm-bindgen CLI
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: website-playground
+
+      - name: Cache wasm-bindgen CLI binary
+        id: cache-wasm-bindgen
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/wasm-bindgen
+          key: wasm-bindgen-${{ hashFiles('compiler/Cargo.lock') }}
+
+      - name: Install matching wasm-bindgen CLI
+        if: steps.cache-wasm-bindgen.outputs.cache-hit != 'true'
+        run: |
+          VERSION=$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/version = "|"/, ""); print }' compiler/Cargo.lock)
+          cargo install wasm-bindgen-cli --version "$VERSION"
+
+      - name: Build browser playground
+        run: ./scripts/build_playground.sh
+
+      - name: Package playground inside the website
+        run: |
+          mkdir -p website/playground
+          cp playground/index.html website/playground/index.html
+          mkdir -p website/playground/static
+          cp -R playground/static/. website/playground/static/
+          test -s website/playground/static/astrixa_compiler.js
+          test -s website/playground/static/astrixa_compiler_bg.wasm
+
+      - name: Upload website artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: website
+
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: build
+    permissions:
+      pages: write
+      id-token: write
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

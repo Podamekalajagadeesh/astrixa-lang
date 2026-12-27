@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Build the ASTRIXA 0.2.0-dev CLI from source and create, build, and run your first project.">
+  <meta name="theme-color" content="#0a0f18"><title>Getting started — ASTRIXA</title>
+  <link rel="icon" href="assets/mark.svg" type="image/svg+xml"><link rel="stylesheet" href="styles.css"><script src="site.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header"><div class="wrap header-inner">
+    <a class="brand" href="index.html" aria-label="ASTRIXA home"><img src="assets/mark.svg" alt=""><span class="brand-word">ASTRIXA<small>LANGUAGE & TOOLCHAIN</small></span></a>
+    <button class="menu-toggle" type="button" aria-expanded="false" aria-controls="primary-nav" aria-label="Toggle navigation">☰</button>
+    <nav class="site-nav" id="primary-nav" aria-label="Main navigation"><a href="index.html">Overview</a><a href="language.html">Language</a><a href="examples.html">Examples</a><a aria-current="page" href="getting-started.html">Get started</a><a href="download.html">Downloads</a><a class="nav-cta" href="playground/">Try the playground</a></nav>
+  </div></header>
+  <main id="main">
+    <section class="page-hero"><div class="wrap"><span class="eyebrow">Your first 10 minutes</span><h1>From source to a running project.</h1><p class="lead">Build the actual ASTRIXA CLI, scaffold a project, and run it locally. This preview needs Rust to build and Node.js to execute project code.</p></div></section>
+    <section class="content"><div class="wrap content-grid">
+      <article class="prose">
+        <div class="callout safe"><strong>Prerequisites</strong><p>Rust/Cargo 1.78+, Git, and Node.js 16+. Node.js is used by <code>astrixa run</code> to execute the generated WebAssembly module.</p></div>
+        <h2 id="build">1. Build the CLI from source</h2>
+        <pre><code>git clone https://github.com/Podamekalajagadeesh/astrixa-lang.git
+cd astrixa-lang
+cargo build --release --manifest-path astrixa-cli/Cargo.toml
+./astrixa-cli/target/release/astrixa --version</code></pre>
+        <p>The current development version reports <code>astrixa 0.2.0-dev</code>. For an installable copy in your user bin directory, follow <a href="download.html#installer">the source installer instructions</a>.</p>
+        <h2 id="project">2. Create and run a project</h2>
+        <pre><code>ASTRIXA="$PWD/astrixa-cli/target/release/astrixa"
+"$ASTRIXA" new hello
+cd hello
+"$ASTRIXA" build
+"$ASTRIXA" run</code></pre>
+        <p>The generated starter project prints a greeting. You can edit <code>src/main.ax</code> and rerun <code>astrixa run</code>; the CLI builds the project before executing it.</p>
+        <h2 id="write">3. Write a small program</h2>
+        <p>Replace <code>src/main.ax</code> with this supported string-concatenation example:</p>
+        <pre><code>fn main {
+    let first = "Hello, "
+    let second = "ASTRIXA"
+    let message = first + second
+    println(message)
+}</code></pre>
+        <p>Then run <code>astrixa run</code>. The output includes <code>Hello, ASTRIXA</code> and the CLI's <code>Program returned: 0</code> status line.</p>
+        <h2 id="what-next">Continue learning</h2>
+        <div class="link-list">
+          <a class="link-card" href="language.html">Language overview <span aria-hidden="true">→</span></a>
+          <a class="link-card" href="examples.html">More working examples <span aria-hidden="true">→</span></a>
+          <a class="link-card" href="https://github.com/Podamekalajagadeesh/astrixa-lang/blob/main/docs/installation.md">Full installation guide <span aria-hidden="true">↗</span></a>
+        </div>
+      </article>
+      <aside class="sidebar"><h3>Quick path</h3><ul><li><a href="#build">Build the CLI</a></li><li><a href="#project">Create a project</a></li><li><a href="#write">Edit source</a></li><li><a href="#what-next">Continue learning</a></li></ul></aside>
+    </div></section>
+  </main>
+  <footer class="site-footer"><div class="wrap footer-inner">
+    <div><a class="brand" href="index.html"><img src="assets/mark.svg" alt=""><span class="brand-word">ASTRIXA<small>0.2.0-dev · EXPERIMENTAL</small></span></a><p>Try the toolchain with the capabilities it actually supports.</p></div>
+    <div><h2>Explore</h2><div class="footer-links"><a href="language.html">Language</a><a href="examples.html">Examples</a><a href="download.html">Downloads</a></div></div>
+    <div><h2>Project</h2><div class="footer-links"><a href="https://github.com/Podamekalajagadeesh/astrixa-lang">GitHub</a><a href="https://github.com/Podamekalajagadeesh/astrixa-lang/discussions">Discussions</a><a href="https://github.com/Podamekalajagadeesh/astrixa-lang/issues">Issues</a></div></div>
+  </div><div class="wrap footer-bottom"><span>© 2026 ASTRIXA contributors</span><span>Experimental · not production-ready</span></div></footer>
+</body>
+</html>

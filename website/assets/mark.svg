@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" role="img" aria-labelledby="title">
+  <title id="title">ASTRIXA mark</title>
+  <defs>
+    <linearGradient id="a" x1="5" x2="43" y1="8" y2="40" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#7ce7c1"/>
+      <stop offset="1" stop-color="#62b8ff"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#a)" d="M24 3 46 43H2L24 3Zm0 10.2L11.8 36h24.4L24 13.2Z"/>
+  <path fill="#f3f7ff" d="M21.1 29.8h5.8l2.2 4.1h-10.2l2.2-4.1Z"/>
+</svg>
