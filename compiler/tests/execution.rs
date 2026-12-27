@@ -2755,7 +2755,7 @@ fn an_annotated_parameter_is_checked_at_every_call() {
     assert!(
         unsupported
             .to_string()
-            .contains("array type annotations support only int, string, or nested arrays"),
+            .contains("array type annotations support int, string, or declared record types"),
         "got: {unsupported}"
     );
 }

@@ -916,7 +916,7 @@ fn an_imported_call_inside_both_branches_of_an_if_else_is_qualified() {
 /// front of them — and the loader is what turns it into `shapes.Point` for the
 /// records table the checker runs against.
 fn point_module() -> &'static str {
-    "struct Point { x: int, y: int }\n\nexport fn origin() -> Point {\n  return Point { x: 1, y: 2 }\n}\n\nexport fn get_x(p: Point) -> int {\n  return p.x\n}\n\nexport fn swap(p: Point) -> Point {\n  return Point { x: p.y, y: p.x }\n}\n"
+    "struct Point { x: int, y: int }\n\nexport fn origin() -> Point {\n  return Point { x: 1, y: 2 }\n}\n\nexport fn get_x(p: Point) -> int {\n  return p.x\n}\n\nexport fn swap(p: Point) -> Point {\n  return Point { x: p.y, y: p.x }\n}\n\nexport fn points() -> array<Point> {\n  return [Point { x: 7, y: 8 }, Point { x: 9, y: 10 }]\n}\n\nexport fn grid() -> array<array<Point>> {\n  return [[Point { x: 11, y: 12 }]]\n}\n\nexport fn first_x(points: array<Point>) -> int {\n  return points[0].x\n}\n"
 }
 
 #[test]
@@ -962,10 +962,10 @@ fn an_imported_struct_can_name_a_parameter_in_both_spellings() {
     // than the `shapes.Point` that arrives, `get_x` would reject the argument.
     let output = run(
         &project,
-        "import shapes\n\nfn via_bare(p: Point) -> int {\n  return p.x\n}\n\nfn via_qualified(p: shapes.Point) -> int {\n  return p.y\n}\n\nfn main {\n  println(via_bare(shapes.origin()))\n  println(via_qualified(shapes.origin()))\n}\n",
+        "import shapes\n\nfn via_bare(p: Point) -> int {\n  return p.x\n}\n\nfn via_qualified(p: shapes.Point) -> int {\n  return p.y\n}\n\nfn via_bare_array(points: array<Point>) -> int {\n  return points[0].x\n}\n\nfn via_qualified_grid(grid: array<array<shapes.Point>>) -> int {\n  return grid[0][0].y\n}\n\nfn main {\n  println(via_bare(shapes.origin()))\n  println(via_qualified(shapes.origin()))\n  let points: array<Point> = shapes.points()\n  println(via_bare_array(points))\n  let grid: array<array<shapes.Point>> = shapes.grid()\n  println(via_qualified_grid(grid))\n  println(shapes.first_x(points))\n}\n",
     );
 
-    assert_eq!(output, "1\n2\n");
+    assert_eq!(output, "1\n2\n7\n12\n7\n");
 }
 
 #[test]

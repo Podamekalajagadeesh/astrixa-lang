@@ -165,6 +165,8 @@ while count < 5 {
 ### For Loops
 
 ```astrixa
+struct Point { x: int, y: int }
+
 fn main {
     // Half-open range: prints 0 through 9.
     for i in 0..10 {
@@ -177,7 +179,15 @@ fn main {
         println(name)
     }
 
-    // Nested arrays can be annotated, indexed, and updated.
+    // Arrays of records can be annotated, indexed, and updated.
+    let points: array<Point> = [Point { x: 1, y: 2 }, Point { x: 3, y: 4 }]
+    points[0].x = 10
+
+    // Nested arrays of records work like other nested arrays.
+    let point_rows: array<array<Point>> = [[Point { x: 5, y: 6 }]]
+    println(point_rows[0][0].x)
+
+    // Nested primitive arrays can also be annotated, indexed, and updated.
     let matrix: array<array<int>> = [[1, 2], [3, 4]]
     matrix[0][1] = 20
     println(matrix[0][1])
@@ -187,15 +197,16 @@ fn main {
 }
 ```
 
-`for value in array` evaluates the array expression once. Array iteration
-supports arrays of integers, text, or nested arrays of those values. Nested
-array types can be written recursively as `array<int>`, `array<string>`, or
-forms such as `array<array<int>>`; the bare `array` annotation remains shorthand
-for `array<int>`. Their element types are still inferred from literals when no
-annotation is needed. Arrays of records and arrays whose elements are neither
-integers nor text are not supported. Each index is bounds-checked before its
-load or store. `break` exits the nearest loop and `continue` advances to the next
-value.
+`for value in array` evaluates the array expression once. Arrays support
+integers, text, records, and nested arrays of those values. Explicit array types
+are recursive: use `array<int>`, `array<string>`, `array<Point>`, or forms such
+as `array<array<Point>>`; the bare `array` annotation remains shorthand for
+`array<int>`. Record element types are nominal, so an array of one record type
+cannot contain another. Element types are inferred from literals when no
+annotation is needed. Arrays whose elements are neither integers, text, records,
+nor arrays of supported values are not supported. Each index is bounds-checked
+before its load or store. `break` exits the nearest loop and `continue` advances
+to the next value.
 
 ### Break and Continue
 

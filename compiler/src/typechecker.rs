@@ -180,6 +180,25 @@ impl TypeChecker {
         }
     }
 
+    fn queue_record_refs(&mut self, context: String, ty: &Type, span: Span) {
+        match ty {
+            Type::Record(target) => {
+                self.pending_record_refs
+                    .push((context, target.clone(), span));
+            }
+            Type::Array(element) => self.queue_record_refs(context, element, span),
+            _ => {}
+        }
+    }
+
+    fn record_refs_resolve(&self, ty: &Type) -> bool {
+        match ty {
+            Type::Record(target) => self.records.contains_key(target),
+            Type::Array(element) => self.record_refs_resolve(element),
+            _ => true,
+        }
+    }
+
     /// Record which imported functions are private, and to which module.
     pub fn set_private_imports(&mut self, private: HashMap<String, String>) {
         self.private_imports = private;
@@ -581,13 +600,7 @@ impl TypeChecker {
                 // `resolve_record_refs` can reject the ones that do not exist.
                 for (field, ty) in fields {
                     self.reject_v1_u64_storage(ty, &format!("record field '{name}.{field}'"), span);
-                    if let Type::Record(target) = ty {
-                        self.pending_record_refs.push((
-                            format!("field '{name}.{field}'"),
-                            target.clone(),
-                            span,
-                        ));
-                    }
+                    self.queue_record_refs(format!("field '{name}.{field}'"), ty, span);
                 }
                 // A `string` field used to be refused here, with the reason that
                 // a field holds one value and text was a `(ptr, len)` pair. RFC
@@ -672,12 +685,12 @@ impl TypeChecker {
                     // A written annotation is the type. If it names a record, the
                     // name is not checked here - a record may be declared later in
                     // the file - so it is queued for `resolve_record_refs`.
-                    if let Some(Type::Record(target)) = &param.ty {
-                        self.pending_record_refs.push((
+                    if let Some(ty) = &param.ty {
+                        self.queue_record_refs(
                             format!("parameter '{}' of '{name}'", param.name),
-                            target.clone(),
+                            ty,
                             span,
-                        ));
+                        );
                     }
 
                     self.locals.insert(param.name.clone());
@@ -691,12 +704,8 @@ impl TypeChecker {
                 // returns were compared against the written type by name, and an
                 // unknown name just compared unequal and was reported as a return
                 // mismatch rather than as the unknown type it was.
-                if let Some(Type::Record(target)) = &return_type {
-                    self.pending_record_refs.push((
-                        format!("return type of '{name}'"),
-                        target.clone(),
-                        span,
-                    ));
+                if let Some(ty) = &return_type {
+                    self.queue_record_refs(format!("return type of '{name}'"), ty, span);
                 }
 
                 // Check function body. A function whose name is qualified
@@ -816,10 +825,7 @@ impl TypeChecker {
                     // so "not in the table" here means "never will be" rather
                     // than "not yet". A record that does exist is compared by
                     // name exactly as before.
-                    let declared_resolves = match declared {
-                        Type::Record(target) => self.records.contains_key(target),
-                        _ => true,
-                    };
+                    let declared_resolves = self.record_refs_resolve(declared);
 
                     // The offending `return`, so the error lands where the reader
                     // is looking. A function with one wrong return out of six is a
@@ -980,13 +986,7 @@ impl TypeChecker {
                 if let Some(declared) = declared {
                     // As with a parameter: a written annotation may name a record,
                     // and whether it does is not known until every declaration is.
-                    if let Type::Record(target) = &declared {
-                        self.pending_record_refs.push((
-                            format!("the declaration of '{name}'"),
-                            target.clone(),
-                            span,
-                        ));
-                    }
+                    self.queue_record_refs(format!("the declaration of '{name}'"), &declared, span);
 
                     if value_type != Type::Unknown && !types_agree(&value_type, &declared) {
                         self.errors.push(CompileError::type_error(
@@ -1752,10 +1752,9 @@ impl TypeChecker {
                 Type::U64
             }
             ExprKind::Array(items) => {
-                // Every item has the same type, and the leaves are `Int` or
-                // `String`. Nested arrays are pointers too, so they fit in the
-                // same word-sized slots; records and other values remain
-                // unsupported array elements.
+                // Every item has the same type. Integers, text, records, and
+                // nested arrays all occupy one word-sized slot; other values
+                // remain unsupported array elements.
                 let mut element: Option<Type> = None;
                 let mut mixed = false;
                 for item in items {
@@ -1763,10 +1762,13 @@ impl TypeChecker {
                     if ty == Type::Unknown {
                         continue;
                     }
-                    if !matches!(ty, Type::Int | Type::String | Type::Array(_)) {
+                    if !matches!(
+                        ty,
+                        Type::Int | Type::String | Type::Record(_) | Type::Array(_)
+                    ) {
                         self.errors.push(CompileError::type_error(
                             &format!(
-                                "array elements must be integers, text, or nested arrays, found {}",
+                                "array elements must be integers, text, records, or nested arrays, found {}",
                                 Self::type_to_readable_name(&ty)
                             ),
                             self.file.clone(),
@@ -4125,6 +4127,11 @@ fn collect_calls_in_expr<'a>(expr: &'a Expr, out: &mut Vec<(String, &'a Vec<Expr
                 collect_calls_in_expr(item, out);
             }
         }
+        ExprKind::RecordLit(_, fields) => {
+            for (_, value) in fields {
+                collect_calls_in_expr(value, out);
+            }
+        }
         _ => {}
     }
 }
@@ -4206,6 +4213,7 @@ fn literal_expression_type(expr: &Expr, locals: &HashMap<String, Type>) -> Type 
             Type::Array(element) => *element,
             _ => Type::Unknown,
         },
+        ExprKind::RecordLit(name, _) => Type::Record(name.clone()),
         _ => Type::Unknown,
     }
 }

@@ -3008,12 +3008,12 @@ impl Parser {
 
             if !Self::supported_array_annotation_element(&element) {
                 return Err(CompileError::syntax_error(
-                    "array type annotations support only int, string, or nested arrays of those values",
+                    "array type annotations support int, string, or declared record types, including nested arrays",
                     self.file.clone(),
                     self.lexer.line,
                     self.lexer.column,
                 )
-                .help("Use `array<int>`, `array<string>`, or nest either element type"));
+                .help("Use `array<int>`, `array<string>`, `array<RecordName>`, or nest a supported element type"));
             }
 
             Ok(Type::Array(Box::new(element)))
@@ -3028,7 +3028,7 @@ impl Parser {
 
     fn supported_array_annotation_element(ty: &Type) -> bool {
         match ty {
-            Type::Int | Type::String => true,
+            Type::Int | Type::String | Type::Record(_) => true,
             Type::Array(element) => Self::supported_array_annotation_element(element),
             _ => false,
         }

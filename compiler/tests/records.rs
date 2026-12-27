@@ -301,24 +301,122 @@ fn a_field_of_one_record_is_not_a_field_of_another() {
 }
 
 #[test]
-fn an_array_of_records_is_refused_rather_than_mis_handled() {
-    // An array holds integers or text (RFC 0010), and a record is neither. The
-    // message names what it found, which matters more now that an index reads
-    // out the element type: accepting this would type `ps[0]` as `P` and let
-    // `.x` proceed, while the element's address is a value the array was never
-    // checked to hold.
-    let msg = error_for(
-        r#"
-        struct P { x: int, y: int }
+fn arrays_of_records_preserve_nominal_types_and_pointer_values() {
+    let output = run(r#"
+        struct Point { x: int, y: int }
+        struct Other { x: int }
+        struct Board { points: array<Point> }
+
+        fn identity(points: array<Point>) -> array<Point> {
+            return points
+        }
+
+        fn first_x(grid: array<array<Point>>) -> int {
+            return grid[0][0].x
+        }
+
+        fn first_unannotated(points) {
+            return points[0].x
+        }
+
         fn main {
-            let ps = [P { x: 1, y: 2 }]
-            println(ps[0].x)
+            let points: array<Point> = [
+                Point { x: 1, y: 2 },
+                Point { x: 3, y: 4 }
+            ]
+            let alias: array<Point> = identity(points)
+            println(alias[0].x)
+            alias[0].y = 9
+
+            let same = alias[0]
+            same.x = 8
+            println(points[0].x)
+
+            alias[1] = Point { x: 5, y: 6 }
+            for point in alias {
+                println(point.x)
+            }
+
+            let grid: array<array<Point>> = [
+                [Point { x: 11, y: 12 }],
+                [Point { x: 13, y: 14 }]
+            ]
+            println(first_x(grid))
+            println(grid[1][0].y)
+            println(first_unannotated([Point { x: 15, y: 16 }]))
+
+            let board = Board { points: points }
+            println(board.points[0].y)
+
+            let empty: array<Point> = []
+            println(len(empty))
+        }
+        "#);
+    assert_eq!(output, "1\n8\n8\n5\n11\n14\n15\n9\n0\n");
+
+    let mismatched_annotation = error_for(
+        r#"
+        struct Point { x: int }
+        struct Other { x: int }
+        fn main {
+            let points: array<Point> = [Other { x: 1 }]
         }
         "#,
     );
     assert!(
-        msg.contains("array elements must be integers, text, or nested arrays, found P"),
-        "unexpected message: {msg}"
+        mismatched_annotation.contains("declared Array of Point but is given Array of Other"),
+        "unexpected message: {mismatched_annotation}"
+    );
+
+    let mixed_records = error_for(
+        r#"
+        struct Point { x: int }
+        struct Other { x: int }
+        fn main {
+            let values = [Point { x: 1 }, Other { x: 2 }]
+        }
+        "#,
+    );
+    assert!(
+        mixed_records.contains("array elements must all be the same type")
+            && mixed_records.contains("expected Point, found Other"),
+        "unexpected message: {mixed_records}"
+    );
+
+    let unknown_nested_record = error_for("fn main { let values: array<array<Missing>> = [] }\n");
+    assert!(
+        unknown_nested_record.contains("unknown type 'Missing'"),
+        "unexpected message: {unknown_nested_record}"
+    );
+
+    let unknown_record_parameter = error_for("fn take(values: array<Missing>) { }\nfn main { }\n");
+    assert!(
+        unknown_record_parameter.contains("unknown type 'Missing'")
+            && unknown_record_parameter.contains("parameter 'values' of 'take'"),
+        "unexpected message: {unknown_record_parameter}"
+    );
+
+    let unknown_record_return =
+        error_for("fn make() -> array<Missing> { return [] }\nfn main { }\n");
+    assert!(
+        unknown_record_return.contains("unknown type 'Missing'")
+            && unknown_record_return.contains("return type of 'make'"),
+        "unexpected message: {unknown_record_return}"
+    );
+
+    let wrong_element_assignment = error_for(
+        r#"
+        struct Point { x: int }
+        struct Other { x: int }
+        fn main {
+            let points: array<Point> = [Point { x: 1 }]
+            points[0] = Other { x: 2 }
+        }
+        "#,
+    );
+    assert!(
+        wrong_element_assignment.contains("array elements are Point, given Other"),
+        "unexpected message: {wrong_element_assignment}"
     );
 }
 
@@ -599,15 +697,13 @@ fn a_text_field_holds_its_own_value_across_two_records() {
 fn a_field_naming_an_undeclared_record_is_rejected() {
     let msg = error_for(
         r#"
-        struct P { thing: Missing }
-        fn main {
-            let p = P { thing: 1 }
-            println(1)
-        }
+        struct P { thing: Missing, many: array<Missing> }
+        fn main { println(1) }
         "#,
     );
     assert!(
-        msg.contains("unknown type 'Missing' in field 'P.thing'"),
+        msg.contains("unknown type 'Missing' in field 'P.thing'")
+            && msg.contains("unknown type 'Missing' in field 'P.many'"),
         "unexpected message: {msg}"
     );
 }

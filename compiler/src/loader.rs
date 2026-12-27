@@ -275,12 +275,7 @@ impl ModuleLoader {
                 let fields = fields
                     .iter()
                     .map(|(field_name, ty)| {
-                        let rewritten = match ty {
-                            Type::Record(target) if module_declares_struct(&module, target) => {
-                                Type::Record(format!("{name}.{target}"))
-                            }
-                            other => other.clone(),
-                        };
+                        let rewritten = qualify_module_type(ty, &module, name);
                         (field_name.clone(), rewritten)
                     })
                     .collect();
@@ -321,23 +316,15 @@ impl ModuleLoader {
                     .iter()
                     .map(|param| Param {
                         name: param.name.clone(),
-                        ty: param.ty.as_ref().map(|ty| {
-                            let rewritten = match ty {
-                                Type::Record(target) if module_declares_struct(&module, target) => {
-                                    Type::Record(format!("{name}.{target}"))
-                                }
-                                other => other.clone(),
-                            };
-                            rewritten
-                        }),
+                        ty: param
+                            .ty
+                            .as_ref()
+                            .map(|ty| qualify_module_type(ty, &module, name)),
                     })
                     .collect();
-                let rewritten_return = return_type.as_ref().map(|ty| match ty {
-                    Type::Record(target) if module_declares_struct(&module, target) => {
-                        Type::Record(format!("{name}.{target}"))
-                    }
-                    other => other.clone(),
-                });
+                let rewritten_return = return_type
+                    .as_ref()
+                    .map(|ty| qualify_module_type(ty, &module, name));
 
                 let declaration = Stmt::new(
                     StmtKind::Function {
@@ -386,20 +373,15 @@ impl ModuleLoader {
                         .iter()
                         .map(|param| Param {
                             name: param.name.clone(),
-                            ty: param.ty.as_ref().map(|ty| match ty {
-                                Type::Record(target) if module_declares_struct(&module, target) => {
-                                    Type::Record(format!("{name}.{target}"))
-                                }
-                                other => other.clone(),
-                            }),
+                            ty: param
+                                .ty
+                                .as_ref()
+                                .map(|ty| qualify_module_type(ty, &module, name)),
                         })
                         .collect();
-                    let private_return = return_type.as_ref().map(|ty| match ty {
-                        Type::Record(target) if module_declares_struct(&module, target) => {
-                            Type::Record(format!("{name}.{target}"))
-                        }
-                        other => other.clone(),
-                    });
+                    let private_return = return_type
+                        .as_ref()
+                        .map(|ty| qualify_module_type(ty, &module, name));
                     private.push(Stmt::new(
                         StmtKind::Function {
                             name: fn_name.clone(),
@@ -447,6 +429,18 @@ fn module_declares_struct(module: &Module, name: &str) -> bool {
     module.statements.iter().any(
         |stmt| matches!(&stmt.kind, StmtKind::Struct { name: declared, .. } if declared == name),
     )
+}
+
+fn qualify_module_type(ty: &Type, module: &Module, module_name: &str) -> Type {
+    match ty {
+        Type::Record(target) if module_declares_struct(module, target) => {
+            Type::Record(format!("{module_name}.{target}"))
+        }
+        Type::Array(element) => {
+            Type::Array(Box::new(qualify_module_type(element, module, module_name)))
+        }
+        _ => ty.clone(),
+    }
 }
 
 /// Rewrite a module's own bare struct names to their qualified form.
@@ -1145,21 +1139,28 @@ fn qualify_type(
     span: Span,
     errors: &mut Vec<CompileError>,
 ) -> Type {
-    let Type::Record(name) = ty else {
-        return ty.clone();
-    };
-    match resolve_struct_name(name, structs, local_structs) {
-        Ok(rewritten) => Type::Record(rewritten),
-        Err(message) => {
-            errors.push(CompileError::new(
-                ErrorKind::Other,
-                &message,
-                None,
-                span.start.line,
-                span.start.column,
-            ));
-            ty.clone()
-        }
+    match ty {
+        Type::Record(name) => match resolve_struct_name(name, structs, local_structs) {
+            Ok(rewritten) => Type::Record(rewritten),
+            Err(message) => {
+                errors.push(CompileError::new(
+                    ErrorKind::Other,
+                    &message,
+                    None,
+                    span.start.line,
+                    span.start.column,
+                ));
+                ty.clone()
+            }
+        },
+        Type::Array(element) => Type::Array(Box::new(qualify_type(
+            element,
+            structs,
+            local_structs,
+            span,
+            errors,
+        ))),
+        _ => ty.clone(),
     }
 }
 

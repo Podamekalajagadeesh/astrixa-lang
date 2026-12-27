@@ -53,7 +53,7 @@ fn v1_rejects_u64_array_elements_before_lowering() {
     match err {
         astrixa::pipeline::CompileError_::Type(errors) => {
             assert!(errors.iter().any(|error| error.message
-                == "array elements must be integers, text, or nested arrays, found U64"))
+                == "array elements must be integers, text, records, or nested arrays, found U64"))
         }
         other => panic!("expected type errors, got {other}"),
     }
