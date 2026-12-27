@@ -99,7 +99,7 @@
       "patterns": [
         {
           "name": "entity.name.function.astrixa",
-          "match": "\\b(print|println|panic|input|len|exit|abs|pow|sqrt|min|max|rand|time|sleep|hash|keccak|sha256|generate|embed|classify|wallet|sign|verify|balance|send|read|write|delete)\\b"
+          "match": "\\b(print|println|panic|input|len|exit|abs|pow|sqrt|min|max|rand|time|sleep|hash|keccak|sha256|generate|embed|classify|wallet|sign|verify|balance|send|read|write|delete|require|assert|revert|emit|storage_get|storage_set|storage_map_get|storage_map_set|gas_left|gas_charge)\\b"
         }
       ]
     },
