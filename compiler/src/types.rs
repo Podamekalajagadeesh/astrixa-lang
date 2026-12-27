@@ -132,10 +132,9 @@ impl Type {
             "float" => Some(Type::Float),
             "bool" => Some(Type::Bool),
             "string" => Some(Type::String),
-            // An array of integers. That is what every array in this language
-            // is until array elements carry a type as records will; so the
-            // annotation means exactly that, and an array of text is not something
-            // this name promises.
+            // Bare `array` remains shorthand for an integer array. Explicit
+            // element types such as `array<string>` are parsed recursively by
+            // the source parser.
             "array" => Some(Type::Array(Box::new(Type::Int))),
             "address" => Some(Type::Address),
             "u256" => Some(Type::U256),

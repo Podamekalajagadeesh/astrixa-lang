@@ -544,18 +544,21 @@ fn a_field_can_hold_text() {
     // than a number: the wrong import would print a pointer as an integer from a
     // module that validates, which is the failure a type check has to prevent.
     //
-    // The integer field is in the same record for the same reason it is in every
-    // test here — one field cannot tell a correct offset from offset 0.
+    // The integer and nested-array fields also prove that each value has its
+    // own offset and that array pointers retain their recursive type in a record.
     let output = run(r#"
-        struct Token { text: string, id: int }
+        struct Token { text: string, id: int, matrix: array<array<int>> }
         fn main {
-            let t = Token { text: "hi", id: 7 }
+            let t = Token { text: "hi", id: 7, matrix: [[1, 2], [3, 4]] }
             println(t.text)
             println(t.id)
+            let matrix: array<array<int>> = t.matrix
+            matrix[1][0] = 9
+            println(matrix[1][0])
         }
         "#);
 
-    assert_eq!(output, "hi\n7\n");
+    assert_eq!(output, "hi\n7\n9\n");
 }
 
 #[test]

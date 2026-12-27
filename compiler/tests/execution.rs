@@ -2667,13 +2667,23 @@ fn a_parameter_can_declare_its_type() {
             }
             return t
         }
+        fn identity(matrix: array<array<int>>) -> array<array<int>> {
+            return matrix
+        }
+        fn first_text(matrix: array<array<string>>) -> string {
+            return matrix[0][0]
+        }
         fn main {
             let a = [1, 2, 3, 4]
             println(total(a, 4))
+            let matrix: array<array<int>> = [[5, 6], [7, 8]]
+            let copy: array<array<int>> = identity(matrix)
+            println(copy[1][0])
+            println(first_text([["nested text"]]))
         }
         "#);
 
-    assert_eq!(output, "10\n");
+    assert_eq!(output, "10\n7\nnested text\n");
 }
 
 #[test]
@@ -2682,11 +2692,18 @@ fn a_local_can_declare_its_type() {
         fn main {
             let t: Int = 0
             let xs: Array = [5, 6]
+            let matrix: array<array<int>> = [[1, 2], [3, 4]]
+            let words: array<array<string>> = [["left"], ["right"]]
+            let empty: array<array<int>> = []
+            matrix[1][0] = 9
             println(t + xs[1])
+            println(matrix[1][0])
+            println(words[1][0])
+            println(len(empty))
         }
         "#);
 
-    assert_eq!(output, "6\n");
+    assert_eq!(output, "6\n9\nright\n0\n");
 }
 
 #[test]
@@ -2712,6 +2729,35 @@ fn an_annotated_parameter_is_checked_at_every_call() {
         err.to_string().contains("expects Int, got Array"),
         "got: {err}"
     );
+
+    let nested_err = astrixa::pipeline::compile_to_wat(
+        r#"
+        fn takes_matrix(matrix: array<array<int>>) {
+            println(matrix[0][0])
+        }
+        fn main {
+            takes_matrix([["not an integer"]])
+        }
+        "#,
+        None,
+    )
+    .expect_err("nested element types must match an annotated parameter");
+    assert!(
+        nested_err
+            .to_string()
+            .contains("expects Array of Array of Int, got Array of Array of String"),
+        "got: {nested_err}"
+    );
+
+    let unsupported =
+        astrixa::pipeline::compile_to_wat("fn main { let values: array<float> = [] }", None)
+            .expect_err("array annotations do not make float arrays supported");
+    assert!(
+        unsupported
+            .to_string()
+            .contains("array type annotations support only int, string, or nested arrays"),
+        "got: {unsupported}"
+    );
 }
 
 #[test]
@@ -2723,6 +2769,18 @@ fn a_declared_local_is_checked_against_its_value() {
     assert!(
         message.contains("declared Int") && message.contains("given String"),
         "the message should name both types, got: {message}"
+    );
+
+    let nested_err = astrixa::pipeline::compile_to_wat(
+        r#"fn main { let rows: array<array<int>> = [["wrong"]] }"#,
+        None,
+    )
+    .expect_err("a text row does not satisfy an integer nested-array annotation");
+    assert!(
+        nested_err
+            .to_string()
+            .contains("declared Array of Array of Int but is given Array of Array of String"),
+        "got: {nested_err}"
     );
 }
 

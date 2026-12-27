@@ -309,24 +309,8 @@ impl Parser {
             }
             self.advance(); // consume ':'
 
-            let type_name = match &self.current {
-                Token::Identifier(t) => t.clone(),
-                _ => {
-                    return Err(CompileError::syntax_error(
-                        &format!("Expected a type name after '{}:'", field_name),
-                        self.file.clone(),
-                        self.lexer.line,
-                        self.lexer.column,
-                    ));
-                }
-            };
-            self.advance();
-
-            // `module.Struct` is the only way to name a record another module
-            // declares, so a dot after the type name is part of the type rather
-            // than a syntax error. The record is registered under that whole
-            // name by the loader, and the checker resolves it from there.
-            let type_name = self.finish_qualified_type_name(type_name)?;
+            let field_type = self
+                .parse_type_annotation(&format!("Expected a type name after '{}:'", field_name))?;
 
             if fields.iter().any(|(existing, _)| *existing == field_name) {
                 return Err(CompileError::syntax_error(
@@ -341,7 +325,7 @@ impl Parser {
             // A field may name another record, and a record may be declared after
             // the field that uses it, so an unrecognised name is left for the type
             // checker to accept or reject.
-            fields.push((field_name, Type::parse_annotation(&type_name)));
+            fields.push((field_name, field_type));
 
             if let Token::Comma = self.current {
                 self.advance(); // consume ','
@@ -1581,14 +1565,8 @@ impl Parser {
             }
 
             match &self.current {
-                Token::Identifier(type_name) => {
-                    let type_name = type_name.clone();
-                    self.advance();
-                    // `-> module.Struct`, the same dotted form a parameter or a
-                    // `let` may take: the record is declared in another module
-                    // and is named by the module it came from.
-                    let type_name = self.finish_qualified_type_name(type_name)?;
-                    Some(Type::parse_annotation(&type_name))
+                Token::Identifier(_) => {
+                    Some(self.parse_type_annotation("Expected a type name after '->'")?)
                 }
                 // `-> (string, string)`, as `stdlib/crypto.ax` is written. A
                 // tuple is a separate feature and reporting it as a missing type
@@ -1614,9 +1592,9 @@ impl Parser {
                         self.lexer.column,
                     )
                     .help(
-                        "A return annotation is `-> type`: `-> int`, `-> string`, or the name \
-                         of a record. An arrow with nothing after it is a typo rather than \
-                         an intent",
+                        "A return annotation is `-> type`: `-> int`, `-> string`, \
+                         `-> array<array<int>>`, or the name of a record. An arrow with nothing \
+                         after it is a typo rather than an intent",
                     ));
                 }
             }
@@ -2989,11 +2967,20 @@ impl Parser {
         }
         self.advance(); // consume ':'
 
-        let type_name = match &self.current {
-            Token::Identifier(t) => t.clone(),
+        let ty = self.parse_type_annotation("Expected a type name after ':'")?;
+
+        Ok(Param { name, ty: Some(ty) })
+    }
+
+    /// Read a type name, including recursive array annotations such as
+    /// `array<array<int>>`. Bare `array` remains the historical integer-array
+    /// shorthand.
+    fn parse_type_annotation(&mut self, expected: &str) -> Result<Type, CompileError> {
+        let name = match &self.current {
+            Token::Identifier(name) => name.clone(),
             _ => {
                 return Err(CompileError::syntax_error(
-                    "Expected a type name after ':'",
+                    expected,
                     self.file.clone(),
                     self.lexer.line,
                     self.lexer.column,
@@ -3002,13 +2989,49 @@ impl Parser {
         };
         self.advance();
 
-        // `module.Struct`, as in a field's annotation: the dot is part of the
-        // type, not a syntax error.
-        let type_name = self.finish_qualified_type_name(type_name)?;
+        if name.eq_ignore_ascii_case("array") && self.current == Token::Less {
+            self.advance();
+            let element = self
+                .parse_type_annotation("Expected a type name after '<' in an array annotation")?;
+            if self.current != Token::Greater {
+                return Err(CompileError::syntax_error(
+                    "Expected '>' to close array type annotation",
+                    self.file.clone(),
+                    self.lexer.line,
+                    self.lexer.column,
+                )
+                .help(
+                    "Write an array annotation as `array<int>`, `array<string>`, or a nested form",
+                ));
+            }
+            self.advance();
 
-        let ty = Type::parse_annotation(&type_name);
+            if !Self::supported_array_annotation_element(&element) {
+                return Err(CompileError::syntax_error(
+                    "array type annotations support only int, string, or nested arrays of those values",
+                    self.file.clone(),
+                    self.lexer.line,
+                    self.lexer.column,
+                )
+                .help("Use `array<int>`, `array<string>`, or nest either element type"));
+            }
 
-        Ok(Param { name, ty: Some(ty) })
+            Ok(Type::Array(Box::new(element)))
+        } else {
+            // `module.Struct` is the only way to name a record another module
+            // declares, so a dot after the type name is part of the type rather
+            // than a syntax error.
+            let qualified_name = self.finish_qualified_type_name(name)?;
+            Ok(Type::parse_annotation(&qualified_name))
+        }
+    }
+
+    fn supported_array_annotation_element(ty: &Type) -> bool {
+        match ty {
+            Type::Int | Type::String => true,
+            Type::Array(element) => Self::supported_array_annotation_element(element),
+            _ => false,
+        }
     }
 
     /// Read the rest of a type name that may be written `module.Struct`.
