@@ -642,7 +642,7 @@ fn a_returning_function_inside_a_body_does_not_return_for_the_outer_one() {
 }
 
 #[test]
-fn an_unannotated_function_behaves_exactly_as_before() {
+fn unannotated_returns_are_inferred_in_source_order() {
     // The compatibility claim, stated as a test. Inference is untouched, so a
     // body with no annotation and no `return` is still Void rather than an error —
     // making that an error is a separate decision (RFC 0008 records it as
@@ -683,5 +683,45 @@ fn an_unannotated_function_behaves_exactly_as_before() {
         )
         .is_err(),
         "inference must still reject passing a string to a function whose parameter is int"
+    );
+    assert!(
+        compile_to_wat(
+            "struct Point { value: int }\nfn make_point() { return Point { value: 9 } }\nfn middle() { return make_point() }\nfn outer() { return middle() }\nfn main { println(outer().value) }\n",
+            None
+        )
+        .is_ok(),
+        "aggregate return types must propagate through a callee-first unannotated chain"
+    );
+    assert!(
+        compile_to_wat(
+            "struct Point { value: int }\nfn outer() { return middle() }\nfn middle() { return make_point() }\nfn make_point() -> Point { return Point { value: 9 } }\nfn main { println(outer().value) }\n",
+            None
+        )
+        .is_err(),
+        "a forward call to an unannotated function must not acquire an order-dependent signature"
+    );
+    assert!(
+        compile_to_wat(
+            "struct Point { value: int }\nfn recursive(n: int) { if n == 0 { return Point { value: 1 } } return recursive(n - 1) }\nfn main { println(recursive(0).value) }\n",
+            None
+        )
+        .is_err(),
+        "an unannotated recursive aggregate return requires an explicit annotation"
+    );
+    assert!(
+        compile_to_wat(
+            "struct Point { value: int }\nfn first(n: int) { if n == 0 { return Point { value: 1 } } return second(n - 1) }\nfn second(n: int) { if n == 0 { return Point { value: 2 } } return first(n - 1) }\nfn main { println(first(0).value) }\n",
+            None
+        )
+        .is_err(),
+        "mutually recursive unannotated aggregate returns require explicit annotations"
+    );
+    assert!(
+        compile_to_wat(
+            "struct Point { value: int }\nfn first(n: int) -> Point { if n == 0 { return Point { value: 1 } } return second(n - 1) }\nfn second(n: int) -> Point { if n == 0 { return Point { value: 2 } } return first(n - 1) }\nfn main { println(first(0).value) }\n",
+            None
+        )
+        .is_ok(),
+        "explicit annotations provide stable signatures for mutual recursion"
     );
 }

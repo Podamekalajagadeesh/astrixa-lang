@@ -242,6 +242,14 @@ Functions with explicit return annotations can be called before their
 definitions. This also lets an unannotated wrapper infer a returned record or
 array from the called function's declared result type.
 
+An unannotated function's return type is inferred when its body is checked.
+Therefore, an acyclic chain of unannotated functions must be declared
+callee-first. A forward call to an unannotated function is not available yet,
+even when that function calls a later function with an explicit return
+annotation. Return types that depend on self-recursive or mutually recursive
+calls also need explicit annotations; annotate every function in the cycle so
+each call has a stable signature before its body is checked.
+
 ### Multiple Parameters
 
 ```astrixa
