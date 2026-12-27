@@ -53,7 +53,7 @@ fn u64_arithmetic_is_rejected_explicitly() {
     let d = e
         .iter()
         .find(|d| d.message.contains("U64 arithmetic is not supported yet"))
-        .expect(&format!("{e:?}"));
+        .unwrap_or_else(|| panic!("{e:?}"));
     assert_eq!(d.code, "AX-TYP-0201");
 }
 

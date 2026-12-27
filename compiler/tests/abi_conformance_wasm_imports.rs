@@ -45,8 +45,8 @@ fn parse_imports(wat: &str) -> Vec<ImportSig> {
             Payload::TypeSection(reader) => {
                 for ty in reader.into_iter_err_on_gc_types() {
                     let ty = ty.expect("type");
-                    let params = ty.params().iter().copied().collect::<Vec<_>>();
-                    let results = ty.results().iter().copied().collect::<Vec<_>>();
+                    let params = ty.params().to_vec();
+                    let results = ty.results().to_vec();
                     func_types.push((params, results));
                 }
             }
@@ -99,7 +99,7 @@ fn expected_for_symbol(symbol: &str) -> ImportSig {
 }
 
 fn compile_imports(source: &str) -> Vec<ImportSig> {
-    let wat = compile_to_wat(source, Some("test.ax".into())).expect("source should compile");
+    let wat = compile_to_wat(source, Some("test.ax")).expect("source should compile");
     parse_imports(&wat)
 }
 
@@ -325,7 +325,7 @@ fn main() {
 fn web3_verify_remains_source_unreachable() {
     let err = compile_to_wat(
         r#"fn main() { let x = web3.verify("m", "s") println(x) }"#,
-        Some("test.ax".into()),
+        Some("test.ax"),
     )
     .expect_err("web3.verify must be compile-time rejected");
     let msg = err.to_string();
