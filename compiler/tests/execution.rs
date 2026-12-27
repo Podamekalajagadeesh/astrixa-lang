@@ -887,8 +887,8 @@ fn a_host_string_works_with_println_and_in_a_variable() {
 
 #[test]
 fn a_host_string_and_a_literal_string_use_different_imports() {
-    // Interleaved in one function: a literal is a (ptr, len) pair and a host
-    // string is a bare pointer, so the two must not be confused.
+    // Both operands are pointers to NUL-terminated UTF-8. The imports differ
+    // because one call is print and the other is println, not because of origin.
     let output = run(r#"
         fn main {
             print("sentiment: ")
@@ -899,37 +899,16 @@ fn a_host_string_and_a_literal_string_use_different_imports() {
 }
 
 #[test]
-fn text_cannot_be_concatenated() {
-    // Concatenation is refused, and it has to be a diagnostic rather than a module
-    // that reads past the end of a buffer.
-    //
-    // The message changed with RFC 0009 and the reason is worth keeping: it used to
-    // be specific to a host string, because only a host string lacked a
-    // compile-time length while a literal had one. There is one text type now, and
-    // neither has a length the compiler can add, so the refusal covers both and
-    // says why in terms that are still true.
-    for source in [
-        r#"
+fn text_concatenation_accepts_literal_and_host_string_operands() {
+    let output = run(r#"
         fn main {
             let answer = "prefix: " + ai.generate("hello")
-            print(answer)
+            println(answer)
+            println("a" + "b")
         }
-        "#,
-        r#"
-        fn main {
-            let answer = "a" + "b"
-            print(answer)
-        }
-        "#,
-    ] {
-        let err = astrixa::pipeline::compile_to_wat(source, None)
-            .expect_err("concatenating text should not compile");
-        let message = err.to_string();
-        assert!(
-            message.contains("concatenation is not implemented"),
-            "expected a readable diagnostic, got: {message}"
-        );
-    }
+        "#);
+
+    assert_eq!(output, "prefix: a generated answer\nab\n");
 }
 
 #[test]
@@ -1107,27 +1086,104 @@ fn printing_a_len_result_uses_the_int_import() {
 }
 
 #[test]
-fn string_concatenation_is_rejected() {
-    // A literal string reaches the host as a (ptr, len) pair while a local holds
-    // one slot, so the pair does not survive being stored and no concatenation
-    // is emitted. This used to compile: `println("hello" + "world")` printed
-    // `world` followed by uninitialised memory. Silently wrong output is worse
-    // than a refused program.
-    let err = astrixa::pipeline::compile_to_wat(
+fn string_concatenation_of_local_values_prints_the_combined_text() {
+    let output = run(r#"
+        fn main {
+            let first = "Hello, "
+            let second = "ASTRIXA"
+            let message = first + second
+            println(message)
+        }
+        "#);
+
+    assert_eq!(output, "Hello, ASTRIXA\n");
+}
+
+#[test]
+fn concatenation_handles_empty_and_unicode_strings() {
+    let output = run(r#"
+        fn main {
+            println("" + "")
+            println("" + "left")
+            println("right" + "")
+            println("café🚀" + "世界")
+            println(len("café🚀" + "世界"))
+        }
+        "#);
+
+    assert_eq!(output, "\nleft\nright\ncafé🚀世界\n15\n");
+}
+
+#[test]
+fn concatenated_values_can_be_reused_compared_and_passed_to_functions() {
+    let output = run(r#"
+        fn wrap(value: string) -> string {
+            return "[" + value + "]"
+        }
+        fn main {
+            let message = ""
+            message = message + "Hello"
+            message = message + ", "
+            message = message + "ASTRIXA"
+            let wrapped = wrap(message)
+            println(wrapped)
+            if wrapped == "[Hello, ASTRIXA]" {
+                println("equal")
+            }
+        }
+        "#);
+
+    assert_eq!(output, "[Hello, ASTRIXA]\nequal\n");
+}
+
+#[test]
+fn concatenation_uses_growing_linear_memory_without_truncating_bytes() {
+    let left = "a".repeat(35_000);
+    let right = "b".repeat(35_000);
+    let expected = format!("{left}{right}");
+    let source = format!(
+        "fn main {{\n\
+             let left = \"{left}\"\n\
+             let right = \"{right}\"\n\
+             let joined = left + right\n\
+             if joined == \"{expected}\" {{\n\
+                 println(len(joined))\n\
+             }} else {{\n\
+                 println(0)\n\
+             }}\n\
+         }}\n"
+    );
+
+    assert_eq!(run(&source), "70000\n");
+}
+
+#[test]
+fn concatenation_accepts_a_host_returned_string() {
+    let output = run(r#"
+        fn main {
+            let generated = ai.generate("a prompt")
+            println(generated + "!")
+        }
+        "#);
+
+    assert_eq!(output, "a generated answer!\n");
+}
+
+#[test]
+fn concatenation_handles_an_empty_host_string() {
+    let output = run_with_answers(
         r#"
         fn main {
-            println("hello" + "world")
+            println(ai.generate("a prompt") + "suffix")
         }
         "#,
-        None,
-    )
-    .expect_err("string concatenation should not compile");
-
-    let message = err.to_string();
-    assert!(
-        message.contains("string concatenation is not implemented"),
-        "expected a readable diagnostic, got: {message}"
+        HostAnswers {
+            generation: String::new(),
+            ..HostAnswers::default()
+        },
     );
+
+    assert_eq!(output, "suffix\n");
 }
 
 #[test]

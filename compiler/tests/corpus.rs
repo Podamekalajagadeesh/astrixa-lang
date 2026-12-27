@@ -215,15 +215,9 @@ const CORPUS: &[(&str, Expect)] = &[
     (
         "test_type_system.ax",
         Expect::Uncompilable(
-            "four separate things, and only the first was the reason this file was \
-             listed. It assigns a string to an integer local, which the type \
-             checker rejects — the program predates type annotations. It also \
-             concatenates strings twice, on line 46 with two literals and on line \
-             54 with a host string, and concatenation is not implemented for \
-             either. RFC 0009 removed one of the reasons this file had — six \
-             `let` bindings of a string literal, refused because a literal could \
-             not be stored — and the count is here because the file's reason \
-             string had to be re-derived rather than assumed to still hold",
+            "assigns a string to an integer local, which the type checker rejects. \
+             Its two string concatenations now work, including the host-returned \
+             string, but the incompatible assignment still prevents compilation",
         ),
     ),
 ];

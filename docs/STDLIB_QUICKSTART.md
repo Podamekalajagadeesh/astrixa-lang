@@ -101,8 +101,16 @@ fn main {
 }
 ```
 
-There is no concatenation, no substring, and no `split`. `len` of a literal or of
-a host answer is the byte length of the text.
+Text values can be concatenated with `+`; both operands must be text. The result
+is a new NUL-terminated buffer in module memory. There is no substring or
+`split`. `len` of a literal or of a host answer is the byte length of the text.
+
+```astrixa
+fn main {
+  let greeting = "Hello, " + "ASTRIXA"
+  println(greeting)
+}
+```
 
 ### Loops and arrays
 

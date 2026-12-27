@@ -205,9 +205,10 @@ ASTRIXA_ALLOW_NETWORK=1 ASTRIXA_AI_API_KEY=sk-... node runtime/run_secure.js pro
 
 Without it, the call is refused and the program produces no decision at all.
 
-A string from the host has no length known at compile time, so it cannot be
-concatenated. `"prefix: " + ai.generate("x")` is a compile error that says so;
-print the value on its own line instead.
+Strings use NUL-terminated UTF-8 bytes. `+` concatenates two strings by allocating
+and copying into a new buffer, so it also works when one operand comes from the
+host: `"prefix: " + ai.generate("x")`. The buffer is owned by the module's
+no-free allocator; repeated concatenation consumes memory.
 
 ## Web3 primitives
 
@@ -282,9 +283,8 @@ that still do not compile, so the gap is tracked rather than forgotten.
   runtime. There is no contract-to-EVM compiler.
 - **`input()`.** Declared and compiles, but the runtime prints a warning and
   returns 0 rather than reading a line.
-- **String concatenation.** `"a" + "b"` is a compile error. It used to compile
-  without concatenating: `println("hello" + "world")` printed `world` followed
-  by uninitialised memory. Print the values on separate lines instead.
+- **Mixed string/integer addition.** Only two strings concatenate; adding text
+  and an integer is a type error. Print the values separately instead.
 - **String comparison.** `==` and `!=` work between two text values, including
   when one of them came from the host, because a literal and a host answer are the
   same one pointer since RFC 0009 — one comparison, read to each terminator:
@@ -298,11 +298,11 @@ that still do not compile, so the gap is tracked rather than forgotten.
   }
   ```
 
-  Two limits remain: the ordering comparisons (`<`, `>`, `<=`, `>=`) still
-  require two integers, and `+` on text is the compile error above —
-  concatenation needs an allocation to concatenate into. Text can be passed to a
-  function and stored in a field or an array element, so a decision that needs to
-  travel is passed as a `string` parameter rather than reduced to a flag.
+  Ordering comparisons (`<`, `>`, `<=`, `>=`) still require two integers.
+  Concatenation requires two strings; mixed text/integer addition is rejected.
+  Text can be passed to a function and stored in a field or an array element, so a
+  decision that needs to travel is passed as a `string` parameter rather than
+  reduced to a flag.
 
 ## Not implemented
 

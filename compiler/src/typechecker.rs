@@ -2567,31 +2567,15 @@ impl TypeChecker {
                     );
                     Type::Unknown
                 } else if left_type == Type::String && right_type == Type::String {
-                    // A literal string reaches the host as a `(ptr, len)` pair
-                    // but a local holds one slot, so the pair is not something
-                    // that survives being stored, and no concatenation is
-                    // emitted. Accepting it produced a module that printed the
-                    // right operand followed by uninitialised memory, so refuse
-                    // it here and let the compile fail where it is fixable.
-                    self.errors.push(CompileError::type_error(
-                        "string concatenation is not implemented: \"a\" + \"b\" compiles but does not concatenate. Print the values on separate lines instead",
-                        self.file.clone(),
-                        span.start.line,
-                        span.start.column,
-                    ));
-                    Type::Unknown
+                    Type::String
                 } else if left_type == Type::Unknown || right_type == Type::Unknown {
                     Type::Unknown
                 } else if left_type.is_text() || right_type.is_text() {
-                    // Concatenation is not implemented at all, for either kind of
-                    // text. Since RFC 0009 there is only one kind, so this arm is
-                    // every `+` with a string operand rather than the subset whose
-                    // length the compiler happened to know.
                     self.errors.push(CompileError::type_error(
                         &format!(
-                            "cannot add {} to {}: string concatenation is not implemented, and a value read at run time has no length known at compile time; print them instead",
-                            Self::type_to_readable_name(&right_type),
-                            Self::type_to_readable_name(&left_type)
+                            "cannot add {} and {}: use two String operands for concatenation or two Int operands for integer addition",
+                            Self::type_to_readable_name(&left_type),
+                            Self::type_to_readable_name(&right_type)
                         ),
                         self.file.clone(),
                         span.start.line,

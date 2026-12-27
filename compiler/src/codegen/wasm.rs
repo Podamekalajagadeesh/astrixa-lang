@@ -203,6 +203,148 @@ fn emit_allocator(heap_start: usize) -> String {
     )
 }
 
+fn emit_string_concat_helpers() -> &'static str {
+    r#"  ;; Strings are NUL-terminated UTF-8; copy bytes, not Unicode scalar values.
+  (func $__astrixa$internal$str_len (param $ptr i32) (result i32)
+    (local $length i32)
+    (block $done
+      (loop $scan
+        ;; Check the address's page before reading. Reaching memory's end without
+        ;; a terminator traps instead of wrapping or silently truncating.
+        local.get $ptr
+        i32.const 16
+        i32.shr_u
+        memory.size
+        i32.ge_u
+        if
+          unreachable
+        end
+        local.get $ptr
+        i32.load8_u
+        i32.eqz
+        br_if $done
+        ;; __alloc accepts at most 2147483644 bytes after its 4-byte rounding
+        ;; guard, so a longer operand can never produce a representable result.
+        local.get $length
+        i32.const 2147483643
+        i32.ge_u
+        if
+          unreachable
+        end
+        ;; A non-terminated string at the final wasm32 address must not wrap.
+        local.get $ptr
+        i32.const -1
+        i32.eq
+        if
+          unreachable
+        end
+        local.get $length
+        i32.const 1
+        i32.add
+        local.set $length
+        local.get $ptr
+        i32.const 1
+        i32.add
+        local.set $ptr
+        br $scan
+      )
+    )
+    local.get $length
+  )
+
+  (func $__astrixa$internal$str_concat
+    (param $left i32)
+    (param $right i32)
+    (result i32)
+    (local $left_len i32)
+    (local $right_len i32)
+    (local $total i32)
+    (local $dest i32)
+    (local $index i32)
+    local.get $left
+    call $__astrixa$internal$str_len
+    local.set $left_len
+    local.get $right
+    call $__astrixa$internal$str_len
+    local.set $right_len
+    ;; Leave room for the terminator and allocator rounding without overflow.
+    local.get $left_len
+    i32.const 2147483643
+    local.get $right_len
+    i32.sub
+    i32.gt_u
+    if
+      unreachable
+    end
+    local.get $left_len
+    local.get $right_len
+    i32.add
+    i32.const 1
+    i32.add
+    local.tee $total
+    call $__alloc
+    local.set $dest
+    i32.const 0
+    local.set $index
+    (block $left_done
+      (loop $copy_left
+        local.get $index
+        local.get $left_len
+        i32.ge_u
+        br_if $left_done
+        local.get $dest
+        local.get $index
+        i32.add
+        local.get $left
+        local.get $index
+        i32.add
+        i32.load8_u
+        i32.store8
+        local.get $index
+        i32.const 1
+        i32.add
+        local.set $index
+        br $copy_left
+      )
+    )
+    i32.const 0
+    local.set $index
+    (block $right_done
+      (loop $copy_right
+        local.get $index
+        local.get $right_len
+        i32.ge_u
+        br_if $right_done
+        local.get $dest
+        local.get $left_len
+        i32.add
+        local.get $index
+        i32.add
+        local.get $right
+        local.get $index
+        i32.add
+        i32.load8_u
+        i32.store8
+        local.get $index
+        i32.const 1
+        i32.add
+        local.set $index
+        br $copy_right
+      )
+    )
+    local.get $dest
+    local.get $total
+    i32.add
+    i32.const 1
+    i32.sub
+    i32.const 0
+    i32.store8
+    local.get $dest
+  )
+
+"#
+}
+
 /// Generate WASM module from IR
 pub fn generate_wasm_module(module: &IRModule) -> String {
     generate_wasm_module_with_options(module, CompileOptions::default())
@@ -278,6 +420,15 @@ pub fn generate_wasm_module_with_options_result(
     // exports the same `__alloc` and every host has one code path.
     let heap_start = allocator.offset.div_ceil(4) * 4;
     wasm.push_str(&emit_allocator(heap_start));
+
+    if module.functions.iter().any(|function| {
+        function
+            .instructions
+            .iter()
+            .any(|instruction| matches!(instruction, IRInstr::StringConcat))
+    }) {
+        wasm.push_str(emit_string_concat_helpers());
+    }
 
     // Generate each function. Every function shares the module-level
     // allocator: the data section above was emitted from that one layout, so a
@@ -701,6 +852,9 @@ fn generate_body(
             // Arithmetic (i32)
             IRInstr::Add => {
                 body.push_str("    i32.add\n");
+            }
+            IRInstr::StringConcat => {
+                body.push_str("    call $__astrixa$internal$str_concat\n");
             }
             IRInstr::Sub => {
                 body.push_str("    i32.sub\n");

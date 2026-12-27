@@ -1,0 +1,11 @@
+fn greet(name: string) {
+    return "Hello, " + name
+}
+
+fn main {
+    let first = "Hello, "
+    let second = "ASTRIXA"
+    let message = first + second
+    println(message)
+    println(greet("world"))
+}

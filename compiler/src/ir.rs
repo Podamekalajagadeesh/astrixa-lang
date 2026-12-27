@@ -45,6 +45,8 @@ pub enum IRInstr {
 
     // Arithmetic (i32)
     Add,
+    /// Two NUL-terminated string pointers -> a newly allocated string pointer.
+    StringConcat,
     Sub,
     Mul,
     Div,

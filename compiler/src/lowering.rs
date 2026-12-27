@@ -1267,7 +1267,9 @@ fn lower_expression(
             let rt = crate::typechecker::infer_type_in(&ctx.types, ctx.scope.as_deref(), right);
             lower_expression(left, function, ctx)?;
             lower_expression(right, function, ctx)?;
-            if lt == crate::types::Type::U64
+            if lt == crate::types::Type::String && rt == crate::types::Type::String {
+                function.add_instruction(IRInstr::StringConcat);
+            } else if lt == crate::types::Type::U64
                 && rt == crate::types::Type::U64
                 && ctx.options.abi_target == AbiTarget::V1
             {

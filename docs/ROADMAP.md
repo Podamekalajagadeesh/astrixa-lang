@@ -44,7 +44,7 @@ test, and the test asserts on behaviour rather than on a substring.
 ## Current status
 
 **Version:** 0.2.0-dev (pre-release)
-**Tests:** 879 compiler (824 integration in `compiler/tests/`, 55 unit in
+**Tests:** 887 compiler (832 integration in `compiler/tests/`, 55 unit in
 `compiler/src/`), 16 language server (11 differential against the compiler, 5
 protocol), 26 CLI — every figure checked by
 `compiler/tests/docs_claims.rs`
@@ -76,7 +76,8 @@ WebAssembly validation while reporting success.
 ### Language
 
 Implemented: functions, `let`, assignment, `if`/`else`, `while`, `for i in a..b`
-(half-open), `break`/`continue`, arrays of integers, `+ - * / %`,
+(half-open), `break`/`continue`, arrays of integers,
+`+ - * / %` (including `String + String`),
 `== != < <= > >=`, short-circuiting `&& || !`, `//` and `/* */` comments,
 optional `;`, `print`, `println`, `panic`, and comparisons in conditions.
 
@@ -349,8 +350,8 @@ one of the 27 programs produces byte-identical output, which is acceptance crite
 What it did **not** unblock, counted rather than estimated: none of the five examples
 in `examples/wip/` and none of the `stdlib/*.ax` sketches, because each is blocked on
 a map, an ambient value, a wider integer or a missing grammar production rather than
-on a representation. Two of the eight uncompilable corpus programs lost one reason
-each and both stay on the list, `test_type_system.ax` for string concatenation.
+on a representation. `test_type_system.ax` still fails on its string-to-integer
+assignment; its string concatenations now work.
 
 **3. Correct the remaining docs**
 Done: `runtime/README.md`, `docs/CLI_REFERENCE.md`, `docs/STATUS_REFERENCE.md`,

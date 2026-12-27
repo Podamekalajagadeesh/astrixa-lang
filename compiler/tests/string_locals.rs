@@ -241,19 +241,30 @@ fn a_bound_string_can_be_compared_compared_and_reused() {
 }
 
 // ---------------------------------------------------------------------------
-// Still refused, and worth saying so
+// Mixed addition remains refused
 // ---------------------------------------------------------------------------
 
 #[test]
-fn text_cannot_be_concatenated() {
-    // One representation did not make this work, and the RFC did not claim it
-    // would: there is no `+` on text, and an implementation would have to allocate
-    // and copy. Recorded here so a future change to that is a deliberate one.
-    let errors = errors_for("fn main {\n  let s = \"a\" + \"b\"\n}\n");
-    assert!(
-        errors.contains("concatenation is not implemented"),
-        "expected a refusal, got:\n{errors}"
-    );
+fn text_concatenation_compiles_to_valid_wasm() {
+    compiles_to_valid("fn main {\n  let s = \"a\" + \"b\"\n  println(s)\n}\n");
+}
+
+#[test]
+fn text_and_integer_addition_is_rejected_with_both_types_named() {
+    for source in [
+        "fn main {\n  let s = \"a\" + 1\n}\n",
+        "fn main {\n  let s = 1 + \"a\"\n}\n",
+    ] {
+        let errors = errors_for(source);
+        assert!(
+            errors.contains("String") && errors.contains("Int"),
+            "the diagnostic should name both incompatible types:\n{errors}"
+        );
+        assert!(
+            errors.contains("String operands") || errors.contains("two String"),
+            "the diagnostic should explain the supported operands:\n{errors}"
+        );
+    }
 }
 
 #[test]
