@@ -1,23 +1,10 @@
 //! The top level of a file is a list of declarations, and anything else there is
 //! a mistake worth reporting.
 //!
-//! The parser used to advance past any token it did not recognise at the top
-//! level and carry on. That silence was not neutral: it made two quite different
-//! failures look like success, and both of them produce a module that validates.
-//!
-//! The first is a mistyped declaration, which simply disappeared.
-//!
-//! The second is worse. `contract` is not a keyword, and a `{ ... }` is not a
-//! declaration, so a contract-shaped program had the header and the braces
-//! skipped and the `fn`s inside it read as ordinary top-level functions. It
-//! compiled to exactly the module the same functions would have produced
-//! without the header. Nothing in the output says "contract", so reading that
-//! module as a compiled contract is an easy mistake to make - which is how
-//! `docs/STATUS_REFERENCE.md` came to call the contract language a
-//! proof-of-concept.
-//!
-//! Both now fail, and the `contract` case says what is actually missing rather
-//! than reporting a stray identifier.
+//! The parser used to advance past tokens it did not recognise at the top
+//! level, silently dropping malformed declarations. It now rejects them.
+//! Contract declarations have their own supported subset; invalid members
+//! inside a contract must be reported as contract-body errors.
 
 use astrixa::pipeline::compile_to_wat;
 
@@ -52,46 +39,33 @@ fn the_diagnostic_says_what_a_top_level_declaration_can_be() {
 }
 
 #[test]
-fn contract_syntax_is_rejected_and_says_the_contract_language_is_absent() {
-    // This used to compile to the module below, with no error:
-    //
-    //   contract C {
-    //     fn transfer(to, amount) { println(42) }
-    //   }
-    //
-    // `contract` and `C` skipped as unknown tokens, the braces skipped, and
-    // `transfer` read as a normal top-level function.
-    let msg = error_for("contract C {\n  fn transfer(to, amount) { println(42) }\n}\n");
+fn contract_methods_reject_nondeterministic_host_io() {
+    let msg = error_for("contract C {\n  fn transfer() { println(42) }\n}\n");
     assert!(
-        msg.contains("'contract'"),
-        "the diagnostic should name `contract`: {msg}"
+        msg.contains("'println' is not allowed in contract methods"),
+        "the diagnostic should identify the rejected host call: {msg}"
     );
     assert!(
-        msg.contains("no contract language"),
-        "the help should say the language is absent rather than reporting a stray \
-         word: {msg}"
+        msg.contains("Astrixcoin contracts must be deterministic"),
+        "the help should explain the contract restriction: {msg}"
     );
 }
 
 #[test]
-fn the_contract_message_is_not_used_for_an_ordinary_mistake() {
-    // The contract wording is specific enough that applying it to any unknown
-    // identifier would be misleading.
+fn contract_determinism_message_is_not_used_for_an_ordinary_mistake() {
     let msg = error_for("frobnicate the widget\nfn main { }\n");
     assert!(
-        !msg.contains("no contract language"),
-        "a typo should not be reported as a missing contract language: {msg}"
+        !msg.contains("Astrixcoin contracts must be deterministic"),
+        "a typo should not get a contract-method diagnostic: {msg}"
     );
     assert!(msg.contains("'frobnicate'"), "unexpected message: {msg}");
 }
 
 #[test]
 fn an_empty_contract_body_is_still_an_error() {
-    // The header was the whole of the mistake here; with no `fn` inside, the old
-    // parser produced a module with nothing in it and reported success.
     let msg = error_for("contract C {\n  whatever\n}\nfn main { }\n");
     assert!(
-        msg.contains("cannot start a declaration"),
+        msg.contains("Expected 'state', 'event', 'fn', or 'export fn' inside contract 'C'"),
         "unexpected message: {msg}"
     );
 }
