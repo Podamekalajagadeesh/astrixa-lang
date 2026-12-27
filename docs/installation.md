@@ -25,63 +25,63 @@ cd playground && python3 -m http.server 8731
 
 ---
 
-## Install from a release archive
+## Standalone binary installers
 
-Version-tagged releases provide archives for macOS ARM64 and x86_64, Linux
-ARM64 and x86_64, and Windows x86_64. Each archive contains the `astrixa`
-executable (or `astrixa.exe`), the license, and the CLI and installation
-documentation. The source-build installer below remains available as an
-alternative.
+ASTRIXA is version `0.2.0-dev`. **No verified binary archives or installer
+assets for this version have been published yet.** The tag-based release
+workflow is prepared to build the supported targets, but workflow configuration
+is not evidence that an archive exists. Check the
+[ASTRIXA releases](https://github.com/Podamekalajagadeesh/astrixa-lang/releases)
+page and use only files actually attached to a published release.
 
-1. Open the [ASTRIXA releases](https://github.com/Podamekalajagadeesh/astrixa-lang/releases)
-   page and download the archive for your operating system and architecture,
-   along with `SHA256SUMS` and `release-manifest.json`.
-2. Verify the archive before extracting it. On Linux, replace the filename
-   below with the archive you downloaded:
+The planned archive targets are macOS ARM64 and x86_64, Linux ARM64 and x86_64,
+and Windows x86_64. Each release archive is accompanied by `SHA256SUMS` and a
+`release-manifest.json`. The release scripts are designed to verify the
+download before installing it in a user-owned directory; existing executables
+are protected unless replacement is explicitly requested.
 
-   ```bash
-   ARCHIVE=astrixa-<version>-linux-x86_64.tar.gz
-   CHECKSUM="$(grep -F "  $ARCHIVE" SHA256SUMS)" \
-     || { echo "No checksum entry found for $ARCHIVE" >&2; exit 1; }
-   printf '%s\n' "$CHECKSUM" | sha256sum --check -
-   ```
+When the matching installer scripts and release assets are published, download
+the installer from the same tagged release. The following commands are
+intentionally **not usable yet**: the `v0.2.0-dev` release assets have not
+been published.
 
-   On macOS, use `shasum -a 256 --check -` instead of `sha256sum --check -`
-   in the last line.
-   On Windows PowerShell, compare the selected archive with its
-   `sha256` entry in `release-manifest.json`:
+On macOS or Linux:
 
-   ```powershell
-   $archive = "astrixa-<version>-windows-x86_64.zip"
-   $manifest = Get-Content .\release-manifest.json -Raw | ConvertFrom-Json
-   $expected = ($manifest.archives | Where-Object filename -eq $archive).sha256
-   $actual = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
-   if ($actual -ne $expected) { throw "SHA-256 verification failed" }
-   ```
+```bash
+curl -fL \
+  https://github.com/Podamekalajagadeesh/astrixa-lang/releases/download/v0.2.0-dev/install.sh \
+  -o install.sh
+bash install.sh
+```
 
-3. Extract the archive. For example, on Linux or macOS:
+On Windows PowerShell:
 
-   ```bash
-   tar -xzf "$ARCHIVE"
-   ./astrixa --version
-   ```
+```powershell
+$installer = Join-Path $env:TEMP 'astrixa-install.ps1'
+Invoke-WebRequest `
+  -Uri 'https://github.com/Podamekalajagadeesh/astrixa-lang/releases/download/v0.2.0-dev/install.ps1' `
+  -OutFile $installer
+& $installer
+```
 
-   On Windows, extract the ZIP in File Explorer and run `.\astrixa.exe
-   --version` in PowerShell. Add the executable's directory to `PATH` to use
-   `astrixa` from other directories. Check that the destination does not
-   already contain an unrelated executable before copying the downloaded
-   binary there.
+The Bash installer uses `~/.local/bin`; PowerShell uses
+`%LOCALAPPDATA%\Programs\ASTRIXA\bin`. Both print PATH guidance and avoid
+changing the user's shell profile. They refuse to overwrite an existing
+executable by default; use `ASTRIXA_OVERWRITE=1` with Bash or `-Overwrite` in
+PowerShell only when replacement is intentional. No administrator privileges
+are required by default.
 
-The CLI is a native executable; `astrixa run` still requires Node.js 16 or
-newer. The archive does not bundle Node.js.
+Node.js 16 or newer is required only for `astrixa run`; it is not required for
+installation, `astrixa --version`, or `astrixa build`.
 
 ---
 
-## Build from Source (Recommended)
+## Build from source (developer option and current fallback)
 
 ### Prerequisites
 
-- **Rust 1.70+** - [Install Rust](https://rustup.rs/)
+- **Rust/Cargo 1.78+** - [Install Rust](https://rustup.rs/) (Cargo 1.78 is
+  required for the version-4 lockfile)
 - **Git** - [Install Git](https://git-scm.com/)
 - **Node.js 16+** - [Install Node.js](https://nodejs.org/) (needed to run compiled WASM)
 
@@ -146,8 +146,8 @@ existing destination is protected. CLI builds and staged executables are
 verified before atomic installation, so a failed CLI build does not replace
 the installed executable.
 
-The installer requires Rust 1.70 or newer. It warns if Node.js is missing or
-older than 16; the CLI then gives an actionable error when `astrixa run` is
+The installer requires Rust and Cargo 1.78 or newer. It warns if Node.js is
+missing or older than 16; the CLI then gives an actionable error when `astrixa run` is
 invoked without a supported Node version. If another `astrixa` appears earlier
 in `PATH`, the installer reports the shadowing path; prepend the install
 directory to use the newly installed binary:

@@ -141,6 +141,9 @@ jobs:
       - name: Test
         run: cargo test --manifest-path astrixa-cli/Cargo.toml
 
+      - name: Test standalone shell installer safety
+        run: python3 scripts/tests/test_binary_installer.py
+
       - name: Check formatting
         run: cargo fmt --manifest-path astrixa-cli/Cargo.toml --check
 

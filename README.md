@@ -80,20 +80,31 @@ the interpreter that was also removed. Planned chain direction: [docs/ASTRIXCOIN
 
 ## How to Run
 
+ASTRIXA is currently version `0.2.0-dev`. Standalone binary installers and
+archives have not yet been published; check the
+[GitHub Releases](https://github.com/Podamekalajagadeesh/astrixa-lang/releases)
+page for assets that are actually available. Do not treat the release workflow
+or documented target list as a published download. Once verified release
+assets are available, installation will not require Rust or a repository
+checkout.
+
+For now, use the local source build below. This is the developer/preview
+fallback, not a binary download.
+
 ### First Milestones
 
 1. Build the compiler and confirm the CLI is available.
 2. Run the transaction-approval example to see the core workflow in action.
 3. Read the introduction and examples guide for the broader context.
 
-### Prerequisites
+### Source-build prerequisites
 - **Rust stable** — [Install Rust](https://rustup.rs/). CI builds with `stable`,
   and the formatting and lint gates both move with the toolchain, so a pinned old
   version is not the same thing as a known-good build
 - **Node.js 16+** — [Install Node.js](https://nodejs.org/)
 - **Git** — [Install Git](https://git-scm.com/)
 
-### Build and Run (Local)
+### Build and Run from Source (Local)
 
 ```bash
 # 1. Clone repository

@@ -3,46 +3,62 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Install ASTRIXA 0.2.0-dev from source. Binary downloads are not advertised unless published and verified.">
+  <meta name="description" content="Install ASTRIXA 0.2.0-dev. Standalone release assets are not available until verified binaries are published.">
   <meta name="theme-color" content="#0a0f18">
-  <title>Downloads & installation — ASTRIXA</title>
+  <title>Downloads &amp; installation — ASTRIXA</title>
   <link rel="icon" href="assets/mark.svg" type="image/svg+xml"><link rel="stylesheet" href="styles.css"><script src="site.js" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
   <header class="site-header"><div class="wrap header-inner">
-    <a class="brand" href="index.html" aria-label="ASTRIXA home"><img src="assets/mark.svg" alt=""><span class="brand-word">ASTRIXA<small>LANGUAGE & TOOLCHAIN</small></span></a>
+    <a class="brand" href="index.html" aria-label="ASTRIXA home"><img src="assets/mark.svg" alt=""><span class="brand-word">ASTRIXA<small>LANGUAGE &amp; TOOLCHAIN</small></span></a>
     <button class="menu-toggle" type="button" aria-expanded="false" aria-controls="primary-nav" aria-label="Toggle navigation">☰</button>
     <nav class="site-nav" id="primary-nav" aria-label="Main navigation"><a href="index.html">Overview</a><a href="language.html">Language</a><a href="examples.html">Examples</a><a href="getting-started.html">Get started</a><a aria-current="page" href="download.html">Downloads</a><a class="nav-cta" href="playground/">Try the playground</a></nav>
   </div></header>
   <main id="main">
-    <section class="page-hero"><div class="wrap"><span class="eyebrow">Version 0.2.0-dev</span><h1>Get the toolchain, transparently.</h1><p class="lead">ASTRIXA is currently distributed as source. This page does not offer unverified or placeholder binary downloads.</p></div></section>
+    <section class="page-hero"><div class="wrap"><span class="eyebrow">Version 0.2.0-dev</span><h1>Install ASTRIXA.</h1><p class="lead">The standalone installer experience is being prepared for macOS, Linux, and Windows. We publish platform downloads only after the actual archives have been built and verified.</p></div></section>
     <section class="content"><div class="wrap content-grid">
       <article class="prose">
-        <div class="callout"><strong>No verified prebuilt downloads are advertised here.</strong><p>Use the source build below. The Releases link is provided to check for actual published assets; only use an archive if the release includes the matching platform file and checksum.</p><a class="external" href="https://github.com/Podamekalajagadeesh/astrixa-lang/releases">Check GitHub Releases</a></div>
-        <h2 id="build-source">Build and install from source</h2>
-        <p>Rust/Cargo 1.78 or newer is required to build the CLI. Git is needed to clone the repository. Node.js 16 or newer is needed for <code>astrixa run</code>; the installer can warn if Node.js is unavailable, but the CLI cannot run projects without it.</p>
+        <div class="callout"><strong>Standalone binaries are not published yet.</strong><p>ASTRIXA 0.2.0-dev currently has no verified release archives. Do not expect an installer or platform download to work until a release lists those assets. Check the release page for files that are actually available.</p><a class="external" href="https://github.com/Podamekalajagadeesh/astrixa-lang/releases">Check published releases and assets</a></div>
+        <h2 id="install">Choose your platform</h2>
+        <p>When the first verified binary release is available, the installers below will download the matching archive, verify its SHA-256 checksum, then install into a user-owned directory. The Windows installer also cross-checks the release manifest. Rust and a repository checkout will not be required.</p>
+        <div class="grid-3">
+          <section class="feature-card"><h3>macOS</h3><p>ARM64 (Apple silicon) and x86_64 (Intel).</p><p><strong>Not yet published.</strong> The macOS installer and archives will appear on the release page after platform verification.</p></section>
+          <section class="feature-card"><h3>Linux</h3><p>ARM64 and x86_64.</p><p><strong>Not yet published.</strong> The Linux installer and archives will appear on the release page after platform verification.</p></section>
+          <section class="feature-card"><h3>Windows</h3><p>x86_64 PowerShell installer.</p><p><strong>Not yet published.</strong> The Windows installer and archive will appear on the release page after platform verification.</p></section>
+        </div>
+        <p>After an installer is attached to a published release, download it from that release and run <code>bash install.sh</code> on macOS/Linux or <code>.\install.ps1</code> in PowerShell. These commands are not usable for 0.2.0-dev until the release assets exist.</p>
+        <h2 id="prerequisites">Prerequisites and PATH</h2>
+        <p>The standalone CLI does not require Rust, Cargo, or Git. Node.js 16 or newer is required only for <code>astrixa run</code>; installation, <code>astrixa --version</code>, and project builds do not need Node.js. Installers use user-owned directories by default and print PATH guidance without changing your shell profile.</p>
+        <h2 id="troubleshooting">Troubleshooting</h2>
+        <ul>
+          <li>If a release has no archive for your operating system and architecture, that platform is not available yet. Do not use a different platform's archive.</li>
+          <li>Installers stop on missing assets, invalid checksums, or incomplete archives and preserve an existing executable unless replacement is explicitly requested.</li>
+          <li>If <code>astrixa</code> is not found after installation, add the reported install directory to your user PATH and open a new terminal.</li>
+          <li>For <code>astrixa run</code> failures, confirm Node.js 16 or newer is installed and available as <code>node</code>.</li>
+        </ul>
+        <h2 id="source">Build from source (developer option)</h2>
+        <p>Until binary archives are published, building from source is the available installation path. It requires Rust/Cargo 1.78 or newer and Git. Node.js 16 or newer is needed only for <code>astrixa run</code>.</p>
         <div class="steps">
           <div class="step"><h3>Get the source</h3><div class="copy-row"><pre><code>git clone https://github.com/Podamekalajagadeesh/astrixa-lang.git
 cd astrixa-lang</code></pre><button class="copy-button" type="button" data-copy="git clone https://github.com/Podamekalajagadeesh/astrixa-lang.git&#10;cd astrixa-lang">Copy</button><span class="copy-status" aria-live="polite"></span></div></div>
-          <div class="step"><h3>Build the project CLI</h3><div class="copy-row"><pre><code>cargo build --release --manifest-path astrixa-cli/Cargo.toml</code></pre><button class="copy-button" type="button" data-copy="cargo build --release --manifest-path astrixa-cli/Cargo.toml">Copy</button><span class="copy-status" aria-live="polite"></span></div></div>
+          <div class="step"><h3>Build the project CLI</h3><div class="copy-row"><pre><code>cargo build --release --locked --manifest-path astrixa-cli/Cargo.toml</code></pre><button class="copy-button" type="button" data-copy="cargo build --release --locked --manifest-path astrixa-cli/Cargo.toml">Copy</button><span class="copy-status" aria-live="polite"></span></div></div>
           <div class="step"><h3>Check the version</h3><pre><code>./astrixa-cli/target/release/astrixa --version
 # astrixa 0.2.0-dev</code></pre></div>
         </div>
-        <h2 id="installer">Use the source installer</h2>
+        <h3 id="source-installer">Use the source installer</h3>
         <p>The repository installer can build the local checkout and install into a user-owned bin directory. It protects existing executables unless you explicitly authorize replacement.</p>
         <pre><code>ASTRIXA_SOURCE_DIR="$PWD" \
 ASTRIXA_INSTALL_DIR="$HOME/.local/bin" \
 bash scripts/install.sh</code></pre>
         <p>Add <code>$HOME/.local/bin</code> to your <code>PATH</code> if your shell does not already include it. Review <a href="https://github.com/Podamekalajagadeesh/astrixa-lang/blob/main/docs/installation.md">the complete installation guide</a> for overwrite and prerequisite behavior.</p>
-        <h2 id="release-checks">About release archives</h2>
-        <p>Do not infer that a platform archive exists because packaging is documented. Confirm the file is attached to a published GitHub release and verify its SHA-256 against that release's checksum file before installing it.</p>
+        <p>For more detail, see <a href="https://github.com/Podamekalajagadeesh/astrixa-lang/blob/main/docs/installation.md">the complete installation guide</a>.</p>
       </article>
-      <aside class="sidebar"><h3>On this page</h3><ul><li><a href="#build-source">Build from source</a></li><li><a href="#installer">Source installer</a></li><li><a href="#release-checks">Release archive checks</a></li></ul></aside>
+      <aside class="sidebar"><h3>On this page</h3><ul><li><a href="#install">Platform availability</a></li><li><a href="#prerequisites">Prerequisites &amp; PATH</a></li><li><a href="#troubleshooting">Troubleshooting</a></li><li><a href="#source">Build from source</a></li><li><a href="#source-installer">Source installer</a></li></ul></aside>
     </div></section>
   </main>
   <footer class="site-footer"><div class="wrap footer-inner">
-    <div><a class="brand" href="index.html"><img src="assets/mark.svg" alt=""><span class="brand-word">ASTRIXA<small>0.2.0-dev · EXPERIMENTAL</small></span></a><p>Source-first distribution for an evolving preview.</p></div>
+    <div><a class="brand" href="index.html"><img src="assets/mark.svg" alt=""><span class="brand-word">ASTRIXA<small>0.2.0-dev · EXPERIMENTAL</small></span></a><p>Standalone distribution is in progress; source installation remains available for the preview.</p></div>
     <div><h2>Explore</h2><div class="footer-links"><a href="getting-started.html">Getting started</a><a href="language.html">Language overview</a><a href="changelog.html">Changelog</a></div></div>
     <div><h2>Project</h2><div class="footer-links"><a href="https://github.com/Podamekalajagadeesh/astrixa-lang">GitHub</a><a href="https://github.com/Podamekalajagadeesh/astrixa-lang/discussions">Discussions</a><a href="https://github.com/Podamekalajagadeesh/astrixa-lang/issues">Issues</a></div></div>
   </div><div class="wrap footer-bottom"><span>© 2026 ASTRIXA contributors</span><span>Experimental · not production-ready</span></div></footer>

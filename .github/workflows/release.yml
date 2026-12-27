@@ -103,6 +103,30 @@ jobs:
             --binary "astrixa-cli/target/$TARGET/release/$BINARY" \
             --output-dir dist
 
+      - name: Set up Node.js for CLI runtime verification
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Verify native installation and project workflow
+        shell: bash
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+          PLATFORM: ${{ matrix.platform }}
+          ARCHITECTURE: ${{ matrix.architecture }}
+        run: |
+          set -euo pipefail
+          if [[ "$PLATFORM" == "windows" ]]; then
+            extension=zip
+          else
+            extension=tar.gz
+          fi
+          python scripts/tests/test_binary_install_smoke.py \
+            --version "$VERSION" \
+            --platform "$PLATFORM" \
+            --architecture "$ARCHITECTURE" \
+            --archive "dist/astrixa-${VERSION}-${PLATFORM}-${ARCHITECTURE}.${extension}"
+
       - name: Upload platform archive
         uses: actions/upload-artifact@v4
         with:
@@ -142,6 +166,11 @@ jobs:
           version="${TAG#v}"
           python scripts/release_package.py manifest --version "$version" --directory dist
 
+      - name: Include standalone installer scripts
+        run: |
+          cp install.sh dist/install.sh
+          cp install.ps1 dist/install.ps1
+
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
         with:
@@ -154,3 +183,5 @@ jobs:
             dist/*.zip
             dist/SHA256SUMS
             dist/release-manifest.json
+            dist/install.sh
+            dist/install.ps1
