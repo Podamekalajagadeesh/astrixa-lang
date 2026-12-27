@@ -178,6 +178,34 @@ function buildWeb3Provider() {
   });
 }
 
+function normalizeCStringPtr(ptr) {
+  // WASM i32 values arrive as signed JS numbers; negative/non-integer values are invalid.
+  if (!Number.isInteger(ptr) || ptr < 0) {
+    throw new SecurityError("Memory access out of bounds", "MEM_BOUNDS");
+  }
+  return ptr >>> 0;
+}
+
+function readCStringBounds(ptr) {
+  if (!memoryInstance) {
+    throw new SecurityError("Memory not initialized");
+  }
+  // Fresh view each read (memory can grow).
+  const bytes = new Uint8Array(memoryInstance.buffer);
+  const offset = normalizeCStringPtr(ptr);
+  if (offset >= bytes.length) {
+    throw new SecurityError("Memory access out of bounds", "MEM_BOUNDS");
+  }
+  let end = offset;
+  while (end < bytes.length && bytes[end] !== 0) {
+    end++;
+  }
+  if (end >= bytes.length) {
+    throw new SecurityError("Memory access out of bounds", "MEM_BOUNDS");
+  }
+  return { bytes, offset, end };
+}
+
 /**
  * Read a NUL-terminated string out of the module's linear memory.
  *
@@ -185,18 +213,8 @@ function buildWeb3Provider() {
  * pointer with a zero byte marking the end rather than a (ptr, len) pair.
  */
 function decodeCString(ptr) {
-  if (!memoryInstance) {
-    throw new SecurityError("Memory not initialized");
-  }
-  if (ptr < 0) {
-    throw new SecurityError("Memory access out of bounds", "MEM_BOUNDS");
-  }
-  const bytes = new Uint8Array(memoryInstance.buffer);
-  let end = ptr;
-  while (end < bytes.length && bytes[end] !== 0) {
-    end++;
-  }
-  return new TextDecoder("utf-8").decode(bytes.subarray(ptr, end));
+  const { bytes, offset, end } = readCStringBounds(ptr);
+  return new TextDecoder("utf-8").decode(bytes.subarray(offset, end));
 }
 
 /**
@@ -205,26 +223,10 @@ function decodeCString(ptr) {
  * The byte-level counterpart of `decodeCString`, and what the hashing builtins
  * use: a digest is over exact bytes, and decoding to a JavaScript string and back
  * would re-encode anything that is not valid UTF-8.
- *
- * The bounds check is the same one `decodeCString` makes, and it is load-bearing
- * rather than defensive: a module can pass any `i32`, and before RFC 0009 the
- * length argument was checked against the buffer here. A NUL scan is bounded by
- * the buffer by construction, so the only thing left to reject is a pointer
- * outside it.
  */
 function cStringBytes(ptr) {
-  if (!memoryInstance) {
-    throw new SecurityError("Memory not initialized");
-  }
-  if (ptr < 0 || ptr > memoryInstance.buffer.byteLength) {
-    throw new SecurityError("Memory access out of bounds", "MEM_BOUNDS");
-  }
-  const bytes = new Uint8Array(memoryInstance.buffer);
-  let end = ptr;
-  while (end < bytes.length && bytes[end] !== 0) {
-    end++;
-  }
-  return bytes.subarray(ptr, end);
+  const { bytes, offset, end } = readCStringBounds(ptr);
+  return bytes.subarray(offset, end);
 }
 
 function axStorageKey(key, memoryInstance) {
@@ -342,17 +344,7 @@ const astrixaStdlib = {
     },
 
     len: (ptr) => {
-      if (!memoryInstance) return 0;
-      if (ptr < 0 || ptr >= memoryInstance.buffer.byteLength) {
-        throw new SecurityError("Memory access out of bounds", "MEM_BOUNDS");
-      }
-      
-      let len = 0;
-      const bytes = new Uint8Array(memoryInstance.buffer);
-      while (bytes[ptr + len] !== 0 && ptr + len < bytes.length) {
-        len++;
-      }
-      return len;
+      return cStringBytes(ptr).length;
     },
 
     /**

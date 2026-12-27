@@ -39,24 +39,46 @@ const aiProvider = createAiProvider();
 // looked exactly like one which had reached a chain.
 const web3Provider = createWeb3Provider();
 
+function normalizeCStringPtr(ptr, name = "string pointer") {
+  // WASM i32 values arrive as signed JS numbers; negative values must not become
+  // valid offsets when coerced for indexing.
+  if (!Number.isInteger(ptr) || ptr < 0) {
+    throw new Error(`Invalid ${name}: ${ptr} (expected non-negative i32 offset)`);
+  }
+  const offset = ptr >>> 0;
+  return offset;
+}
+
+function readCStringBounds(ptr, name = "string pointer") {
+  if (!memoryInstance) {
+    throw new Error("Memory not initialized");
+  }
+  const bytes = new Uint8Array(memoryInstance.buffer);
+  const offset = normalizeCStringPtr(ptr, name);
+  if (offset >= bytes.length) {
+    throw new Error(`Invalid ${name}: ${ptr} is out of linear memory bounds (${bytes.length} bytes)`);
+  }
+  let end = offset;
+  while (end < bytes.length && bytes[end] !== 0) {
+    end++;
+  }
+  if (end >= bytes.length) {
+    throw new Error(`Invalid ${name}: missing NUL terminator before end of linear memory`);
+  }
+  return { bytes, offset, end };
+}
+
 /**
  * Read a NUL-terminated string out of the module's linear memory.
  *
  * Several builtins (`ai.generate`, `web3.wallet`, ...) return a pointer to a
  * buffer they wrote themselves rather than a (ptr, len) pair, so the end of
- * the text is marked by a zero byte. The bound is checked before the byte is
- * read: past the end of a WebAssembly.Memory, indexing yields `undefined`
- * rather than throwing, so a missing terminator would otherwise spin until the
- * index check failed instead of stopping at the buffer.
+ * the text is marked by a zero byte. Malformed pointers/unterminated data are
+ * rejected rather than returning partial/empty strings.
  */
 function decodeCString(ptr) {
-  if (!memoryInstance) return "";
-  const bytes = new Uint8Array(memoryInstance.buffer);
-  let end = ptr;
-  while (end < bytes.length && bytes[end] !== 0) {
-    end++;
-  }
-  return new TextDecoder("utf-8").decode(bytes.subarray(ptr, end));
+  const { bytes, offset, end } = readCStringBounds(ptr);
+  return new TextDecoder("utf-8").decode(bytes.subarray(offset, end));
 }
 
 /**
@@ -72,13 +94,8 @@ function decodeCString(ptr) {
  * length of the wrong bytes. There is one shape now, and this is the whole of it.
  */
 function cStringBytes(ptr) {
-  if (!memoryInstance) return new Uint8Array(0);
-  const bytes = new Uint8Array(memoryInstance.buffer);
-  let end = ptr;
-  while (end < bytes.length && bytes[end] !== 0) {
-    end++;
-  }
-  return bytes.subarray(ptr, end);
+  const { bytes, offset, end } = readCStringBounds(ptr);
+  return bytes.subarray(offset, end);
 }
 
 function cString(ptr) {
@@ -202,18 +219,11 @@ const astrixaStdlib = {
     // Parameters: ptr (i32)
     // Returns: i32 (length)
     len: (ptr) => {
-      if (!memoryInstance) return 0;
-      if (ptr < 0 || ptr >= memoryInstance.buffer.byteLength) return 0;
       // Bytes, not characters: a UTF-8 string is handed to the module as bytes,
       // and the compiler's own string constants carry a byte length. Decoding
       // first and counting would report the UTF-16 code unit count, so "é" came
       // out as 1 instead of 2.
-      const bytes = new Uint8Array(memoryInstance.buffer);
-      let end = ptr;
-      while (end < bytes.length && bytes[end] !== 0) {
-        end++;
-      }
-      return end - ptr;
+      return cStringBytes(ptr).length;
     },
 
     // Compare two NUL-terminated strings.

@@ -18,12 +18,39 @@ const { validateWasmBytes, AbiValidationError } = require("./abi_validation");
 
 let memoryInstance = null;
 let moduleAlloc = null;
+
+function normalizeCStringPtr(ptr, name = "string pointer") {
+  // WASM i32 values arrive as signed JS numbers; negative/non-integer values are invalid.
+  if (!Number.isInteger(ptr) || ptr < 0) {
+    throw new Error(`Invalid ${name}: ${ptr} (expected non-negative i32 offset)`);
+  }
+  return ptr >>> 0;
+}
+
+function readCStringBounds(ptr, name = "string pointer") {
+  if (!memoryInstance) {
+    throw new Error("Memory not initialized");
+  }
+  const memObj = memoryInstance.exports?.memory || memoryInstance.memory;
+  // Fresh view each read (memory can grow).
+  const bytes = new Uint8Array(memObj.buffer);
+  const offset = normalizeCStringPtr(ptr, name);
+  if (offset >= bytes.length) {
+    throw new Error(`Invalid ${name}: ${ptr} is out of linear memory bounds (${bytes.length} bytes)`);
+  }
+  let end = offset;
+  while (end < bytes.length && bytes[end] !== 0) {
+    end++;
+  }
+  if (end >= bytes.length) {
+    throw new Error(`Invalid ${name}: missing NUL terminator before end of linear memory`);
+  }
+  return { bytes, offset, end };
+}
+
 function cStringBytes(ptr) {
-  if (!memoryInstance) return new Uint8Array(0);
-  const bytes = new Uint8Array(memoryInstance.exports.memory.buffer);
-  let end = ptr;
-  while (end < bytes.length && bytes[end] !== 0) end++;
-  return bytes.subarray(ptr, end);
+  const { bytes, offset, end } = readCStringBounds(ptr);
+  return bytes.subarray(offset, end);
 }
 function cString(ptr) { return new TextDecoder("utf-8").decode(cStringBytes(ptr)); }
 function axStorageKey(key, memoryInstance) {
