@@ -208,12 +208,21 @@ pub enum StmtKind {
         /// the offset, so this is never reordered.
         fields: Vec<(String, Type)>,
     },
-    /// A nested sequence of statements, used for scoping.
+    /// A nested sequence of statements produced by parser transformations.
     ///
-    /// `for` desugars into a binding, a `while` and an increment - three
-    /// statements where the source had one. Rather than teach every pass about
-    /// a loop form, the parser rewrites it and wraps the result here.
+    /// This does not create a variable scope; loop-binding scope is represented
+    /// by `ForScope` so ordinary block handling keeps its existing behavior.
     Block(Vec<Stmt>),
+
+    /// A desugared `for` loop whose source binding may shadow an existing name.
+    ///
+    /// The parser still expresses the loop body with ordinary `let` and `while`
+    /// statements. This wrapper lets checking and lowering restore only the
+    /// loop variable after the loop, without introducing general block scope.
+    ForScope {
+        name: String,
+        body: Vec<Stmt>,
+    },
 
     /// Leave the innermost loop, or skip to its next iteration.
     ///

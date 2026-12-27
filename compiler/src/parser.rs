@@ -1387,6 +1387,25 @@ impl Parser {
                         .collect(),
                 )
             }
+            StmtKind::ForScope { name, body } => {
+                let mut loop_locals = locals.clone();
+                StmtKind::ForScope {
+                    name,
+                    body: body
+                        .into_iter()
+                        .map(|s| {
+                            Self::rewrite_contract_stmt(
+                                s,
+                                contract_name,
+                                state_fields,
+                                &mut loop_locals,
+                                event_map,
+                                method_names,
+                            )
+                        })
+                        .collect(),
+                }
+            }
             StmtKind::TryCatch {
                 try_body,
                 catch_var,
@@ -2107,8 +2126,8 @@ impl Parser {
 
     /// Parse `for name in start..end { body }` or `for name in array { body }`.
     ///
-    /// A range loop is rewritten into a binding, a `while`, and an increment,
-    /// so the type checker and lowering learn nothing new:
+    /// The loop body is rewritten into ordinary bindings and a `while`, while
+    /// `ForScope` preserves the source loop variable when it shadows a name:
     ///
     /// ```text
     /// let name = start - 1
@@ -2270,7 +2289,7 @@ impl Parser {
                     else_body: None,
                 }),
                 synth_stmt(StmtKind::Let {
-                    name,
+                    name: name.clone(),
                     ty: None,
                     value: synth(ExprKind::Index(Box::new(array()), Box::new(index()))),
                 }),
@@ -2299,7 +2318,7 @@ impl Parser {
         };
 
         Ok(Stmt::new(
-            StmtKind::Block(block),
+            StmtKind::ForScope { name, body: block },
             self.span_from(for_span_start),
         ))
     }

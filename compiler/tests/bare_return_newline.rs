@@ -173,6 +173,7 @@ fn return_shapes(source: &str) -> Vec<bool> {
                 }
                 StmtKind::While { body, .. }
                 | StmtKind::Block(body)
+                | StmtKind::ForScope { body, .. }
                 | StmtKind::TryCatch { try_body: body, .. } => walk(body, out),
                 _ => {}
             }

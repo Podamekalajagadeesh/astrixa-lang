@@ -10,6 +10,12 @@ pub struct FunctionSignature {
     pub return_type: Type,
 }
 
+#[derive(Debug, Clone)]
+pub struct LoopBindingInfo {
+    pub ty: Type,
+    pub restore_previous: bool,
+}
+
 pub struct TypeChecker {
     symbols: HashMap<String, Type>,
     functions: HashMap<String, FunctionSignature>, // STEP 46: Function signatures
@@ -136,6 +142,12 @@ pub struct TypeChecker {
     /// retired in one function is not reported as out of scope in another —
     /// there it is simply not declared, which is the more useful answer.
     pattern_retired: HashMap<String, Span>,
+    /// The function whose body is currently being checked.
+    current_function: Option<String>,
+    /// For-loop bindings currently being checked, paired with their source span.
+    for_scope_stack: Vec<(String, Span)>,
+    /// Binding types and restoration behavior consumed by lowering.
+    loop_bindings: HashMap<(String, usize, usize), LoopBindingInfo>,
 }
 
 impl TypeChecker {
@@ -162,6 +174,9 @@ impl TypeChecker {
             pending_returns: Vec::new(),
             current_contract_method: false,
             pattern_retired: HashMap::new(),
+            current_function: None,
+            for_scope_stack: Vec::new(),
+            loop_bindings: HashMap::new(),
         }
     }
 
@@ -264,7 +279,9 @@ impl TypeChecker {
                     self.records.insert(name.clone(), fields.clone());
                 }
                 StmtKind::Function { body, .. } => self.collect_records(body),
-                StmtKind::Block(body) => self.collect_records(body),
+                StmtKind::Block(body) | StmtKind::ForScope { body, .. } => {
+                    self.collect_records(body)
+                }
                 StmtKind::If {
                     then_body,
                     else_body,
@@ -515,6 +532,45 @@ impl TypeChecker {
                     self.check_stmt(inner);
                 }
             }
+            StmtKind::ForScope { name, body } => {
+                let prior_symbol = self.symbols.get(name).cloned();
+                let prior_local = self.locals.contains(name);
+                let prior_pattern = self.pattern_retired.get(name).copied();
+                let restore_previous = prior_symbol.is_some();
+
+                if let Some(function) = &self.current_function {
+                    self.loop_bindings.insert(
+                        (function.clone(), span.start.line, span.start.column),
+                        LoopBindingInfo {
+                            ty: Type::Unknown,
+                            restore_previous,
+                        },
+                    );
+                }
+
+                self.for_scope_stack.push((name.clone(), span));
+                for inner in body {
+                    self.check_stmt(inner);
+                }
+                self.for_scope_stack.pop();
+
+                if let Some(prior_symbol) = prior_symbol {
+                    self.symbols.insert(name.clone(), prior_symbol);
+                    if prior_local {
+                        self.locals.insert(name.clone());
+                    } else {
+                        self.locals.remove(name);
+                    }
+                    match prior_pattern {
+                        Some(pattern_span) => {
+                            self.pattern_retired.insert(name.clone(), pattern_span);
+                        }
+                        None => {
+                            self.pattern_retired.remove(name);
+                        }
+                    }
+                }
+            }
             StmtKind::Import(_) => {
                 // Imports are handled at module level, not type-checked here
             }
@@ -654,6 +710,7 @@ impl TypeChecker {
 
                 let previous_module = self.current_module.clone();
                 self.current_module = name.split_once('.').map(|(m, _)| m.to_string());
+                let previous_function = self.current_function.replace(name.clone());
                 let prev_contract_method = std::mem::replace(
                     &mut self.current_contract_method,
                     name.contains("__")
@@ -685,6 +742,7 @@ impl TypeChecker {
                 for inner_stmt in body {
                     self.check_stmt(inner_stmt);
                 }
+                self.current_function = previous_function;
 
                 let returns = std::mem::replace(&mut self.pending_returns, enclosing_returns);
                 self.current_module = previous_module;
@@ -964,6 +1022,22 @@ impl TypeChecker {
                     // As above: a `let` ends any earlier pattern binding of
                     // the same name.
                     self.pattern_retired.remove(name);
+                }
+
+                if let Some((loop_name, loop_span)) = self.for_scope_stack.last() {
+                    if loop_name == name && loop_span.start == span.start {
+                        if let Some(function) = &self.current_function {
+                            let key = (
+                                function.clone(),
+                                loop_span.start.line,
+                                loop_span.start.column,
+                            );
+                            if let Some(binding) = self.loop_bindings.get_mut(&key) {
+                                binding.ty =
+                                    self.symbols.get(name).cloned().unwrap_or(Type::Unknown);
+                            }
+                        }
+                    }
                 }
             }
             StmtKind::If {
@@ -1431,7 +1505,7 @@ impl TypeChecker {
             // `for` desugaring produces exactly that shape and is left by its
             // `Break`, and proving a loop infinite would mean also proving it
             // unbreakable, which is a claim this analysis does not make.
-            StmtKind::While { .. } => false,
+            StmtKind::While { .. } | StmtKind::ForScope { .. } => false,
 
             // The try body is emitted verbatim, and the catch body is reached
             // only by falling out of the try body: lowering wraps the two in
@@ -3616,6 +3690,7 @@ impl TypeChecker {
             function_returns,
             function_params,
             records: self.records.clone(),
+            loop_bindings: self.loop_bindings.clone(),
         }
     }
 }
@@ -3634,6 +3709,9 @@ pub struct TypeEnv {
     pub function_returns: HashMap<String, Type>,
     /// Declared or inferred parameter types of each function (ordered).
     pub function_params: HashMap<String, Vec<Type>>,
+    /// The element type and shadow-restoration behavior for each desugared loop,
+    /// keyed by function and source position.
+    pub loop_bindings: HashMap<(String, usize, usize), LoopBindingInfo>,
     /// Every declared record's fields, in declaration order.
     ///
     /// Lowering needs this to turn a field *name* into the offset it was
@@ -3647,6 +3725,12 @@ pub struct TypeEnv {
 }
 
 impl TypeEnv {
+    /// Type and shadowing behavior for a parser-generated `for` loop.
+    pub fn loop_binding(&self, function: Option<&str>, span: Span) -> Option<&LoopBindingInfo> {
+        self.loop_bindings
+            .get(&(function?.to_string(), span.start.line, span.start.column))
+    }
+
     /// The byte offset of `field` in `record`, or `None` if it has no such field.
     pub fn field_offset(&self, record: &str, field: &str) -> Option<u32> {
         let fields = self.records.get(record)?;
@@ -3862,7 +3946,9 @@ fn collect_called_names<'a>(stmts: &'a [Stmt], out: &mut HashSet<&'a str>) {
             | StmtKind::Struct { .. }
             | StmtKind::Break
             | StmtKind::Continue => {}
-            StmtKind::Block(inner) => collect_called_names(inner, out),
+            StmtKind::Block(inner) | StmtKind::ForScope { body: inner, .. } => {
+                collect_called_names(inner, out)
+            }
             StmtKind::Function { body, .. } => collect_called_names(body, out),
             StmtKind::If {
                 condition,
@@ -3983,7 +4069,9 @@ fn collect_calls_into<'a>(stmts: &'a [Stmt], out: &mut Vec<(String, &'a Vec<Expr
     for stmt in stmts {
         match &stmt.kind {
             StmtKind::Function { body, .. } => collect_calls_into(body, out),
-            StmtKind::Block(inner) => collect_calls_into(inner, out),
+            StmtKind::Block(inner) | StmtKind::ForScope { body: inner, .. } => {
+                collect_calls_into(inner, out)
+            }
             StmtKind::If {
                 then_body,
                 else_body,
@@ -4072,7 +4160,9 @@ fn collect_let_bindings_into(stmts: &[Stmt], out: &mut Vec<(String, LetBinding)>
     for stmt in stmts {
         match &stmt.kind {
             StmtKind::Function { body, .. } => collect_let_bindings_into(body, out),
-            StmtKind::Block(inner) => collect_let_bindings_into(inner, out),
+            StmtKind::Block(inner) | StmtKind::ForScope { body: inner, .. } => {
+                collect_let_bindings_into(inner, out)
+            }
             StmtKind::If {
                 then_body,
                 else_body,

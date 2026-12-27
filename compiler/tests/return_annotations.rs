@@ -127,6 +127,7 @@ fn count_annotations(source: &str) -> usize {
                 } => in_body(then_body) + else_body.as_deref().map_or(0, in_body),
                 StmtKind::While { body, .. }
                 | StmtKind::Block(body)
+                | StmtKind::ForScope { body, .. }
                 | StmtKind::TryCatch { try_body: body, .. } => in_body(body),
                 _ => 0,
             };

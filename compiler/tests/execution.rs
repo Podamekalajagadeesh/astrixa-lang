@@ -1882,6 +1882,78 @@ fn nested_for_in_control_flow_stays_with_the_inner_loop() {
     assert_eq!(output, "20\n1\n20\n2\n99\n");
 }
 
+#[test]
+fn nested_integer_for_in_restores_shadowed_loop_variables() {
+    let output = run(r#"
+        fn main {
+            let value = 99
+            let outer = [1, 2]
+            let inner = [10, 20, 30]
+            for value in outer {
+                for value in inner {
+                    if value == 10 {
+                        continue
+                    }
+                    if value == 30 {
+                        break
+                    }
+                    println(value)
+                }
+                println(value)
+            }
+            println(value)
+        }
+        "#);
+
+    assert_eq!(output, "20\n1\n20\n2\n99\n");
+}
+
+#[test]
+fn nested_text_for_in_restores_shadowed_loop_variables() {
+    let output = run(r#"
+        fn main {
+            let value = "before"
+            let outer = ["first", "second"]
+            let inner = ["inner-a", "inner-b"]
+            for value in outer {
+                for value in inner {
+                    println(value)
+                }
+                println(value)
+            }
+            println(value)
+        }
+        "#);
+
+    assert_eq!(
+        output,
+        "inner-a\ninner-b\nfirst\ninner-a\ninner-b\nsecond\nbefore\n"
+    );
+}
+
+#[test]
+fn nested_for_in_shadowing_keeps_typechecking_and_lowering_in_sync() {
+    let output = run(r#"
+        fn main {
+            let value = "before"
+            let numbers = [1, 2]
+            let words = ["skip", "keep"]
+            for value in numbers {
+                for value in words {
+                    if value == "skip" {
+                        continue
+                    }
+                    println(value)
+                }
+                println(value)
+            }
+            println(value)
+        }
+        "#);
+
+    assert_eq!(output, "keep\n1\nkeep\n2\nbefore\n");
+}
+
 // --------------------------------------------------------- break and continue
 
 #[test]

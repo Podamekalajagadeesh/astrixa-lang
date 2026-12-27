@@ -770,6 +770,19 @@ fn qualify_stmt(
             }
             push(out, StmtKind::Block(nested));
         }
+        StmtKind::ForScope { name, body } => {
+            let mut nested = Vec::with_capacity(body.len());
+            for s in body {
+                qualify_stmt(s, exported, local, structs, local_structs, &mut nested)?;
+            }
+            push(
+                out,
+                StmtKind::ForScope {
+                    name: name.clone(),
+                    body: nested,
+                },
+            );
+        }
         StmtKind::Expression(e) => {
             push(
                 out,

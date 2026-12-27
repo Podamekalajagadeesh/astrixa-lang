@@ -464,6 +464,49 @@ fn lower_statement(
                 lower_statement(inner, function, ctx)?;
             }
         }
+        StmtKind::ForScope { name, body } => {
+            let binding = ctx
+                .types
+                .loop_binding(ctx.scope.as_deref(), stmt.span)
+                .cloned();
+            let prior_slot = ctx.get(name);
+            let restore_previous = binding
+                .as_ref()
+                .map_or(prior_slot.is_some(), |info| info.restore_previous);
+
+            let mut prior_type = None;
+            if let (Some(binding), Some(scope_name)) = (&binding, ctx.scope.as_deref()) {
+                if let Some(scope) = ctx.types.scopes.get_mut(scope_name) {
+                    prior_type = Some(scope.insert(name.clone(), binding.ty.clone()));
+                }
+            }
+
+            let result = (|| {
+                for inner in body {
+                    lower_statement(inner, function, ctx)?;
+                }
+                Ok::<(), crate::error::CompileError>(())
+            })();
+
+            if restore_previous {
+                ctx.unshadow(name, prior_slot);
+            }
+            if let Some(prior_type) = prior_type {
+                if let Some(scope_name) = ctx.scope.as_deref() {
+                    if let Some(scope) = ctx.types.scopes.get_mut(scope_name) {
+                        match prior_type {
+                            Some(ty) => {
+                                scope.insert(name.clone(), ty);
+                            }
+                            None => {
+                                scope.remove(name);
+                            }
+                        }
+                    }
+                }
+            }
+            result?;
+        }
 
         StmtKind::Break => {
             // Resolved against the depth recorded when the loop was entered, so
