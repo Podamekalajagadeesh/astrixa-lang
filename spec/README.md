@@ -39,7 +39,7 @@ M1 specs are **not** normative for:
 
 ## ABI conformance manifest (M1-C Phase 1)
 - [`abi-conformance.v0.json`](./abi-conformance.v0.json) — observational, machine-readable runtime/profile import observations and known compatibility exceptions.
-- **Canonical source of truth remains** `compiler/src/stdlib.rs` (source builtins + compiler ABI metadata) and `compiler/src/codegen/wasm.rs` (import rendering). The manifest must not duplicate/redefine the 39 source builtin declarations.
+- **Canonical source of truth remains** `compiler/src/stdlib.rs` (source builtins + compiler ABI metadata) and `compiler/src/codegen/wasm.rs` (import rendering). The manifest must not duplicate/redefine the 43 source builtin declarations.
 - The manifest records observations (presence/signature/profile/status/capability notes) and explicit exceptions. **Import presence does not prove implementation correctness or security enforcement.**
 - Validation test: `cd compiler && cargo test --test abi_conformance_manifest --quiet`
 - When runtime behavior/import surfaces change intentionally, update the manifest observations and keep exceptions explicit (do not silently “fix” by changing semantics in Phase 1).

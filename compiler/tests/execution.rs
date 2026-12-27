@@ -1167,6 +1167,35 @@ fn assert_string_utilities_behave() {
     );
 
     assert_string_helpers_trap_on_invalid_pointers();
+    assert_string_helper_injection_ignores_marker_text_in_string_literal();
+}
+
+fn assert_string_helper_injection_ignores_marker_text_in_string_literal() {
+    let source = r#"
+        fn main {
+            let marker = "(func $__astrixa$internal$str_measure"
+            println(string.contains(marker, "str_measure"))
+            println(string.trim("  ok  "))
+        }
+        "#;
+    let wat = astrixa::pipeline::compile_to_wat(source, None).expect("should compile");
+    for helper in [
+        "str_measure",
+        "str_is_ascii_space",
+        "str_contains",
+        "str_starts_with",
+        "str_ends_with",
+        "str_trim",
+    ] {
+        let declaration = format!("(func $__astrixa$internal${helper} ");
+        assert_eq!(
+            wat.matches(&declaration).count(),
+            1,
+            "expected exactly one `{declaration}` declaration:\n{wat}"
+        );
+    }
+    wat::parse_str(&wat).expect("generated WAT should assemble");
+    assert_eq!(run(source), "1\nok\n");
 }
 
 fn assert_string_helpers_trap_on_invalid_pointers() {

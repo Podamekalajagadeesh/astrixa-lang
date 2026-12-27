@@ -17,15 +17,15 @@
 Manual counts are provisional. M1 requires future automated checks to derive counts from code.
 
 **Counting method (reproducible, source-based):**
-- Registry count: `grep`/manual count of `name:` entries in `compiler/src/stdlib.rs` `STDLIB_FUNCTIONS` (39 entries).
+- Registry count: `grep`/manual count of `name:` entries in `compiler/src/stdlib.rs` `STDLIB_FUNCTIONS` (43 entries).
 - Callable/uncallable: `uncallable_builtin` in `compiler/src/stdlib.rs` marks `web3.verify` only.
 - Generated WASM import symbols: unique source->import cases in `compiler/src/codegen/wasm.rs::generate_import` match (39 cases). This is **not** "match arms = unique symbols" by assumption; the list was inspected and each case emits one import symbol (or one of two print/println text/int symbols selected elsewhere). `print`/`println` source builtins map to `print_text`/`print_int` or `println_text`/`println_int` in codegen call sites; `string_eq` is an internal codegen import with no `STDLIB_FUNCTIONS` entry.
 - Runtime import keys: top-level keys in each runtime `env` object were extracted from source (`runtime/run.js` env: 38 keys; `runtime/run_secure.js` env: 39 keys; `runtime/run_contract.js` env: 35 keys). Counts are key counts, not capability counts.
 
 | Category | Observed count (verified by source inspection) | Evidence |
 |---|---:|---|
-| Compiler registry entries (`STDLIB_FUNCTIONS`) | 39 | `compiler/src/stdlib.rs` |
-| Callable source builtins (registry minus uncallable) | 38 callable, 1 uncallable (`web3.verify`) | `uncallable_builtin` in `compiler/src/stdlib.rs` |
+| Compiler registry entries (`STDLIB_FUNCTIONS`) | 43 | `compiler/src/stdlib.rs` |
+| Callable source builtins (registry minus uncallable) | 42 callable, 1 uncallable (`web3.verify`) | `uncallable_builtin` in `compiler/src/stdlib.rs` |
 | Generated WASM import symbol cases (`env.*`, codegen map) | 39 cases / 39 unique import names in map | `compiler/src/codegen/wasm.rs::generate_import` (`print_text/int`, `println_text/int`, `string_eq`, plus 34 others) |
 | Open app runtime import keys (`runtime/run.js`) | 38 | `astrixaStdlib.env` keys; includes legacy `print/println` and also contract-hook/storage/gas/emit imports |
 | Secure app runtime import keys (`runtime/run_secure.js`) | 39 | `astrixaStdlib.env` keys; includes `fs_read/write/delete`, `input` (capability-gated), and contract-hook/storage/gas/emit imports; excludes legacy numeric `print/println` |

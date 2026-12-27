@@ -103,7 +103,7 @@ regressions the corpus is silently documenting. The real tests are in
 |-----------|--------|-------|
 | Compiler | ✅ Working | Gated by 5 CI jobs |
 | Runtimes | ✅ Working | Open + capability-gated |
-| Stdlib | ✅ Partial | 39 compiler registry entries (provisional, category-specific; see `../spec/host-abi-v0.md`); 2 of 11 `.ax` modules parse |
+| Stdlib | ✅ Partial | 43 compiler registry entries (provisional, category-specific; see `../spec/host-abi-v0.md`); 2 of 11 `.ax` modules parse |
 | CLI | 🧪 Experimental | Exercised end to end in CI; no tests of its own |
 | LSP | ✅ Working | Protocol-tested; compiler/frontend-assisted diagnostics plus editor-oriented behavior (not full compiler parity claimed) |
 | Playground | ✅ Working | Headless-Chrome-verified in CI |

@@ -668,6 +668,9 @@ fn a_function_the_program_declares_wins_over_an_import_of_the_same_name() {
     );
 
     assert_eq!(output, "100\n7\n");
+
+    imported_string_module_functions_win_over_string_utilities();
+    builtin_string_utilities_remain_available_without_an_imported_override();
 }
 
 #[test]
@@ -1311,4 +1314,32 @@ fn an_imported_struct_is_the_type_of_a_value_passed_back_into_the_module() {
     );
 
     assert_eq!(output, "5\n4\n5\n");
+}
+
+fn imported_string_module_functions_win_over_string_utilities() {
+    let project = Project::new("string_module_shadow");
+    project.module(
+        "string",
+        "export fn contains(text: string, needle: string) -> int {\n  return 42\n}\n\
+         export fn starts_with(text: string, prefix: string) -> int {\n  return 43\n}\n\
+         export fn ends_with(text: string, suffix: string) -> int {\n  return 44\n}\n\
+         export fn trim(text: string) -> int {\n  return 7\n}\n",
+    );
+
+    let output = run(
+        &project,
+        "import string\n\nfn main {\n  println(string.contains(\"abc\", \"b\"))\n  println(string.starts_with(\"abc\", \"a\"))\n  println(string.ends_with(\"abc\", \"c\"))\n  println(string.trim(\"  abc  \"))\n}\n",
+    );
+
+    assert_eq!(output, "42\n43\n44\n7\n");
+}
+
+fn builtin_string_utilities_remain_available_without_an_imported_override() {
+    let project = Project::new("string_builtins_normal");
+    let output = run(
+        &project,
+        "fn main {\n  println(string.contains(\"abc\", \"b\"))\n  println(string.starts_with(\"abc\", \"a\"))\n  println(string.ends_with(\"abc\", \"c\"))\n  println(string.trim(\"  abc  \"))\n}\n",
+    );
+
+    assert_eq!(output, "1\n1\n1\nabc\n");
 }

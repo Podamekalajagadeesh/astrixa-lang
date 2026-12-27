@@ -53,7 +53,18 @@
 //! test written the obvious way measures the inliner rather than the language.
 //! That is why several tests below exist only to be larger than they need to be.
 
+use astrixa::abi::{AbiTarget, CompileOptions};
+use astrixa::codegen::string_helpers::inject_string_helpers;
+use astrixa::codegen::wasm::{
+    generate_wasm_module, generate_wasm_module_with_options,
+    generate_wasm_module_with_options_result,
+};
+use astrixa::ir::IRModule;
+use astrixa::lexer::Lexer;
+use astrixa::lowering::lower_with_types;
+use astrixa::parser::Parser;
 use astrixa::pipeline::compile_to_wat;
+use astrixa::typechecker::TypeChecker;
 use wasmparser::{Validator, WasmFeatures};
 
 /// Six instructions: one past `is_inline_candidate`'s limit of five.
@@ -229,6 +240,68 @@ fn a_literal_may_still_be_printed_compared_and_passed_to_a_builtin() {
         "fn main {\n  let s = ai.classify(\"x\")\n  if string.contains(s, \"pos\") {\n    println(string.trim(s))\n  }\n}\n",
     ] {
         compiles_to_valid(source);
+    }
+
+    assert_direct_codegen_includes_string_helpers();
+}
+
+fn lower_source(source: &str) -> IRModule {
+    let lexer = Lexer::new(source);
+    let mut parser = Parser::new(lexer, Some("string_codegen_api.ax".to_string()));
+    let ast = parser.parse().expect("parse");
+    let mut checker = TypeChecker::new(Some("string_codegen_api.ax".to_string()));
+    checker.check(&ast).expect("typecheck");
+    lower_with_types(&ast, checker.type_env()).expect("lower")
+}
+
+fn assert_helpers_once_and_valid(wat: &str) {
+    for helper in [
+        "str_measure",
+        "str_is_ascii_space",
+        "str_contains",
+        "str_starts_with",
+        "str_ends_with",
+        "str_trim",
+    ] {
+        let declaration = format!("(func $__astrixa$internal${helper} ");
+        assert_eq!(
+            wat.matches(&declaration).count(),
+            1,
+            "expected exactly one `{declaration}` declaration:\n{wat}"
+        );
+    }
+    wat::parse_str(wat).expect("direct codegen WAT should assemble");
+}
+
+fn assert_direct_codegen_includes_string_helpers() {
+    let module = lower_source(
+        r#"fn main {
+            println(string.contains("abc", "b"))
+            println(string.starts_with("abc", "a"))
+            println(string.ends_with("abc", "c"))
+            println(string.trim("  abc  "))
+        }
+        "#,
+    );
+
+    let wat = generate_wasm_module(&module);
+    assert_helpers_once_and_valid(&wat);
+    assert_eq!(
+        inject_string_helpers(wat.clone(), &module),
+        wat,
+        "manual reinjection should leave an already-complete module unchanged"
+    );
+
+    let wat = generate_wasm_module_with_options(&module, CompileOptions::v0());
+    assert_helpers_once_and_valid(&wat);
+
+    for options in [
+        CompileOptions::v0(),
+        CompileOptions::with_abi_target(AbiTarget::V1),
+    ] {
+        let wat = generate_wasm_module_with_options_result(&module, options)
+            .expect("string utilities should lower through direct codegen");
+        assert_helpers_once_and_valid(&wat);
     }
 }
 

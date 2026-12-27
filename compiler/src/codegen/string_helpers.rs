@@ -42,7 +42,7 @@ pub fn uses_string_helpers(module: &IRModule) -> bool {
 /// strips ASCII whitespace only (HT, LF, VT, FF, CR, and space), matching the
 /// documented contract.
 pub fn inject_string_helpers(mut wat: String, module: &IRModule) -> String {
-    if !uses_string_helpers(module) || wat.contains("(func $__astrixa$internal$str_measure") {
+    if !uses_string_helpers(module) || has_string_helper_definitions(&wat) {
         return wat;
     }
 
@@ -50,6 +50,18 @@ pub fn inject_string_helpers(mut wat: String, module: &IRModule) -> String {
         wat.insert_str(close, WAT_STRING_HELPERS);
     }
     wat
+}
+
+/// Whether the WAT already contains an actual declaration of the helper group.
+///
+/// A string literal containing the declaration text is escaped onto a data
+/// segment line, never a line starting with `(func`, so this cannot be spoofed
+/// by program data.
+fn has_string_helper_definitions(wat: &str) -> bool {
+    wat.lines().any(|line| {
+        line.trim_start()
+            .starts_with("(func $__astrixa$internal$str_measure ")
+    })
 }
 
 const WAT_STRING_HELPERS: &str = r#"  ;; Internal string utilities. Strings are NUL-terminated UTF-8; byte operations

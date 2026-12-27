@@ -291,7 +291,6 @@ fn compile_with_modules(
     println!();
     println!("🎯 Generating WASM...");
     let wat_code = generate_wasm_module_with_options(&optimized, options);
-    let wat_code = astrixa::codegen::string_helpers::inject_string_helpers(wat_code, &optimized);
 
     if emit_wasm {
         let bytes = astrixa::pipeline::assemble_wasm_bytes(&wat_code, options)

@@ -12,7 +12,40 @@ pub mod types;
 pub mod codegen {
     pub mod abi_marker;
     pub mod string_helpers;
-    pub mod wasm;
+
+    #[path = "wasm.rs"]
+    mod wasm_impl;
+
+    /// WASM code generation with internal string helpers included at the
+    /// shared public boundary.
+    pub mod wasm {
+        pub use super::wasm_impl::*;
+
+        use crate::abi::CompileOptions;
+        use crate::error::CompileError;
+        use crate::ir::IRModule;
+
+        pub fn generate_wasm_module(module: &IRModule) -> String {
+            let wat = super::wasm_impl::generate_wasm_module(module);
+            super::string_helpers::inject_string_helpers(wat, module)
+        }
+
+        pub fn generate_wasm_module_with_options(
+            module: &IRModule,
+            options: CompileOptions,
+        ) -> String {
+            let wat = super::wasm_impl::generate_wasm_module_with_options(module, options);
+            super::string_helpers::inject_string_helpers(wat, module)
+        }
+
+        pub fn generate_wasm_module_with_options_result(
+            module: &IRModule,
+            options: CompileOptions,
+        ) -> Result<String, CompileError> {
+            let wat = super::wasm_impl::generate_wasm_module_with_options_result(module, options)?;
+            Ok(super::string_helpers::inject_string_helpers(wat, module))
+        }
+    }
 }
 pub mod abi;
 pub mod loader;
