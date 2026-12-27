@@ -233,6 +233,18 @@ fn a_record_crosses_a_function_boundary_in_both_directions() {
         fn echo(p) {
             return p
         }
+        fn forward_record() {
+            return make_record()
+        }
+        fn forward_grid() {
+            return make_grid()
+        }
+        fn make_record() -> Point {
+            return Point { x: 6, y: 7 }
+        }
+        fn make_grid() -> array<array<Point>> {
+            return [[Point { x: 8, y: 9 }]]
+        }
         fn main {
             let a = Point { x: 1, y: 2 }
             let b = shift(a, 10)
@@ -242,11 +254,13 @@ fn a_record_crosses_a_function_boundary_in_both_directions() {
             println(b.y)
             println(inferred.x)
             println(inferred_literal.y)
+            println(forward_record().x)
+            println(forward_grid()[0][0].y)
             // `a` is its own block and is unchanged.
             println(a.x)
         }
         "#);
-    assert_eq!(output, "11\n12\n1\n5\n1\n");
+    assert_eq!(output, "11\n12\n1\n5\n6\n9\n1\n");
 }
 
 #[test]
@@ -303,6 +317,20 @@ fn two_records_with_the_same_fields_are_not_interchangeable() {
     assert!(
         inferred_mismatch.contains("argument 0 of function 'read_x' expects A, got B"),
         "unexpected message: {inferred_mismatch}"
+    );
+
+    let forward_mismatch = error_for(
+        r#"
+        struct A { x: int }
+        struct B { x: int }
+        fn call_later() { return takes_b(A { x: 1 }) }
+        fn takes_b(value: B) -> B { return value }
+        fn main { }
+        "#,
+    );
+    assert!(
+        forward_mismatch.contains("argument 0 of function 'takes_b' expects B, got A"),
+        "unexpected message: {forward_mismatch}"
     );
 }
 

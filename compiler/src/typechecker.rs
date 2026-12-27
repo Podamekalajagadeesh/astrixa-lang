@@ -258,6 +258,7 @@ impl TypeChecker {
         // program with two of one name is refused before the second body is
         // walked.
         self.check_function_declarations(stmts);
+        self.predeclare_annotated_functions(stmts);
 
         for stmt in stmts {
             self.check_stmt(stmt);
@@ -369,6 +370,47 @@ impl TypeChecker {
                     )),
                 );
             }
+        }
+    }
+
+    /// Make declared signatures available to calls before their bodies are
+    /// checked. An unannotated return type still has to be inferred by walking
+    /// its body, but an annotation is already a complete result type and can
+    /// carry through an earlier wrapper function.
+    fn predeclare_annotated_functions(&mut self, stmts: &[Stmt]) {
+        for stmt in stmts {
+            let StmtKind::Function {
+                name,
+                params,
+                return_type: Some(return_type),
+                ..
+            } = &stmt.kind
+            else {
+                continue;
+            };
+            if !self.record_refs_resolve(return_type) {
+                continue;
+            }
+
+            let mut param_types = self
+                .inferred_params
+                .get(name)
+                .cloned()
+                .unwrap_or_else(|| vec![Type::Int; params.len()]);
+            for (i, param) in params.iter().enumerate() {
+                if let Some(declared) = &param.ty {
+                    if i < param_types.len() {
+                        param_types[i] = declared.clone();
+                    }
+                }
+            }
+
+            self.functions
+                .entry(name.clone())
+                .or_insert_with(|| FunctionSignature {
+                    params: param_types,
+                    return_type: return_type.clone(),
+                });
         }
     }
 

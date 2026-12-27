@@ -238,6 +238,10 @@ an unannotated parameter's type. Because records are nominal, calls to that
 function must pass the same declared record type; use an annotation to make
 the parameter's type explicit.
 
+Functions with explicit return annotations can be called before their
+definitions. This also lets an unannotated wrapper infer a returned record or
+array from the called function's declared result type.
+
 ### Multiple Parameters
 
 ```astrixa
