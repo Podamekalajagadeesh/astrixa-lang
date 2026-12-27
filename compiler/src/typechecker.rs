@@ -814,7 +814,7 @@ impl TypeChecker {
                 let consistent = match &reference {
                     Some(reference) => return_types
                         .iter()
-                        .all(|t| *t == Type::Unknown || types_agree(t, reference)),
+                        .all(|t| *t == Type::Unknown || types_agree(t, reference, self.abi_target)),
                     // Every return was already reported and none of them has a
                     // type to disagree about — there is nothing to say here.
                     None => true,
@@ -882,9 +882,9 @@ impl TypeChecker {
                     // where an Int was promised. Nothing to compare against when
                     // the declared name does not resolve, so no offender to name.
                     let offending = if declared_resolves {
-                        returns
-                            .iter()
-                            .find(|(t, _)| *t != Type::Unknown && !types_agree(t, declared))
+                        returns.iter().find(|(t, _)| {
+                            *t != Type::Unknown && !types_agree(t, declared, self.abi_target)
+                        })
                     } else {
                         None
                     };
@@ -1032,7 +1032,9 @@ impl TypeChecker {
                     // and whether it does is not known until every declaration is.
                     self.queue_record_refs(format!("the declaration of '{name}'"), &declared, span);
 
-                    if value_type != Type::Unknown && !types_agree(&value_type, &declared) {
+                    if value_type != Type::Unknown
+                        && !types_agree(&value_type, &declared, self.abi_target)
+                    {
                         self.errors.push(CompileError::type_error(
                             &format!(
                                 "'{}' is declared {} but is given {}",
@@ -1182,7 +1184,9 @@ impl TypeChecker {
                 let value_type = self.check_expr(value);
                 if base_type.is_array() {
                     if let Some(element) = self.pinned_element(&base_type, span) {
-                        if value_type != Type::Unknown && !types_agree(&value_type, &element) {
+                        if value_type != Type::Unknown
+                            && !types_agree(&value_type, &element, self.abi_target)
+                        {
                             self.errors.push(CompileError::type_error(
                                 &format!(
                                     "array elements are {}, given {}",
@@ -1240,7 +1244,7 @@ impl TypeChecker {
                 let value_type = self.check_expr(value);
                 if value_type != Type::Unknown
                     && declared != Type::Unknown
-                    && !types_agree(&value_type, &declared)
+                    && !types_agree(&value_type, &declared, self.abi_target)
                 {
                     self.errors.push(CompileError::type_error(
                         &format!(
@@ -1316,7 +1320,7 @@ impl TypeChecker {
 
                 if var_type != Type::Unknown
                     && value_type != Type::Unknown
-                    && !types_agree(&value_type, &var_type)
+                    && !types_agree(&value_type, &var_type, self.abi_target)
                 {
                     self.errors.push(CompileError::type_error(
                         &format!(
@@ -1396,7 +1400,9 @@ impl TypeChecker {
                             let covered_by_declaration = self
                                 .current_declared_return
                                 .as_ref()
-                                .is_some_and(|declared| !types_agree(&Type::Float, declared));
+                                .is_some_and(|declared| {
+                                    !types_agree(&Type::Float, declared, self.abi_target)
+                                });
                             if !covered_by_declaration {
                                 self.require_value(&Type::Float, expr, "a return statement");
                             }
@@ -1671,7 +1677,7 @@ impl TypeChecker {
                 }
             }
 
-            if arg_type != Type::Unknown && !types_agree(&arg_type, &expected) {
+            if arg_type != Type::Unknown && !types_agree(&arg_type, &expected, self.abi_target) {
                 self.errors.push(CompileError::type_error(
                     &format!(
                         "argument {} of function '{}' expects {}, got {}",
@@ -1939,7 +1945,9 @@ impl TypeChecker {
                     };
 
                     let value_type = self.check_expr(value);
-                    if value_type != Type::Unknown && !types_agree(&value_type, field_type) {
+                    if value_type != Type::Unknown
+                        && !types_agree(&value_type, field_type, self.abi_target)
+                    {
                         self.errors.push(CompileError::type_error(
                             &format!(
                                 "field '{}.{}' is {}, given {}",
@@ -2474,7 +2482,7 @@ impl TypeChecker {
                                     .help("Checked Int->U64 accepts only 0..=2147483647 (InvalidConversion)."));
                                 }
                             } else if let ExprKind::Neg(inner) = &args[0].kind {
-                                if matches!(inner.kind, ExprKind::Number(_)) {
+                                if matches!(&inner.kind, ExprKind::Number(n) if *n != 0) {
                                     self.errors.push(CompileError::type_error(
                                         "int_to_u64 invalid conversion: negative Int is not representable as U64",
                                         self.file.clone(), span.start.line, span.start.column,
@@ -3412,7 +3420,7 @@ impl TypeChecker {
                     let pattern_type = Self::pattern_type(expr);
                     if known_scrutinee
                         && pattern_type != Type::Unknown
-                        && !types_agree(&pattern_type, scrutinee)
+                        && !types_agree(&pattern_type, scrutinee, self.abi_target)
                     {
                         self.errors.push(CompileError::type_error(
                             &format!(
@@ -4312,7 +4320,7 @@ fn is_numeric(t: &Type) -> bool {
     matches!(t, Type::Int | Type::U256 | Type::U64)
 }
 
-fn types_agree(value: &Type, declared: &Type) -> bool {
+fn types_agree(value: &Type, declared: &Type, abi_target: crate::abi::AbiTarget) -> bool {
     if value == declared {
         return true;
     }
@@ -4322,7 +4330,9 @@ fn types_agree(value: &Type, declared: &Type) -> bool {
         }
         // MVP: allow Int literals/ints where u256/u64/Address are expected (Astrixcoin contract subset).
         (Type::Int, Type::U256) | (Type::U256, Type::Int) => true,
-        (Type::Int, Type::U64) | (Type::U64, Type::Int) => true,
+        // ABI v0 retains its historical nominal-U64 compatibility; ABI v1
+        // requires the explicit checked conversion intrinsics.
+        (Type::Int, Type::U64) | (Type::U64, Type::Int) => abi_target == crate::abi::AbiTarget::V0,
         (Type::Int, Type::Address) | (Type::Address, Type::Int) => true,
         (Type::Int, Type::Bytes32) | (Type::Bytes32, Type::Int) => true,
         _ => false,

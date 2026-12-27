@@ -77,6 +77,9 @@ fn int_to_u64_constant_zero_and_max() {
     assert!(!wat0.contains("import \"astrixa:v1\""));
     assert_eq!(run_u64(&wat0), 0u64);
 
+    let wat_negative_zero = v1("fn main() -> u64 { return int_to_u64(-0) }\n");
+    assert_eq!(run_u64(&wat_negative_zero), 0u64);
+
     let watm = v1("fn main() -> u64 { return int_to_u64(2147483647) }\n");
     assert!(watm.contains("i64.const 2147483647"));
     assert_eq!(run_u64(&watm), 2147483647u64);
@@ -129,7 +132,7 @@ fn u64_to_int_out_of_range_constants_rejected() {
 }
 
 #[test]
-fn runtime_nonconstant_conversions_rejected_with_transport_blocker() {
+fn runtime_conversions_and_implicit_numeric_crossings_are_rejected() {
     let err = v1_err(
         "fn id(x: int) -> int { return x }\nfn main() -> u64 { return int_to_u64(id(1)) }\n",
     );
@@ -151,6 +154,41 @@ fn runtime_nonconstant_conversions_rejected_with_transport_blocker() {
             && msgs2.to_lowercase().contains("invalidconversion"),
         "{msgs2}"
     );
+
+    for (source, expected) in [
+        (
+            "fn main() -> u64 { return 1 }\n",
+            "declared to return U64 but returns Int",
+        ),
+        (
+            "fn main() -> int { return 1u64 }\n",
+            "declared to return Int but returns U64",
+        ),
+        (
+            "fn take(value: u64) -> u64 { return value }\nfn main() -> u64 { return take(1) }\n",
+            "expects U64, got Int",
+        ),
+        (
+            "fn take(value: int) -> int { return value }\nfn main() -> int { return take(1u64) }\n",
+            "expects Int, got U64",
+        ),
+        (
+            "fn main { let value: u64 = 1 }\n",
+            "declared U64 but is given Int",
+        ),
+        (
+            "fn main { let value: u64 = 1u64\n value = 1 }\n",
+            "cannot assign Int to variable of type U64",
+        ),
+    ] {
+        match v1_err(source) {
+            CompileError_::Type(errors) => assert!(
+                errors.iter().any(|error| error.message.contains(expected)),
+                "expected type diagnostic containing {expected:?}, got {errors:?}"
+            ),
+            other => panic!("expected a type error for implicit Int/U64 crossing, got {other}"),
+        }
+    }
 }
 
 #[test]

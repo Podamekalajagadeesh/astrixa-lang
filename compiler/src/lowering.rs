@@ -1027,6 +1027,12 @@ fn lower_expression(
                         return Ok(());
                     }
                     ("int_to_u64", ExprKind::Neg(inner))
+                        if matches!(&inner.kind, ExprKind::Number(0)) =>
+                    {
+                        function.add_instruction(IRInstr::LoadConstU64(0));
+                        return Ok(());
+                    }
+                    ("int_to_u64", ExprKind::Neg(inner))
                         if matches!(inner.kind, ExprKind::Number(_)) =>
                     {
                         return Err(crate::error::CompileError::new(
