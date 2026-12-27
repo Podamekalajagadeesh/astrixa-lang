@@ -70,6 +70,9 @@ jobs:
         with:
           python-version: "3.x"
 
+      - name: Test release binary path validation
+        run: python scripts/tests/test_release_binary_paths.py
+
       - name: Validate release tag or manual version
         id: release
         shell: bash
@@ -104,7 +107,17 @@ jobs:
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
-        run: cargo build --release --locked --manifest-path astrixa-cli/Cargo.toml --target "$TARGET"
+        run: python scripts/release_build.py --target "$TARGET"
+
+      - name: Check release binary paths
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          BINARY: ${{ matrix.binary }}
+        run: |
+          python scripts/check_release_binary_paths.py \
+            --target "$TARGET" \
+            --binary "astrixa-cli/target/$TARGET/release/$BINARY"
 
       - name: Package CLI and supporting files
         shell: bash
