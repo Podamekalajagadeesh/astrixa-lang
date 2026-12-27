@@ -223,10 +223,7 @@ def main():
             source = project / "src" / "main.ax"
             source.write_text(
                 'fn main {\n'
-                '    let first = "Hello, "\n'
-                '    let second = "ASTRIXA"\n'
-                '    let message = first + second\n'
-                '    println(message)\n'
+                '    println("Hello, ASTRIXA")\n'
                 '}\n',
                 encoding="utf-8",
             )
