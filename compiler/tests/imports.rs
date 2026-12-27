@@ -257,7 +257,7 @@ fn an_imported_function_runs_and_returns_its_value() {
 
     let output = run(
         &project,
-        "import risk\n\nfn main {\n  println(risk.penalise(90, 30))\n}\n",
+        "import risk\nimport risk\n\nfn main {\n  println(risk.penalise(90, 30))\n}\n",
     );
 
     assert_eq!(output, "60\n");
@@ -305,16 +305,54 @@ fn a_module_can_import_another_module() {
         "export fn clamp(n) {\n  if n > 10 {\n    return 10\n  }\n  return n\n}\n",
     );
     project.module(
+        "bridge",
+        "import base\n\nexport fn lower(n) {\n  return clamp(n)\n}\n",
+    );
+    project.module(
         "risk",
-        "import base\n\nexport fn apply(n) {\n  return base.clamp(n)\n}\n",
+        "import bridge\n\nexport fn apply(n) {\n  return lower(n)\n}\n\nexport fn apply_transitive(n) {\n  return clamp(n)\n}\n\nexport fn apply_qualified(n) {\n  return base.clamp(n)\n}\n",
     );
 
     let output = run(
         &project,
-        "import risk\n\nfn main {\n  println(risk.apply(99))\n  println(risk.apply(4))\n}\n",
+        "import risk\n\nfn main {\n  println(risk.apply(99))\n  println(risk.apply(4))\n  println(risk.apply_transitive(99))\n  println(risk.apply_transitive(4))\n  println(risk.apply_qualified(99))\n  println(risk.apply_qualified(4))\n  println(clamp(99))\n}\n",
     );
 
-    assert_eq!(output, "10\n4\n");
+    assert_eq!(output, "10\n4\n10\n4\n10\n4\n10\n");
+
+    project.module(
+        "cycle_a",
+        "import cycle_b\nexport fn left() -> int { return cycle_b.right() }\n",
+    );
+    project.module(
+        "cycle_b",
+        "import cycle_a\nexport fn right() -> int { return 42 }\n",
+    );
+    let cycle_source = "import cycle_a\nfn main { println(cycle_a.left()) }\n";
+    let cycle_error = error_in(&project, cycle_source);
+    assert!(
+        cycle_error.contains("Circular module import: cycle_a -> cycle_b -> cycle_a"),
+        "the diagnostic should show the cycle in import order, got: {cycle_error}"
+    );
+    assert_eq!(
+        cycle_error,
+        error_in(&project, cycle_source),
+        "the same cycle should produce the same diagnostic"
+    );
+
+    project.module("other", "export fn unrelated() -> int { return 7 }\n");
+    project.module(
+        "isolated",
+        "export fn own() -> int { return unrelated() }\n",
+    );
+    let unrelated_error = error_in(
+        &project,
+        "import other\nimport isolated\nfn main { println(isolated.own()) }\n",
+    );
+    assert!(
+        unrelated_error.contains("no function named 'unrelated'"),
+        "a sibling import must not leak into an imported module's scope: {unrelated_error}"
+    );
 }
 
 #[test]
@@ -352,6 +390,31 @@ fn a_missing_module_is_an_error_that_says_where_it_looked() {
     assert!(
         error.contains("nosuchmodule"),
         "the error should name the module, got: {error}"
+    );
+
+    let project = Project::new("invalid_module_path");
+    let source_dir = project.path().join("src");
+    std::fs::create_dir_all(&source_dir).expect("create source directory");
+    std::fs::write(
+        project.path().join("escape.ax"),
+        "export fn answer() -> int { return 42 }\n",
+    )
+    .expect("write a module outside the source directory");
+    let source = "import \"../escape\"\nfn main { println(answer()) }\n";
+    let file = source_dir.join("app.ax");
+    let error =
+        compile_to_wat_with_search_paths(source, file.to_str(), &[project.path().join("stdlib")])
+            .expect_err("parent-directory imports must be refused")
+            .to_string();
+    assert!(
+        error.contains("Invalid module path '../escape'"),
+        "the diagnostic should identify the invalid path, got: {error}"
+    );
+
+    let empty_path_error = error_of("import \"\"\nfn main { println(1) }\n");
+    assert!(
+        empty_path_error.contains("Invalid module path ''"),
+        "an empty import path should be rejected directly, got: {empty_path_error}"
     );
 }
 
@@ -417,6 +480,23 @@ fn a_modules_file_next_to_the_program_is_found() {
         wat::parse_str(&wat).is_ok(),
         "the generated module should be valid"
     );
+
+    std::fs::create_dir_all(project.path().join("src").join("lib"))
+        .expect("create nested module directory");
+    std::fs::write(
+        project.path().join("src").join("lib").join("math.v1.ax"),
+        "export fn answer() -> int { return 42 }\n",
+    )
+    .expect("write dotted module path");
+    let source = "import \"lib/math.v1\"\nfn main { println(answer()) }\n";
+    let file = project.path().join("src").join("versioned.ax");
+    let (wat, imported) =
+        compile_to_wat_with_search_paths(source, file.to_str(), &[]).expect("compile submodule");
+    assert_eq!(imported, vec!["lib/math.v1".to_string()]);
+    assert!(
+        wat::parse_str(&wat).is_ok(),
+        "a dotted subdirectory module name should resolve its unqualified export"
+    );
 }
 
 #[test]
@@ -469,6 +549,21 @@ fn two_modules_cannot_both_define_the_same_private_helper() {
     assert!(
         error.contains("private function 'helper'"),
         "the error should name the collision, got: {error}"
+    );
+
+    let duplicate = Project::new("duplicate_export");
+    duplicate.module(
+        "single",
+        "export fn same() -> int { return 1 }\nexport fn same() -> int { return 2 }\n",
+    );
+    let error = error_in(&duplicate, "import single\nfn main { println(same()) }\n");
+    assert!(
+        error.contains("function 'single.same' is declared more than once"),
+        "duplicate exports from one module should reach declaration validation, got: {error}"
+    );
+    assert!(
+        !error.contains("exported by more than one imported module"),
+        "duplicate declarations in one module are not an import ambiguity: {error}"
     );
 }
 
@@ -964,10 +1059,10 @@ fn an_imported_struct_can_name_a_parameter_in_both_spellings() {
     // than the `shapes.Point` that arrives, `get_x` would reject the argument.
     let output = run(
         &project,
-        "import shapes\n\nfn via_bare(p: Point) -> int {\n  return p.x\n}\n\nfn via_qualified(p: shapes.Point) -> int {\n  return p.y\n}\n\nfn via_bare_array(points: array<Point>) -> int {\n  return points[0].x\n}\n\nfn via_qualified_grid(grid: array<array<shapes.Point>>) -> int {\n  return grid[0][0].y\n}\n\nfn main {\n  println(via_bare(shapes.origin()))\n  println(via_qualified(shapes.origin()))\n  let points: array<Point> = shapes.points()\n  println(via_bare_array(points))\n  let grid: array<array<shapes.Point>> = shapes.grid()\n  println(via_qualified_grid(grid))\n  println(shapes.first_x(points))\n  let local_point = Point { x: 13, y: 14 }\n  println(shapes.get_x_inferred(local_point))\n}\n",
+        "import shapes\n\nstruct Holder { point: Point }\n\nfn holder_x(holder: Holder) -> int {\n  return holder.point.x\n}\n\nfn via_bare(p: Point) -> int {\n  return p.x\n}\n\nfn via_qualified(p: shapes.Point) -> int {\n  return p.y\n}\n\nfn via_bare_array(points: array<Point>) -> int {\n  return points[0].x\n}\n\nfn via_qualified_grid(grid: array<array<shapes.Point>>) -> int {\n  return grid[0][0].y\n}\n\nfn main {\n  println(via_bare(shapes.origin()))\n  println(via_qualified(shapes.origin()))\n  let holder = Holder { point: shapes.origin() }\n  println(holder_x(holder))\n  let points: array<Point> = shapes.points()\n  println(via_bare_array(points))\n  let grid: array<array<shapes.Point>> = shapes.grid()\n  println(via_qualified_grid(grid))\n  println(shapes.first_x(points))\n  let local_point = Point { x: 13, y: 14 }\n  println(shapes.get_x_inferred(local_point))\n}\n",
     );
 
-    assert_eq!(output, "1\n2\n7\n12\n7\n13\n");
+    assert_eq!(output, "1\n2\n1\n7\n12\n7\n13\n");
 }
 
 #[test]
@@ -1110,6 +1205,32 @@ fn a_struct_name_exported_by_two_modules_has_to_be_qualified() {
         "the error should name both candidates, got: {error}"
     );
 
+    let annotation_error = error_in(
+        &project,
+        "import shapes\nimport grid\nfn take(point: Point) -> int { return 1 }\nfn main { println(1) }\n",
+    );
+    assert!(
+        annotation_error.contains("struct exported by more than one imported module"),
+        "an ambiguous imported type annotation should report ambiguity, got: {annotation_error}"
+    );
+    assert!(
+        annotation_error.contains("grid.Point") && annotation_error.contains("shapes.Point"),
+        "the diagnostic should name both record types, got: {annotation_error}"
+    );
+
+    let field_error = error_in(
+        &project,
+        "import shapes\nimport grid\nstruct Holder { point: Point }\nfn main { println(1) }\n",
+    );
+    assert!(
+        field_error.contains("struct exported by more than one imported module"),
+        "an ambiguous imported record field type should report ambiguity, got: {field_error}"
+    );
+    assert!(
+        field_error.contains("grid.Point") && field_error.contains("shapes.Point"),
+        "the diagnostic should name both field-type candidates, got: {field_error}"
+    );
+
     // And the qualified spelling of each still works, with each record keeping
     // its own fields — which is what makes refusing the bare one a real choice
     // rather than a dead end.
@@ -1119,6 +1240,24 @@ fn a_struct_name_exported_by_two_modules_has_to_be_qualified() {
     );
 
     assert_eq!(output, "7\n9\n");
+
+    let duplicate = Project::new("duplicate_record");
+    duplicate.module(
+        "shapes",
+        "struct Point { x: int }\nstruct Point { y: int }\nexport fn origin() -> Point { return Point { x: 1 } }\n",
+    );
+    let duplicate_error = error_in(
+        &duplicate,
+        "import shapes\nfn main { println(origin().x) }\n",
+    );
+    assert!(
+        duplicate_error.contains("record 'shapes.Point' is declared more than once"),
+        "duplicate records in one module should reach declaration validation, got: {duplicate_error}"
+    );
+    assert!(
+        !duplicate_error.contains("struct exported by more than one imported module"),
+        "duplicate declarations in one module are not an import ambiguity: {duplicate_error}"
+    );
 }
 
 #[test]

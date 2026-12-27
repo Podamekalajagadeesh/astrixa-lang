@@ -44,6 +44,10 @@ use web               // Import standard library module
 use crypto            // Another stdlib module
 ```
 
+Quoted imports may name a relative subdirectory, such as `import "lib/math"`.
+Absolute paths and paths containing a parent-directory component (`..`) are
+rejected; imports are resolved within the configured search paths.
+
 ### Specific Imports
 
 Import only what you need:
@@ -264,11 +268,12 @@ pub use {publicFunction, PUBLIC_CONSTANT}
 
 ## Circular Dependencies
 
-ASTRIXA detects and prevents circular imports:
+The compiler rejects circular imports during resolution and reports the cycle
+in source import order:
 
 **File: a.ax**
 ```astrixa
-use b  // ❌ Error: Circular dependency (a -> b -> a)
+import b  // Error: Circular module import: a -> b -> a
 
 fn functionA() {
     b.functionB()
@@ -277,7 +282,7 @@ fn functionA() {
 
 **File: b.ax**
 ```astrixa
-use a
+import a
 
 fn functionB() {
     a.functionA()

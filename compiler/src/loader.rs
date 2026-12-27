@@ -8,7 +8,7 @@ use crate::parser::Parser;
 use crate::types::Type;
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 
 pub struct ModuleLoader {
     loaded_modules: HashMap<String, Module>,
@@ -81,11 +81,32 @@ impl ModuleLoader {
 
     /// Find the module file in search paths
     fn find_module_file(&self, name: &str, span: Span) -> Result<PathBuf, CompileError> {
+        let module_path = Path::new(name);
+        if name.is_empty()
+            || name.contains('\0')
+            || module_path.is_absolute()
+            || module_path.components().any(|component| {
+                matches!(
+                    component,
+                    Component::ParentDir | Component::RootDir | Component::Prefix(_)
+                )
+            })
+        {
+            return Err(CompileError::new(
+                ErrorKind::ImportError,
+                &format!("Invalid module path '{name}'"),
+                None,
+                span.start.line,
+                span.start.column,
+            )
+            .help("Use a module name or a relative subdirectory path within the search paths."));
+        }
+
         let filename = format!("{}.ax", name);
 
         for search_path in &self.search_paths {
             let candidate = search_path.join(&filename);
-            if candidate.exists() {
+            if candidate.is_file() {
                 return Ok(candidate);
             }
         }
@@ -157,7 +178,8 @@ impl ModuleLoader {
         let mut private_owners: std::collections::HashMap<String, String> =
             std::collections::HashMap::new();
         let mut names = Vec::new();
-        let mut seen: Vec<String> = Vec::new();
+        let mut completed: Vec<String> = Vec::new();
+        let mut active: Vec<String> = Vec::new();
 
         // Every struct a module declares, under its own bare name, so the
         // importing program can be told which of its annotations name one.
@@ -177,7 +199,8 @@ impl ModuleLoader {
                     &mut exported,
                     &mut private,
                     &mut private_owners,
-                    &mut seen,
+                    &mut completed,
+                    &mut active,
                     &mut structs,
                 )?;
                 names.push(name.clone());
@@ -197,6 +220,80 @@ impl ModuleLoader {
         })
     }
 
+    /// Build the exported interface visible from one module's own imports.
+    ///
+    /// The top-level program is qualified after all its imports are collected,
+    /// but imported module bodies also need their own imports resolved. Walk
+    /// that module's transitive dependency graph separately so sibling imports
+    /// from the entry point cannot leak into its scope.
+    fn module_import_interface(&self, module: &Module) -> Result<ResolvedImports, CompileError> {
+        let mut visited = vec![module.name.clone()];
+        let mut dependencies = Vec::new();
+        let mut pending = module
+            .statements
+            .iter()
+            .rev()
+            .filter_map(|stmt| match &stmt.kind {
+                StmtKind::Import(name) => Some((name.clone(), stmt.span)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+
+        while let Some((name, span)) = pending.pop() {
+            if visited.iter().any(|visited| visited == &name) {
+                continue;
+            }
+            let dependency = self.loaded_modules.get(&name).ok_or_else(|| {
+                CompileError::new(
+                    ErrorKind::ImportError,
+                    &format!("Module '{name}' was not loaded during import resolution"),
+                    None,
+                    span.start.line,
+                    span.start.column,
+                )
+            })?;
+            visited.push(name.clone());
+            dependencies.push((name, dependency.clone()));
+            for stmt in dependency.statements.iter().rev() {
+                if let StmtKind::Import(nested) = &stmt.kind {
+                    pending.push((nested.clone(), stmt.span));
+                }
+            }
+        }
+
+        let mut imports = ResolvedImports::default();
+        for (module_name, dependency) in dependencies {
+            imports.modules.push(module_name.clone());
+            for stmt in &dependency.statements {
+                match &stmt.kind {
+                    StmtKind::Struct {
+                        name: struct_name, ..
+                    } => {
+                        imports
+                            .structs
+                            .entry(module_name.clone())
+                            .or_default()
+                            .push(struct_name.clone());
+                    }
+                    StmtKind::Function {
+                        name: function_name,
+                        exported: true,
+                        ..
+                    } => {
+                        let mut declaration = stmt.clone();
+                        if let StmtKind::Function { name, .. } = &mut declaration.kind {
+                            *name = format!("{module_name}.{function_name}");
+                        }
+                        imports.functions.push(declaration);
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        Ok(imports)
+    }
+
     /// Load one module and append its functions, prefixed.
     #[allow(clippy::too_many_arguments)]
     fn resolve_one(
@@ -206,15 +303,28 @@ impl ModuleLoader {
         exported: &mut Vec<Stmt>,
         private: &mut Vec<Stmt>,
         private_owners: &mut std::collections::HashMap<String, String>,
-        seen: &mut Vec<String>,
+        completed: &mut Vec<String>,
+        active: &mut Vec<String>,
         structs: &mut std::collections::HashMap<String, Vec<String>>,
     ) -> Result<(), CompileError> {
-        if seen.iter().any(|n| n == name) {
-            // Already expanded. Returning quietly is what makes a diamond
-            // import work, and it also stops `a` importing `b` importing `a`.
+        if let Some(start) = active.iter().position(|active| active == name) {
+            let mut cycle = active[start..].to_vec();
+            cycle.push(name.to_string());
+            return Err(CompileError::new(
+                ErrorKind::ImportError,
+                &format!("Circular module import: {}", cycle.join(" -> ")),
+                None,
+                span.start.line,
+                span.start.column,
+            )
+            .help("Restructure the modules to remove the circular import."));
+        }
+        if completed.iter().any(|completed| completed == name) {
+            // A completed module is only expanded once, which makes a diamond
+            // import share one set of declarations.
             return Ok(());
         }
-        seen.push(name.to_string());
+        active.push(name.to_string());
 
         let module = self.load_module(name, span)?.clone();
 
@@ -243,11 +353,19 @@ impl ModuleLoader {
                     exported,
                     private,
                     private_owners,
-                    seen,
+                    completed,
+                    active,
                     structs,
                 )?;
             }
         }
+
+        let nested_imports = self.module_import_interface(&module)?;
+        let statements = qualify_imported_calls(&module.statements, &nested_imports)?;
+        let module = Module {
+            statements,
+            ..module
+        };
 
         // A struct a module declares is a fact about that module, so it is
         // registered under the module's own name here rather than being left for
@@ -396,6 +514,8 @@ impl ModuleLoader {
             }
         }
 
+        active.pop();
+        completed.push(name.to_string());
         Ok(())
     }
 }
@@ -544,10 +664,16 @@ pub fn qualify_imported_calls(
         if !is_exported {
             continue;
         }
-        let Some((_, bare)) = qualified.split_once('.') else {
+        let Some((_, bare)) = qualified.rsplit_once('.') else {
             continue;
         };
-        exported.entry(bare).or_default().push(qualified.clone());
+        let candidates = exported.entry(bare).or_default();
+        if !candidates.contains(qualified) {
+            candidates.push(qualified.clone());
+        }
+    }
+    for module in &resolved.modules {
+        exported.entry(module).or_default();
     }
 
     // Every struct every imported module declares, under its bare name, so an
@@ -557,10 +683,11 @@ pub fn qualify_imported_calls(
     let mut imported_structs: HashMap<&str, Vec<String>> = HashMap::new();
     for (module, names) in &resolved.structs {
         for bare in names {
-            imported_structs
-                .entry(bare.as_str())
-                .or_default()
-                .push(format!("{module}.{bare}"));
+            let candidates = imported_structs.entry(bare.as_str()).or_default();
+            let qualified = format!("{module}.{bare}");
+            if !candidates.contains(&qualified) {
+                candidates.push(qualified);
+            }
         }
     }
     let mut local_structs: Vec<&str> = Vec::new();
@@ -617,6 +744,9 @@ fn resolve_struct_name<'a>(
     let Some(candidates) = imported.get(name) else {
         return Ok(name.to_string());
     };
+    let mut candidates = candidates.clone();
+    candidates.sort();
+    candidates.dedup();
     if candidates.len() == 1 {
         return Ok(candidates[0].clone());
     }
@@ -624,8 +754,6 @@ fn resolve_struct_name<'a>(
     // the modules' `HashMap`, whose order is seeded per process, so the two
     // modules could swap places in this message between otherwise identical
     // compilations.
-    let mut candidates = candidates.clone();
-    candidates.sort();
     Err(format!(
         "'{}' is a struct exported by more than one imported module ({}); write it as module.{}",
         name,
@@ -643,11 +771,17 @@ fn resolve_qualified(
         return None;
     }
     let candidates = exported.get(name)?;
-
-    if candidates.len() == 1 {
-        return Some(Ok(candidates[0].clone()));
+    let mut unique = Vec::with_capacity(candidates.len());
+    for candidate in candidates {
+        if !unique.contains(candidate) {
+            unique.push(candidate.clone());
+        }
     }
-    if candidates.is_empty() {
+
+    if unique.len() == 1 {
+        return Some(Ok(unique[0].clone()));
+    }
+    if unique.is_empty() {
         return Some(Err(format!(
             "module '{}' is imported but exports nothing",
             name
@@ -656,7 +790,7 @@ fn resolve_qualified(
     Some(Err(format!(
         "'{}' is exported by more than one imported module ({}); qualify it",
         name,
-        candidates.join(", ")
+        unique.join(", ")
     )))
 }
 
@@ -688,16 +822,21 @@ fn qualify_stmt(
             // a name two modules both export is an error rather than a guess.
             let rewritten_params = params
                 .iter()
-                .map(|param| Param {
-                    name: param.name.clone(),
-                    ty: param.ty.as_ref().map(|ty| {
-                        qualify_type(ty, structs, local_structs, stmt.span, &mut Vec::new())
-                    }),
+                .map(|param| {
+                    Ok(Param {
+                        name: param.name.clone(),
+                        ty: param
+                            .ty
+                            .as_ref()
+                            .map(|ty| qualify_type(ty, structs, local_structs, stmt.span))
+                            .transpose()?,
+                    })
                 })
-                .collect();
+                .collect::<Result<Vec<_>, CompileError>>()?;
             let rewritten_return = return_type
                 .as_ref()
-                .map(|ty| qualify_type(ty, structs, local_structs, stmt.span, &mut Vec::new()));
+                .map(|ty| qualify_type(ty, structs, local_structs, stmt.span))
+                .transpose()?;
 
             let mut inner = Vec::with_capacity(body.len());
             for s in body {
@@ -797,7 +936,8 @@ fn qualify_stmt(
             // rewritten the same way a parameter's is.
             let ty = ty
                 .as_ref()
-                .map(|ty| qualify_type(ty, structs, local_structs, stmt.span, &mut Vec::new()));
+                .map(|ty| qualify_type(ty, structs, local_structs, stmt.span))
+                .transpose()?;
             push(
                 out,
                 StmtKind::Let {
@@ -896,9 +1036,25 @@ fn qualify_stmt(
         // taking a catch-all is what makes a new statement kind fail to compile
         // here instead of silently skipping its expressions — which is how the
         // three arms above went missing.
-        StmtKind::Import(_) | StmtKind::Struct { .. } | StmtKind::Break | StmtKind::Continue => {
-            push(out, stmt.kind.clone())
+        StmtKind::Struct { name, fields } => {
+            let fields = fields
+                .iter()
+                .map(|(field, ty)| {
+                    Ok((
+                        field.clone(),
+                        qualify_type(ty, structs, local_structs, stmt.span)?,
+                    ))
+                })
+                .collect::<Result<Vec<_>, CompileError>>()?;
+            push(
+                out,
+                StmtKind::Struct {
+                    name: name.clone(),
+                    fields,
+                },
+            );
         }
+        StmtKind::Import(_) | StmtKind::Break | StmtKind::Continue => push(out, stmt.kind.clone()),
     }
     Ok(())
 }
@@ -1128,39 +1284,33 @@ fn qualify_expr(
 /// primitive, or a name already written as `module.Struct` — is returned as it
 /// was.
 ///
-/// A diagnostic is collected rather than returned, because a type annotation is
-/// not allowed to fail the whole pass: the caller takes the first error and
-/// keeps the rest of the file checking, so one ambiguous name does not hide
-/// every other problem in the program.
+/// An ambiguous imported name is reported at the type annotation where it was
+/// written rather than being left for the type checker to misreport as unknown.
 fn qualify_type(
     ty: &Type,
     structs: &HashMap<&str, Vec<String>>,
     local_structs: &[&str],
     span: Span,
-    errors: &mut Vec<CompileError>,
-) -> Type {
+) -> Result<Type, CompileError> {
     match ty {
-        Type::Record(name) => match resolve_struct_name(name, structs, local_structs) {
-            Ok(rewritten) => Type::Record(rewritten),
-            Err(message) => {
-                errors.push(CompileError::new(
+        Type::Record(name) => resolve_struct_name(name, structs, local_structs)
+            .map(Type::Record)
+            .map_err(|message| {
+                CompileError::new(
                     ErrorKind::Other,
                     &message,
                     None,
                     span.start.line,
                     span.start.column,
-                ));
-                ty.clone()
-            }
-        },
-        Type::Array(element) => Type::Array(Box::new(qualify_type(
+                )
+            }),
+        Type::Array(element) => Ok(Type::Array(Box::new(qualify_type(
             element,
             structs,
             local_structs,
             span,
-            errors,
-        ))),
-        _ => ty.clone(),
+        )?))),
+        _ => Ok(ty.clone()),
     }
 }
 
