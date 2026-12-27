@@ -9,8 +9,7 @@ use astrixa::pipeline::{compile_to_wat, compile_to_wat_with_options};
 #[test]
 fn address_and_u256_types_are_recognized() {
     let src = "fn main(a: Address, v: u256) {\n    println(1)\n}\n";
-    let wat =
-        compile_to_wat(src, Some("test.ax".into())).expect("Address/u256 should parse/typecheck");
+    let wat = compile_to_wat(src, Some("test.ax")).expect("Address/u256 should parse/typecheck");
     assert!(wat.contains("(module"));
 }
 
@@ -18,7 +17,7 @@ fn address_and_u256_types_are_recognized() {
 fn u64_bytes32_and_bytes_are_recognized() {
     let wat = compile_to_wat_with_options(
         "fn main(x: u64, y: bytes32, z: bytes) {\n    println(1)\n}\n",
-        Some("test.ax".into()),
+        Some("test.ax"),
         CompileOptions::with_abi_target(AbiTarget::V1),
     )
     .expect("u64/bytes32/bytes should be recognized with explicit ABI v1");
@@ -27,7 +26,7 @@ fn u64_bytes32_and_bytes_are_recognized() {
 
 #[test]
 fn contract_syntax_basic_subset_compiles() {
-    let wat = compile_to_wat("contract C { fn f() { } }\n", Some("test.ax".into()))
+    let wat = compile_to_wat("contract C { fn f() { } }\n", Some("test.ax"))
         .expect("basic contract subset should compile");
     assert!(wat.contains("(func $C__f"));
 }
@@ -49,7 +48,7 @@ contract Counter {
   }
 }
 "#;
-    let wat = compile_to_wat(src, Some("test.ax".into())).expect("minimal contract should compile");
+    let wat = compile_to_wat(src, Some("test.ax")).expect("minimal contract should compile");
     assert!(wat.contains("(func $Counter__init"));
     assert!(wat.contains("(func $Counter__inc"));
 }
@@ -67,8 +66,8 @@ contract Ownable {
   }
 }
 "#;
-    let wat = compile_to_wat(src, Some("test.ax".into()))
-        .expect("msg.sender should work in contract methods");
+    let wat =
+        compile_to_wat(src, Some("test.ax")).expect("msg.sender should work in contract methods");
     assert!(wat.contains("(func $Ownable__init"));
     assert!(wat.contains("(func $Ownable__is_owner"));
 }
@@ -82,7 +81,7 @@ fn contract_context_identifiers_outside_contract_are_not_implemented() {
             "fn main() {\n    let s = block\n    println(1)\n}\n",
         ),
     ] {
-        let err = compile_to_wat(src, Some("test.ax".into()))
+        let err = compile_to_wat(src, Some("test.ax"))
             .expect_err("contract context should not be implemented");
         let msg = err.to_string();
         assert!(
@@ -106,8 +105,8 @@ contract Vault {
   }
 }
 "#;
-    let wat = compile_to_wat(src, Some("test.ax".into()))
-        .expect("msg.value should work in contract methods");
+    let wat =
+        compile_to_wat(src, Some("test.ax")).expect("msg.value should work in contract methods");
     assert!(wat.contains("(func $Vault__deposit"));
 }
 
@@ -127,8 +126,7 @@ contract Token {
   }
 }
 "#;
-    let wat =
-        compile_to_wat(src, Some("test.ax".into())).expect("require/msg.sender should compile");
+    let wat = compile_to_wat(src, Some("test.ax")).expect("require/msg.sender should compile");
     assert!(wat.contains("(func $Token__mint"));
 }
 
@@ -144,7 +142,7 @@ contract Timed {
   }
 }
 "#;
-    let wat = compile_to_wat(src, Some("test.ax".into())).expect("block context should compile");
+    let wat = compile_to_wat(src, Some("test.ax")).expect("block context should compile");
     assert!(wat.contains("(func $Timed__tick"));
 }
 
@@ -160,7 +158,7 @@ contract Guard {
   }
 }
 "#;
-    let wat = compile_to_wat(src, Some("test.ax".into())).expect("revert should compile");
+    let wat = compile_to_wat(src, Some("test.ax")).expect("revert should compile");
     assert!(wat.contains("(func $Guard__only_owner"));
 }
 
@@ -175,8 +173,8 @@ contract Bad {
   }
 }
 "#;
-    let err = compile_to_wat(src, Some("test.ax".into()))
-        .expect_err("rand should be rejected in contracts");
+    let err =
+        compile_to_wat(src, Some("test.ax")).expect_err("rand should be rejected in contracts");
     let msg = err.to_string();
     assert!(
         msg.contains("not allowed in contract methods"),
@@ -196,7 +194,7 @@ contract Meta {
   }
 }
 "#;
-    let wat = compile_to_wat(src, Some("test.ax".into())).expect("tx context should compile");
+    let wat = compile_to_wat(src, Some("test.ax")).expect("tx context should compile");
     assert!(wat.contains("(func $Meta__capture"));
 }
 
@@ -213,7 +211,7 @@ contract Token {
   }
 }
 "#;
-    let (wat, abis) = astrixa::pipeline::compile_to_wat_and_abis(src, Some("test.ax".into()))
+    let (wat, abis) = astrixa::pipeline::compile_to_wat_and_abis(src, Some("test.ax"))
         .expect("event contract should compile");
     assert!(wat.contains("(func $Token__send"));
     let json = astrixa::pipeline::abis_to_json(&abis);
@@ -236,13 +234,13 @@ contract Store {
   }
 }
 "#;
-    let wat = compile_to_wat(src, Some("test.ax".into())).expect("storage/bytes32 should compile");
+    let wat = compile_to_wat(src, Some("test.ax")).expect("storage/bytes32 should compile");
     assert!(wat.contains("(func $Store__put"));
 }
 
 #[test]
 fn emit_outside_contract_is_rejected() {
-    let err = compile_to_wat("fn main() { emit(1) }\n", Some("test.ax".into()))
+    let err = compile_to_wat("fn main() { emit(1) }\n", Some("test.ax"))
         .expect_err("emit outside contract should fail");
     let msg = err.to_string();
     assert!(
@@ -253,7 +251,7 @@ fn emit_outside_contract_is_rejected() {
 
 #[test]
 fn storage_hook_outside_contract_is_rejected() {
-    let err = compile_to_wat("fn main() { storage_set(1, 2) }\n", Some("test.ax".into()))
+    let err = compile_to_wat("fn main() { storage_set(1, 2) }\n", Some("test.ax"))
         .expect_err("storage outside contract should fail");
     let msg = err.to_string();
     assert!(
@@ -275,7 +273,7 @@ contract Ledger {
   }
 }
 "#;
-    let wat = compile_to_wat(src, Some("test.ax".into())).expect("map state should compile");
+    let wat = compile_to_wat(src, Some("test.ax")).expect("map state should compile");
     assert!(wat.contains("storage_map_get") || wat.contains("storage_map_set"));
 }
 
@@ -291,7 +289,7 @@ fn bytes_type_compiles_in_contract_signature() {
             }
         }
         "#,
-        Some("test.ax".into()),
+        Some("test.ax"),
     )
     .expect("bytes should be recognized as MVP contract type");
     assert!(wat.contains("(func $BlobStore__save"));
@@ -309,7 +307,7 @@ contract Token {
 }
 "#;
     let (_wat, abis) =
-        astrixa::pipeline::compile_to_wat_and_abis(src, Some("test.ax".into())).expect("compile");
+        astrixa::pipeline::compile_to_wat_and_abis(src, Some("test.ax")).expect("compile");
     assert_eq!(abis.len(), 1);
     let abi = &abis[0];
     assert_eq!(abi.name, "Token");
@@ -353,7 +351,7 @@ fn gas_left_builtin_compiles_in_contract() {
             }
         }
         "#,
-        Some("test.ax".into()),
+        Some("test.ax"),
     )
     .expect("gas_left should compile");
     assert!(wat.contains("call $gas_left"));
@@ -369,7 +367,7 @@ fn gas_charge_builtin_compiles_and_typechecks() {
             }
         }
         "#,
-        Some("test.ax".into()),
+        Some("test.ax"),
     )
     .expect("gas_charge should compile");
     assert!(wat.contains("(import \"env\" \"gas_charge\""));
@@ -383,7 +381,7 @@ fn gas_charge_builtin_compiles_and_typechecks() {
             }
         }
         "#,
-        Some("test.ax".into()),
+        Some("test.ax"),
     )
     .expect_err("gas_charge should reject non-int");
     let msg = err.to_string();
@@ -409,7 +407,7 @@ fn contract_internal_method_call_compiles() {
             }
         }
         "#,
-        Some("test.ax".into()),
+        Some("test.ax"),
     )
     .expect("internal contract method call should compile");
     assert!(wat.contains("call $Wallet__only_owner"));
@@ -430,7 +428,7 @@ fn require_one_arg_assert_and_hex_literal_compile() {
             }
         }
         "#,
-        Some("test.ax".into()),
+        Some("test.ax"),
     )
     .expect("require/assert/hex should compile");
     assert!(wat.contains("(func $C__f"));
@@ -445,7 +443,7 @@ fn bytes_state_field_compiles_with_len_and_index() {
             fn size() -> int { return len(data) }
         }
         "#,
-        Some("test.ax".into()),
+        Some("test.ax"),
     )
     .expect("bytes state field should compile");
     assert!(wat.contains("(func $Blob__size"));
@@ -459,7 +457,7 @@ fn revert_without_message_compiles() {
             fn f() { revert() }
         }
         "#,
-        Some("test.ax".into()),
+        Some("test.ax"),
     )
     .expect("revert() should compile");
     assert!(wat.contains("(func $C__f"));
@@ -478,7 +476,7 @@ fn loop_emits_intrinsic_gas_charge() {
             }
         }
         "#,
-        Some("test.ax".into()),
+        Some("test.ax"),
     )
     .expect("loop contract should compile");
     // method entry + loop body charge
