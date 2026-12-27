@@ -35,23 +35,6 @@ fn run_main_i64(src: &str) -> i64 {
     main.call(&mut store, ()).expect("call")
 }
 
-fn run_main_i32(src: &str) -> i32 {
-    let wat = compile_to_wat(src, Some("int.ax")).expect("v0 compile");
-    validate_wat(&wat);
-    let wasm = wat::parse_str(&wat).expect("wat parse");
-    let engine = Engine::default();
-    let module = Module::new(&engine, wasm.as_slice()).expect("module");
-    let mut store = Store::new(&engine, ());
-    let linker = Linker::new(&engine);
-    let instance = linker
-        .instantiate_and_start(&mut store, &module)
-        .expect("instantiate");
-    let main = instance
-        .get_typed_func::<(), i32>(&store, "main")
-        .expect("main i32");
-    main.call(&mut store, ()).expect("call")
-}
-
 #[test]
 fn u64_constant_zero_executes() {
     let src = "fn main() -> u64 { return 0u64 }\n";
@@ -166,8 +149,6 @@ fn assert_v0_u64_rejected(err: astrixa::pipeline::CompileError_) {
 
 #[test]
 fn existing_i32_path_unchanged() {
-    let src = "fn add(a: int, b: int) -> int { return a }\nfn main() -> int { return add(2, 3) }\n";
-    // current language may not support returning a param in this shape? use known-good i32 path
     let src = "fn main() { println(2) }\n";
     let wat = compile_to_wat(src, Some("i32.ax")).expect("v0 compile");
     validate_wat(&wat);
