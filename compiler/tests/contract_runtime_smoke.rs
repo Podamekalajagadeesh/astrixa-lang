@@ -24,7 +24,7 @@ fn contract_runner_executes_ledger_methods_with_persisted_state() {
     let out = Command::new("node")
         .args([
             "runtime/run_contract.js",
-            "examples/astrixcoin_ledger.wat",
+            "examples/astrixcoin_ledger.ax",
             "Ledger.init",
             "[]",
             "--state",
@@ -52,7 +52,7 @@ fn contract_runner_executes_ledger_methods_with_persisted_state() {
     let out = Command::new("node")
         .args([
             "runtime/run_contract.js",
-            "examples/astrixcoin_ledger.wat",
+            "examples/astrixcoin_ledger.ax",
             "Ledger.mint",
             "[7,42]",
             "--state",
@@ -80,7 +80,7 @@ fn contract_runner_executes_ledger_methods_with_persisted_state() {
     let out = Command::new("node")
         .args([
             "runtime/run_contract.js",
-            "examples/astrixcoin_ledger.wat",
+            "examples/astrixcoin_ledger.ax",
             "Ledger.balance_of",
             "[7]",
             "--state",
@@ -116,7 +116,7 @@ fn contract_runner_executes_ledger_methods_with_persisted_state() {
     let out = Command::new("node")
         .args([
             "runtime/run_contract.js",
-            "examples/astrixcoin_ledger.wat",
+            "examples/astrixcoin_ledger.ax",
             "0x3ae2930c",
             "[7]",
             "--state",

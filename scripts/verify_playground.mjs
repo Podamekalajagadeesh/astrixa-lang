@@ -186,36 +186,14 @@ fn main {
     check('a bad annotation fails to run', status, 'failed');
   }
 
-  // Two programs that used to compile to a valid module and run, producing
-  // output that looked like the feature was there. Neither produced anything
-  // resembling a contract or a working function; the compiler just skipped the
-  // parts it could not read. Neither was caught by the compiler's own tests
-  // either, because the resulting module was valid WebAssembly - validity is not
-  // correctness.
-  //
-  // `contract C { fn f() {} }` used to compile to the same module as `fn f() {}`
-  // at the top level, with `contract` and the braces walked past as unrecognised
-  // tokens. And `-> int` left a function with no body, so every function written
-  // that way compiled to `i32.const 0; return` - a library where add(2,3) was 0.
-  //
-  // The contract one still fails, and it says the contract language is absent
-  // rather than reporting a stray word: a playground that compiles a
-  // contract-shaped program is showing the user a success they cannot rely on.
-  //
-  // `-> int` was repaired the other way round. RFC 0008 implemented the
-  // annotation and checks the body against it, so what it has to become here is
-  // the pair below: the annotation working when it is right, and refused when it
-  // is not. The second half is the one that matters. An annotation that parses
-  // and is never checked is the same false success this file exists to catch —
-  // it is what the first version of these checks was written against, when `-> int`
-  // was still a word the parser walked past.
+  // Contract declarations are supported by the compiler MVP, but host I/O is
+  // prohibited inside methods to keep contract execution deterministic.
   {
     const { output, status } = await runSource(
-      'contract C {\n  fn transfer(to, amount) {\n    println(42)\n  }\n}\nfn main {\n  transfer(1, 2)\n}'
+      'contract C {\n  fn transfer() {\n    println(42)\n  }\n}\nfn main {}'
     );
-    check('a contract is rejected', /^SyntaxError/.test(output), true);
-    check('the contract error names the word', output.includes('contract'), true);
-    check('the contract error says the language is absent', output.includes('no contract language'), true);
+    check('contract host I/O is rejected', output.includes("'println' is not allowed in contract methods"), true);
+    check('the contract error explains the restriction', output.includes('Astrixcoin contracts must be deterministic'), true);
     check('a contract does not claim success', output.includes('Compilation successful'), false);
     check('a contract fails to run', status, 'failed');
   }
