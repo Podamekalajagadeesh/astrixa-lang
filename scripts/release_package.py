@@ -2,6 +2,7 @@
 """Package ASTRIXA CLI release archives and produce their checksums."""
 
 import argparse
+import gzip
 import hashlib
 import json
 import os
@@ -9,8 +10,9 @@ import re
 import stat
 import sys
 import tarfile
+import zlib
 import zipfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -129,6 +131,203 @@ def sha256_file(path):
     return digest.hexdigest()
 
 
+def canonical_member_path(name, archive_path):
+    windows_path = PureWindowsPath(name)
+    if (
+        "\x00" in name
+        or "\\" in name
+        or PurePosixPath(name).is_absolute()
+        or windows_path.is_absolute()
+        or windows_path.root
+        or windows_path.drive
+    ):
+        raise ValueError(
+            "archive {!r} contains unsafe member path {!r}".format(
+                archive_path.name, name
+            )
+        )
+
+    parts = name.split("/")
+    if ".." in parts:
+        raise ValueError(
+            "archive {!r} contains unsafe member path {!r}".format(
+                archive_path.name, name
+            )
+        )
+    canonical = "/".join(part for part in parts if part not in ("", "."))
+    if not canonical:
+        raise ValueError(
+            "archive {!r} contains an empty member path".format(archive_path.name)
+        )
+    return canonical.casefold()
+
+
+def consume_member(stream, expected_size, archive_path, member_name):
+    size = 0
+    while True:
+        chunk = stream.read(1024 * 1024)
+        if not chunk:
+            break
+        size += len(chunk)
+    if size != expected_size:
+        raise ValueError(
+            "archive {!r} has truncated member {!r}".format(
+                archive_path.name, member_name
+            )
+        )
+
+
+def validate_required_members(archive_path, platform, files):
+    executable = "astrixa.exe" if platform == "windows" else "astrixa"
+    required = (executable,) + tuple(name for _source, name in SUPPORT_FILES)
+    missing = [
+        name
+        for name in required
+        if name.casefold() not in files or files[name.casefold()][0] != name
+    ]
+    if missing:
+        raise ValueError(
+            "archive {!r} is missing required member(s): {}".format(
+                archive_path.name, ", ".join(missing)
+            )
+        )
+    if files[executable.casefold()][1] & 0o111 == 0:
+        raise ValueError(
+            "CLI executable {!r} in archive {!r} is not marked executable".format(
+                executable, archive_path.name
+            )
+        )
+
+
+def validate_tar_archive(archive_path, platform):
+    files = {}
+    seen = set()
+
+    try:
+        with gzip.open(str(archive_path), mode="rb") as stream:
+            while stream.read(1024 * 1024):
+                pass
+        with tarfile.open(str(archive_path), mode="r:gz") as archive:
+            for member in archive.getmembers():
+                key = canonical_member_path(member.name, archive_path)
+                if key in seen:
+                    raise ValueError(
+                        "archive {!r} contains duplicate member path {!r}".format(
+                            archive_path.name, member.name
+                        )
+                    )
+                seen.add(key)
+
+                if member.isdir():
+                    if member.size != 0:
+                        raise ValueError(
+                            "archive {!r} directory member {!r} contains data".format(
+                                archive_path.name, member.name
+                            )
+                        )
+                    continue
+                if not member.isfile():
+                    raise ValueError(
+                        "archive {!r} contains unsupported non-file member {!r}".format(
+                            archive_path.name, member.name
+                        )
+                    )
+
+                stream = archive.extractfile(member)
+                if stream is None:
+                    raise ValueError(
+                        "archive {!r} member {!r} cannot be read".format(
+                            archive_path.name, member.name
+                        )
+                    )
+                with stream:
+                    consume_member(stream, member.size, archive_path, member.name)
+                files[key] = (member.name, member.mode)
+    except ValueError:
+        raise
+    except (OSError, EOFError, tarfile.TarError, zlib.error) as error:
+        raise ValueError(
+            "could not read tar.gz archive {!r}: {}".format(
+                archive_path.name, error
+            )
+        ) from error
+
+    validate_required_members(archive_path, platform, files)
+
+
+def validate_zip_archive(archive_path, platform):
+    files = {}
+    seen = set()
+
+    try:
+        with zipfile.ZipFile(str(archive_path), mode="r") as archive:
+            for member in archive.infolist():
+                key = canonical_member_path(member.filename, archive_path)
+                if key in seen:
+                    raise ValueError(
+                        "archive {!r} contains duplicate member path {!r}".format(
+                            archive_path.name, member.filename
+                        )
+                    )
+                seen.add(key)
+
+                mode = member.external_attr >> 16
+                file_type = stat.S_IFMT(mode)
+                if member.is_dir():
+                    if member.file_size != 0:
+                        raise ValueError(
+                            "archive {!r} directory member {!r} contains data".format(
+                                archive_path.name, member.filename
+                            )
+                        )
+                    if file_type not in (0, stat.S_IFDIR):
+                        raise ValueError(
+                            "archive {!r} contains unsupported member {!r}".format(
+                                archive_path.name, member.filename
+                            )
+                        )
+                    continue
+                if file_type not in (0, stat.S_IFREG):
+                    raise ValueError(
+                        "archive {!r} contains unsupported non-file member {!r}".format(
+                            archive_path.name, member.filename
+                        )
+                    )
+
+                with archive.open(member, mode="r") as stream:
+                    consume_member(
+                        stream, member.file_size, archive_path, member.filename
+                    )
+                files[key] = (member.filename, mode)
+    except ValueError:
+        raise
+    except (
+        EOFError,
+        NotImplementedError,
+        OSError,
+        RuntimeError,
+        zipfile.BadZipFile,
+        zipfile.LargeZipFile,
+        zlib.error,
+    ) as error:
+        raise ValueError(
+            "could not read zip archive {!r}: {}".format(archive_path.name, error)
+        ) from error
+
+    validate_required_members(archive_path, platform, files)
+
+
+def validate_archive(archive_path, platform, archive_format):
+    if archive_format == "tar.gz":
+        validate_tar_archive(archive_path, platform)
+    elif archive_format == "zip":
+        validate_zip_archive(archive_path, platform)
+    else:
+        raise ValueError(
+            "unsupported release archive format {!r}".format(archive_format)
+        )
+
+
 def write_manifest(version, directory):
     validate_version(version)
     directory = Path(directory)
@@ -136,8 +335,12 @@ def write_manifest(version, directory):
         raise FileNotFoundError("archive directory not found: {}".format(directory))
 
     expected = {
-        archive_name(version, platform, architecture): (platform, architecture)
-        for platform, architecture, _extension in TARGETS
+        archive_name(version, platform, architecture): (
+            platform,
+            architecture,
+            archive_format,
+        )
+        for platform, architecture, archive_format in TARGETS
     }
     found = {}
     for path in directory.iterdir():
@@ -151,10 +354,13 @@ def write_manifest(version, directory):
     if missing:
         raise ValueError("missing release archives: {}".format(", ".join(missing)))
 
+    for filename, (platform, _architecture, archive_format) in expected.items():
+        validate_archive(found[filename], platform, archive_format)
+
     entries = []
     checksum_lines = []
     for filename in sorted(expected):
-        platform, architecture = expected[filename]
+        platform, architecture, _archive_format = expected[filename]
         checksum = sha256_file(found[filename])
         entries.append(
             {
