@@ -4,6 +4,12 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "CLI version to build (must match astrixa-cli/Cargo.toml; omit the v prefix)"
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -64,19 +70,32 @@ jobs:
         with:
           python-version: "3.x"
 
-      - name: Validate release tag and CLI version
+      - name: Validate release tag or manual version
         id: release
         shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          if [[ "$GITHUB_REF_TYPE" != "tag" || "$GITHUB_REF_NAME" != v* ]]; then
-            echo "Release builds must run from a v-prefixed version tag." >&2
+          cli_version="$(awk -F '"' '$1 ~ /^version = / { print $2; exit }' astrixa-cli/Cargo.toml)"
+          if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
+            if [[ "$GITHUB_REF_TYPE" != "tag" || "$GITHUB_REF_NAME" != v* ]]; then
+              echo "Release builds must run from a v-prefixed version tag." >&2
+              exit 1
+            fi
+            version="${GITHUB_REF_NAME#v}"
+          elif [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            version="$INPUT_VERSION"
+            if [[ -z "$version" ]]; then
+              echo "Manual release builds require a version input." >&2
+              exit 1
+            fi
+          else
+            echo "Unsupported release event: $GITHUB_EVENT_NAME" >&2
             exit 1
           fi
-          version="${GITHUB_REF_NAME#v}"
-          cli_version="$(awk -F '"' '$1 ~ /^version = / { print $2; exit }' astrixa-cli/Cargo.toml)"
           if [[ -z "$version" || "$version" != "$cli_version" ]]; then
-            echo "Tag version '$version' does not match astrixa-cli version '$cli_version'." >&2
+            echo "Requested version '$version' does not match astrixa-cli version '$cli_version'." >&2
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -138,7 +157,7 @@ jobs:
   publish:
     name: Validate and publish release
     needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     permissions:
       contents: write
