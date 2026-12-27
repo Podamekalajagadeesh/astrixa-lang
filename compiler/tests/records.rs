@@ -317,7 +317,7 @@ fn an_array_of_records_is_refused_rather_than_mis_handled() {
         "#,
     );
     assert!(
-        msg.contains("array elements must be integers or text, found P"),
+        msg.contains("array elements must be integers, text, or nested arrays, found P"),
         "unexpected message: {msg}"
     );
 }

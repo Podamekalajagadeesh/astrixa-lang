@@ -51,9 +51,10 @@ fn v1_rejects_u64_array_elements_before_lowering() {
     .expect_err("U64 array elements have no supported storage layout");
 
     match err {
-        astrixa::pipeline::CompileError_::Type(errors) => assert!(errors
-            .iter()
-            .any(|error| error.message == "array elements must be integers or text, found U64")),
+        astrixa::pipeline::CompileError_::Type(errors) => {
+            assert!(errors.iter().any(|error| error.message
+                == "array elements must be integers, text, or nested arrays, found U64"))
+        }
         other => panic!("expected type errors, got {other}"),
     }
 }

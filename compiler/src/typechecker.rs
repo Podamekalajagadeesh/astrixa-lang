@@ -413,7 +413,8 @@ impl TypeChecker {
     /// usually defined before it is first called. It iterates to a fixpoint
     /// because a function's type can depend on a call that only appears in a
     /// body checked later - `main` calling `f` which calls `g` - and the only
-    /// widening is `Int` to `Array`, so it terminates.
+    /// widening is from `Int` to an array and then filling unknown nested
+    /// element types, so it terminates.
     fn infer_param_types_from_calls(&mut self, stmts: &[Stmt]) {
         let mut arities: HashMap<String, usize> = HashMap::new();
         for stmt in stmts {
@@ -447,12 +448,10 @@ impl TypeChecker {
                 let mut locals: HashMap<String, Type> = HashMap::new();
                 for (name, binding) in collect_let_bindings(body) {
                     let bound = match binding {
-                        LetBinding::ArrayLiteral(items) => {
-                            Some(Type::Array(Box::new(literal_element_type(&items, &locals))))
+                        LetBinding::Expression(expr) => {
+                            let ty = literal_expression_type(&expr, &locals);
+                            (ty != Type::Unknown).then_some(ty)
                         }
-                        LetBinding::Literal(ty) => Some(ty),
-                        LetBinding::Name(other) => locals.get(&other).cloned(),
-                        LetBinding::Other => None,
                     };
                     match bound {
                         Some(ty) => {
@@ -482,16 +481,17 @@ impl TypeChecker {
                         // carries a real element type is the more informative
                         // one, so it replaces the placeholder rather than
                         // disagreeing with it.
-                        let widen = match &callee[i] {
-                            Type::Int => true,
-                            Type::Array(existing) => {
-                                **existing == Type::Unknown && element != Type::Unknown
-                            }
-                            _ => false,
+                        let widened = match &callee[i] {
+                            Type::Int => Some(Type::Array(Box::new(element))),
+                            Type::Array(existing) => merge_array_element_types(existing, &element)
+                                .map(|merged| Type::Array(Box::new(merged))),
+                            _ => None,
                         };
-                        if widen {
-                            callee[i] = Type::Array(Box::new(element));
-                            changed = true;
+                        if let Some(widened) = widened {
+                            if widened != callee[i] {
+                                callee[i] = widened;
+                                changed = true;
+                            }
                         }
                     }
                 }
@@ -1752,13 +1752,10 @@ impl TypeChecker {
                 Type::U64
             }
             ExprKind::Array(items) => {
-                // Every item has the same type, and that type is `Int` or
-                // `String`. The two rules are separate because they are
-                // separate mistakes: `[1, "two"]` mixes what an array holds, and
-                // `[P { x: 1 }]` asks for something an array element can be that
-                // this language has not built — an array of records, or of
-                // arrays, or of floats. Both are reported where the literal is
-                // written, once, rather than once per item.
+                // Every item has the same type, and the leaves are `Int` or
+                // `String`. Nested arrays are pointers too, so they fit in the
+                // same word-sized slots; records and other values remain
+                // unsupported array elements.
                 let mut element: Option<Type> = None;
                 let mut mixed = false;
                 for item in items {
@@ -1766,10 +1763,10 @@ impl TypeChecker {
                     if ty == Type::Unknown {
                         continue;
                     }
-                    if !matches!(ty, Type::Int | Type::String) {
+                    if !matches!(ty, Type::Int | Type::String | Type::Array(_)) {
                         self.errors.push(CompileError::type_error(
                             &format!(
-                                "array elements must be integers or text, found {}",
+                                "array elements must be integers, text, or nested arrays, found {}",
                                 Self::type_to_readable_name(&ty)
                             ),
                             self.file.clone(),
@@ -1780,20 +1777,23 @@ impl TypeChecker {
                     }
                     match &element {
                         None => element = Some(ty),
-                        Some(existing) if *existing != ty && !mixed => {
-                            mixed = true;
-                            self.errors.push(CompileError::type_error(
-                                &format!(
-                                    "array elements must all be the same type: expected {}, found {}",
-                                    Self::type_to_readable_name(existing),
-                                    Self::type_to_readable_name(&ty)
-                                ),
-                                self.file.clone(),
-                                span.start.line,
-                                span.start.column,
-                            ));
+                        Some(existing) => {
+                            if let Some(merged) = merge_array_element_types(existing, &ty) {
+                                element = Some(merged);
+                            } else if !mixed {
+                                mixed = true;
+                                self.errors.push(CompileError::type_error(
+                                    &format!(
+                                        "array elements must all be the same type: expected {}, found {}",
+                                        Self::type_to_readable_name(existing),
+                                        Self::type_to_readable_name(&ty)
+                                    ),
+                                    self.file.clone(),
+                                    span.start.line,
+                                    span.start.column,
+                                ));
+                            }
                         }
-                        Some(_) => {}
                     }
                 }
                 Type::Array(Box::new(element.unwrap_or(Type::Unknown)))
@@ -3799,9 +3799,9 @@ pub fn infer_type_in(env: &TypeEnv, function: Option<&str>, expr: &Expr) -> Type
                     element = Type::Unknown;
                     break;
                 }
-                if element == Type::Unknown {
-                    element = item_type;
-                } else if element != item_type {
+                if let Some(merged) = merge_array_element_types(&element, &item_type) {
+                    element = merged;
+                } else {
                     element = Type::Unknown;
                     break;
                 }
@@ -4129,27 +4129,15 @@ fn collect_calls_in_expr<'a>(expr: &'a Expr, out: &mut Vec<(String, &'a Vec<Expr
     }
 }
 
-/// What a `let` is bound to, as far as this pass can tell without checking.
-///
-/// This is not inference. It reads literal shapes and follows a name to
-/// whatever that name was bound to, and anything else is `Other` — the checker
-/// runs afterwards and is the authority on the real type.
+/// What a `let` expression's type can be determined to be before checking.
 enum LetBinding {
-    /// An array literal, kept as its items so the element type can be read
-    /// once the names in it are resolvable.
-    ArrayLiteral(Vec<Expr>),
-    /// A non-array literal: an integer, a string, a float or a boolean.
-    Literal(Type),
-    /// Another name, whose type has to be looked up.
-    Name(String),
-    /// Anything else: a call, an index, arithmetic. Not modelled here.
-    Other,
+    Expression(Expr),
 }
 
 /// The `let` bindings of a body, in source order.
 ///
-/// Only array-ness is tracked. That is the single question this pass asks, and
-/// answering it any other way would mean re-implementing inference here.
+/// Only types visible from literals, aliases, nested array literals, and array
+/// indexing are tracked. Anything else remains the type checker's responsibility.
 fn collect_let_bindings(stmts: &[Stmt]) -> Vec<(String, LetBinding)> {
     let mut out = Vec::new();
     collect_let_bindings_into(stmts, &mut out);
@@ -4174,20 +4162,9 @@ fn collect_let_bindings_into(stmts: &[Stmt], out: &mut Vec<(String, LetBinding)>
                 }
             }
             StmtKind::While { body, .. } => collect_let_bindings_into(body, out),
-            StmtKind::Let { name, value, .. } => match &value.kind {
-                ExprKind::Array(items) => {
-                    out.push((name.clone(), LetBinding::ArrayLiteral(items.clone())))
-                }
-                ExprKind::Identifier(other) => {
-                    out.push((name.clone(), LetBinding::Name(other.clone())))
-                }
-                ExprKind::Number(_) => out.push((name.clone(), LetBinding::Literal(Type::Int))),
-                ExprKind::U64(_) => out.push((name.clone(), LetBinding::Literal(Type::U64))),
-                ExprKind::String(_) => out.push((name.clone(), LetBinding::Literal(Type::String))),
-                ExprKind::Float(_) => out.push((name.clone(), LetBinding::Literal(Type::Float))),
-                ExprKind::Bool(_) => out.push((name.clone(), LetBinding::Literal(Type::Bool))),
-                _ => out.push((name.clone(), LetBinding::Other)),
-            },
+            StmtKind::Let { name, value, .. } => {
+                out.push((name.clone(), LetBinding::Expression(value.clone())))
+            }
             _ => {}
         }
     }
@@ -4204,25 +4181,33 @@ fn collect_let_bindings_into(stmts: &[Stmt], out: &mut Vec<(String, LetBinding)>
 fn literal_element_type(items: &[Expr], locals: &HashMap<String, Type>) -> Type {
     let mut element = Type::Unknown;
     for item in items {
-        let item_type = match &item.kind {
-            ExprKind::Number(_) => Type::Int,
-            ExprKind::U64(_) => Type::U64,
-            ExprKind::String(_) => Type::String,
-            ExprKind::Float(_) => Type::Float,
-            ExprKind::Bool(_) => Type::Bool,
-            ExprKind::Identifier(name) => locals.get(name).cloned().unwrap_or(Type::Unknown),
-            _ => Type::Unknown,
-        };
+        let item_type = literal_expression_type(item, locals);
         if item_type == Type::Unknown {
             return Type::Unknown;
         }
-        if element == Type::Unknown {
-            element = item_type;
-        } else if element != item_type {
-            return Type::Unknown;
-        }
+        element = match merge_array_element_types(&element, &item_type) {
+            Some(merged) => merged,
+            None => return Type::Unknown,
+        };
     }
     element
+}
+
+fn literal_expression_type(expr: &Expr, locals: &HashMap<String, Type>) -> Type {
+    match &expr.kind {
+        ExprKind::Number(_) => Type::Int,
+        ExprKind::U64(_) => Type::U64,
+        ExprKind::String(_) => Type::String,
+        ExprKind::Float(_) => Type::Float,
+        ExprKind::Bool(_) => Type::Bool,
+        ExprKind::Identifier(name) => locals.get(name).cloned().unwrap_or(Type::Unknown),
+        ExprKind::Array(items) => Type::Array(Box::new(literal_element_type(items, locals))),
+        ExprKind::Index(base, _) => match literal_expression_type(base, locals) {
+            Type::Array(element) => *element,
+            _ => Type::Unknown,
+        },
+        _ => Type::Unknown,
+    }
 }
 
 /// The element type of an expression that is an array, or `None` if it is not
@@ -4232,12 +4217,22 @@ fn literal_element_type(items: &[Expr], locals: &HashMap<String, Type>) -> Type 
 /// lets `fn f(xs) { xs[0] }` called as `f([x])` know that `x` is an integer
 /// without running the checker twice.
 fn array_element_of(expr: &Expr, locals: &HashMap<String, Type>) -> Option<Type> {
-    match &expr.kind {
-        ExprKind::Array(items) => Some(literal_element_type(items, locals)),
-        ExprKind::Identifier(name) => match locals.get(name) {
-            Some(Type::Array(element)) => Some((**element).clone()),
-            _ => None,
-        },
+    match literal_expression_type(expr, locals) {
+        Type::Array(element) => Some(*element),
+        _ => None,
+    }
+}
+
+fn merge_array_element_types(existing: &Type, incoming: &Type) -> Option<Type> {
+    if existing == incoming {
+        return Some(existing.clone());
+    }
+    match (existing, incoming) {
+        (Type::Unknown, other) | (other, Type::Unknown) => Some(other.clone()),
+        (Type::Array(existing), Type::Array(incoming)) => {
+            merge_array_element_types(existing, incoming)
+                .map(|element| Type::Array(Box::new(element)))
+        }
         _ => None,
     }
 }
@@ -4277,7 +4272,7 @@ fn types_agree(value: &Type, declared: &Type) -> bool {
     }
     match (value, declared) {
         (Type::Array(value_element), Type::Array(declared_element)) => {
-            **value_element == Type::Unknown || **declared_element == Type::Unknown
+            merge_array_element_types(value_element, declared_element).is_some()
         }
         // MVP: allow Int literals/ints where u256/u64/Address are expected (Astrixcoin contract subset).
         (Type::Int, Type::U256) | (Type::U256, Type::Int) => true,

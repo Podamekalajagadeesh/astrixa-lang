@@ -23,9 +23,9 @@ pub enum Type {
     /// The element type is carried rather than assumed, which is RFC 0010: an
     /// index reads out the element type, so `println(a[0])` picks the host import
     /// that matches what was stored instead of always picking the integer one.
-    /// `Int` and `String` are what a literal may contain, and both are one `i32`
-    /// in a slot — a pointer is an integer wide, so the representation never
-    /// changed; only what the checker knows about it did.
+    /// `Int`, `String`, or another `Array` may occupy an element slot. Each is
+    /// one `i32` — nested arrays are pointers to their own headers, so the
+    /// representation does not change.
     ///
     /// `Unknown` as the element type means *this array's elements are not pinned
     /// by anything*: a literal with nothing in it, which is the only way to get
@@ -40,12 +40,11 @@ pub enum Type {
     /// structurally equal one is wanted without saying so.
     ///
     /// One slot however many fields it has, which is what lets a record cross a
-    /// function boundary, be stored in a local, and be an array element without
-    /// any change to the calling convention — and what lets a field hold text:
-    /// a field is one slot and RFC 0009 made a string one pointer. The refusal
-    /// that said otherwise cited a `(ptr, len)` pair, which RFC 0009 deleted;
-    /// RFC 0010 removed the line that outlived it. See RFC 0004 for the record
-    /// and RFC 0009 for the representation.
+    /// function boundary and be stored in a local without changing the calling
+    /// convention. Its pointer representation would fit an array slot, but
+    /// source arrays still reject record elements. A field may hold text because
+    /// RFC 0009 made a string one pointer. See RFC 0004 for records and RFC 0009
+    /// for the string representation.
     Record(String),
     /// An account/contract address (Astrixcoin). Represented as an i32 handle for now.
     Address,

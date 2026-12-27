@@ -2183,12 +2183,17 @@ fn an_empty_array_allocates_without_disturbing_its_neighbours() {
             let before = [1, 2, 3]
             let a = []
             let after = [7, 8, 9]
+            let rows = [[], [5]]
+            let empty_rows = [[], []]
             println(before[0])
             println(after[0])
+            println(len(rows[0]))
+            println(rows[1][0])
+            println(len(empty_rows[0]))
         }
         "#);
 
-    assert_eq!(output, "1\n7\n");
+    assert_eq!(output, "1\n7\n0\n5\n0\n");
 }
 
 // ------------------------------------------------------------- bounds checks
@@ -2232,6 +2237,13 @@ fn reading_at_the_array_length_traps() {
 
     let outcome = run_program(source, HostAnswers::default()).expect_trap(source);
     assert_eq!(outcome.output, "1\n", "only the in-range read should print");
+
+    for access in ["matrix[2][0]", "matrix[0][2]"] {
+        let source =
+            format!("fn main {{ let matrix = [[1, 2], [3, 4]] println(matrix[0][0]) {access} }}");
+        let outcome = run_program(&source, HostAnswers::default()).expect_trap(&source);
+        assert_eq!(outcome.output, "1\n", "only the in-range read should print");
+    }
 }
 
 #[test]
@@ -2260,6 +2272,18 @@ fn writing_at_the_array_length_traps_and_the_neighbour_is_untouched() {
         !memory.contains(&999999),
         "the rejected write should not have landed anywhere in memory:\n{memory:?}"
     );
+
+    let nested_source = r#"
+        fn main {
+            let matrix = [[1, 2], [7, 8]]
+            matrix[0][2] = 999999
+        }
+        "#;
+    let nested_outcome =
+        run_program(nested_source, HostAnswers::default()).expect_trap(nested_source);
+    let nested_memory = words(&nested_outcome.memory);
+    assert!(find_words(&nested_memory, &[2, 7, 8]).is_some());
+    assert!(!nested_memory.contains(&999999));
 }
 
 #[test]
@@ -2341,15 +2365,24 @@ fn an_array_can_be_passed_to_a_function() {
             }
             return t
         }
+        fn nested_value(matrix) {
+            return matrix[1][0]
+        }
+        fn row_value(row) {
+            return row[1]
+        }
         fn main {
             let a = [1, 2, 3, 4]
             println(total(a, 4))
             let b = [10, 20]
             println(total(b, 2))
+            let matrix = [[5, 6], [7, 8]]
+            println(nested_value(matrix))
+            println(row_value(matrix[0]))
         }
         "#);
 
-    assert_eq!(output, "10\n30\n");
+    assert_eq!(output, "10\n30\n7\n6\n");
 }
 
 #[test]
@@ -2586,18 +2619,38 @@ fn a_literal_that_mixes_integers_and_text_is_rejected() {
             .contains("array elements must all be the same type"),
         "got: {err}"
     );
+
+    for source in [
+        r#"fn main { let a = [[1], ["two"]] }"#,
+        r#"fn main { let a = [[1]] a[0] = ["two"] }"#,
+        r#"fn main { let a = [[1]] a[0][0] = "two" }"#,
+    ] {
+        astrixa::pipeline::compile_to_wat(source, None)
+            .expect_err("nested array element types must remain consistent");
+    }
 }
 
 #[test]
-fn a_nested_array_literal_is_rejected() {
-    let err = astrixa::pipeline::compile_to_wat("fn main { let a = [[1]] }", None)
-        .expect_err("arrays of arrays are not implemented");
+fn nested_arrays_can_be_built_indexed_and_assigned() {
+    let output = run(r#"
+        fn main {
+            let matrix = [[1, 2], [3, 4]]
+            println(matrix[0][0])
+            println(matrix[1][1])
+            matrix[0][1] = 9
+            matrix[1] = [7, 8]
+            println(matrix[0][1])
+            println(matrix[1][0])
 
-    assert!(
-        err.to_string()
-            .contains("array elements must be integers or text, found Array"),
-        "got: {err}"
-    );
+            let words = [["one", "two"], ["three"]]
+            println(words[0][1])
+            println(words[1][0])
+            words[1][0] = "changed"
+            println(words[1][0])
+        }
+        "#);
+
+    assert_eq!(output, "1\n4\n9\n7\ntwo\nthree\nchanged\n");
 }
 
 // --------------------------------------------------------- type annotations

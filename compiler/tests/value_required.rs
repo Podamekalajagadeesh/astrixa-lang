@@ -180,7 +180,7 @@ fn a_void_call_cannot_be_an_array_element() {
     let message = rejection("fn main {\n  let xs = [println(1)]\n  println(len(xs))\n}\n");
 
     assert!(
-        message.contains("array elements must be integers or text"),
+        message.contains("array elements must be integers, text, or nested arrays"),
         "an array element is stored in a slot: {message}"
     );
 }

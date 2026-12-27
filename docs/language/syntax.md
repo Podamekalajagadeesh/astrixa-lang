@@ -176,13 +176,21 @@ fn main {
     for name in names {
         println(name)
     }
+
+    // Nested array literals can be indexed and updated.
+    let matrix = [[1, 2], [3, 4]]
+    matrix[0][1] = 20
+    println(matrix[0][1])
 }
 ```
 
 `for value in array` evaluates the array expression once. Array iteration
-supports arrays of integers and text; nested arrays and arrays of records are
-not supported. `break` exits the nearest loop and `continue` advances to the
-next value.
+supports arrays of integers, text, or nested arrays of those values. Nested
+array element types are inferred recursively; the `array` annotation continues
+to mean an array of integers, so nested array types cannot yet be written
+explicitly. Arrays of records are not supported. Each index is bounds-checked
+before its load or store. `break` exits the nearest loop and `continue` advances
+to the next value.
 
 ### Break and Continue
 
