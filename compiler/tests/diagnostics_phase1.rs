@@ -1,6 +1,9 @@
 //! Phase 1 diagnostics conformance: stable identities, positions, grouping.
 
+use astrixa::ast::{Pos, StmtKind};
 use astrixa::error::group_by_message;
+use astrixa::lexer::Lexer;
+use astrixa::parser::Parser;
 use astrixa::pipeline::{compile_to_wat, CompileError_};
 use std::fs;
 
@@ -23,12 +26,55 @@ fn parse_error(source: &str) -> astrixa::error::CompileError {
 }
 
 #[test]
-fn parser_error_has_position_and_code() {
-    let err = parse_error("fn main {\n  let x = \n}\n");
-    assert_eq!(err.line, 3);
-    assert!(err.column > 0);
+fn parser_errors_and_spans_use_precise_positions() {
+    let err = parse_error("fn main {\n  let x = @\n}\n");
+    assert_eq!((err.line, err.column), (2, 11));
     assert!(err.code.starts_with("AX-SYN-"));
     assert_eq!(err.file.as_deref(), Some("diag.ax"));
+    assert!(err.to_string().contains("diag.ax:2:11"));
+
+    let import_error = parse_error("import @\n");
+    assert_eq!((import_error.line, import_error.column), (1, 8));
+
+    let missing_paren = parse_error("fn main {\n  let x = (1\n}\n");
+    assert_eq!((missing_paren.line, missing_paren.column), (3, 1));
+    assert!(missing_paren
+        .message
+        .contains("Expected ')' to close parenthesized expression"));
+
+    let mut parser = Parser::new(
+        Lexer::new("fn main {\n  let value = (42)\n}\n"),
+        Some("span.ax".into()),
+    );
+    let statements = parser.parse().expect("well-formed source should parse");
+    let StmtKind::Function { body, .. } = &statements[0].kind else {
+        panic!("expected a function");
+    };
+    let StmtKind::Let { value, .. } = &body[0].kind else {
+        panic!("expected a let statement");
+    };
+    assert_eq!(
+        value.span.start,
+        Pos {
+            line: 2,
+            column: 15
+        }
+    );
+    assert_eq!(
+        value.span.end,
+        Pos {
+            line: 2,
+            column: 19
+        }
+    );
+    assert_eq!(
+        body[0].span.end,
+        Pos {
+            line: 2,
+            column: 19
+        }
+    );
+    assert_eq!(statements[0].span.end, Pos { line: 3, column: 2 });
 }
 
 #[test]

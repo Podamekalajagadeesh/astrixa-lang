@@ -175,7 +175,7 @@ impl std::fmt::Display for CompileError {
             }
         } else {
             let location = match &self.file {
-                Some(file) => format!(" in {file}:{}", self.line),
+                Some(file) => format!(" in {file}:{}:{}", self.line, self.column),
                 None => format!(
                     ": {}\n → line {}, column {}",
                     self.message, self.line, self.column

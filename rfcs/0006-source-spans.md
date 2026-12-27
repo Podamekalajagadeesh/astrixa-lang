@@ -200,9 +200,11 @@ advance in place would silently corrupt every span, and the symptom would be
 columns that are subtly wrong in files that use record literals — a bug a
 type-error test would not obviously attribute to lookahead.
 
-The end of a span is the lexer's position at the moment the expression finishes
-parsing, which is the character after the expression's last token. The parser
-records that by reading `self.lexer.line`/`.column` after the sub-parser returns.
+The end of a span is the position just after the last token consumed by its
+production. `Parser::advance` records the lexer's `line`/`column` before reading
+the next token, because after `next_token` returns those fields are already past
+the lookahead token. `span_from` uses that saved end, so a span does not include
+the delimiter that follows the expression.
 
 ### The error sites
 

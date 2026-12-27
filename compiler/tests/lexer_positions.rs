@@ -3,8 +3,8 @@
 //! Two facts, neither enforced by the type system, and both of them load-bearing:
 //!
 //! 1. **After `next_token` returns, `token_start` is where the token it returned
-//!    began.** The parser reads that field to fill in an AST span, and every span
-//!    in a compiled program's diagnostics comes from it.
+//!    began.** The parser reads that field for AST span starts and syntax-error
+//!    positions.
 //!
 //! 2. **`peek_ahead` cannot move the real position,** because it clones the lexer
 //!    rather than advancing it. A parser that looked ahead in place would keep
@@ -12,8 +12,11 @@
 //!    wrong in exactly the programs that use lookahead — record literals, `if`
 //!    blocks starting with a call — with nothing to attribute it to.
 //!
-//! Neither failure would be caught by a type-error test. This file is why that is
-//! not a risk.
+//! 3. **A span ends after the last token consumed, not after the lookahead.**
+//!    `Parser::advance` records that end before asking the lexer for another token.
+//!
+//! These invariants are not enforced by the type system. This file is why a
+//! type-error test is not the only thing guarding them.
 
 use astrixa::ast::Pos;
 use astrixa::lexer::Lexer;
@@ -103,11 +106,10 @@ fn token_start_past_the_end_is_the_end_and_not_a_stale_position() {
     // you asked about last, and a parser asking "where am I" at the end of a file
     // would get told it was somewhere in the middle of it.
     //
-    // It is harmless because nothing reads `token_start` for `Eof`. A span's start
-    // is read when `current` is a real token, and a span's *end* is read from
-    // `line`/`column` rather than from `token_start`. This test exists so that if
-    // a future reader starts using `token_start` for the end of a span, the
-    // past-the-end value is already written down here.
+    // It is harmless because nothing reads `token_start` for `Eof`. A span's
+    // start is read when `current` is a real token, and its end is captured by
+    // the parser before it asks the lexer for another token. This test records
+    // the lexer contract without making the EOF token responsible for span ends.
     let mut lexer = Lexer::new("a");
     assert_eq!(lexer.next_token(), Token::Identifier("a".to_string()));
     assert_eq!(lexer.token_start, pos(1, 1));

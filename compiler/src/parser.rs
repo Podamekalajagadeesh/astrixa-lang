@@ -13,20 +13,35 @@ pub struct Parser {
     lexer: Lexer,
     current: Token,
     file: Option<String>,
+    last_token_end: Pos,
 }
 
 impl Parser {
     pub fn new(mut lexer: Lexer, file: Option<String>) -> Self {
         let current = lexer.next_token();
+        let last_token_end = Pos {
+            line: lexer.line,
+            column: lexer.column,
+        };
         Self {
             lexer,
             current,
             file,
+            last_token_end,
         }
     }
 
     fn advance(&mut self) {
+        self.last_token_end = Pos {
+            line: self.lexer.line,
+            column: self.lexer.column,
+        };
         self.current = self.lexer.next_token();
+    }
+
+    fn syntax_error_at_current(&self, message: &str) -> CompileError {
+        let pos = self.lexer.token_start;
+        CompileError::syntax_error(message, self.file.clone(), pos.line, pos.column)
     }
 
     /// The token `n` positions after `current`, without consuming anything.
@@ -90,13 +105,9 @@ impl Parser {
                     self.advance();
                 }
                 Token::Unknown(ch) => {
-                    return Err(CompileError::syntax_error(
-                        &format!("Unexpected character '{}'", ch),
-                        self.file.clone(),
-                        self.lexer.line,
-                        self.lexer.column,
-                    )
-                    .help("If this is inside a /* ... */ comment, the comment is supported"));
+                    return Err(self
+                        .syntax_error_at_current(&format!("Unexpected character '{}'", ch))
+                        .help("If this is inside a /* ... */ comment, the comment is supported"));
                 }
                 _ => {
                     // A token that is not a declaration, reported rather than
@@ -139,12 +150,7 @@ impl Parser {
         } else {
             format!("function '{name}' has no body")
         };
-        let error = CompileError::syntax_error(
-            &headline,
-            self.file.clone(),
-            self.lexer.line,
-            self.lexer.column,
-        );
+        let error = self.syntax_error_at_current(&headline);
 
         if about_a_path {
             // `fn Server::new() -> Server { ... }`, as `stdlib/web.ax` and
@@ -190,12 +196,8 @@ impl Parser {
             other => format!("'{}'", other.describe()),
         };
 
-        let mut error = CompileError::syntax_error(
-            &format!("{found} cannot start a declaration"),
-            self.file.clone(),
-            self.lexer.line,
-            self.lexer.column,
-        );
+        let mut error =
+            self.syntax_error_at_current(&format!("{found} cannot start a declaration"));
 
         error = if matches!(&self.current, Token::Identifier(n) if n == "contract") {
             error.help(
@@ -224,13 +226,9 @@ impl Parser {
             Token::Identifier(name) => name.clone(),
             Token::String(name) => name.clone(),
             _ => {
-                return Err(CompileError::syntax_error(
-                    "Expected module name after 'import'",
-                    self.file.clone(),
-                    self.lexer.line,
-                    self.lexer.column,
-                )
-                .help("Example: import math, or import \"math\""));
+                return Err(self
+                    .syntax_error_at_current("Expected module name after 'import'")
+                    .help("Example: import math, or import \"math\""));
             }
         };
 
@@ -2351,15 +2349,12 @@ impl Parser {
         }
     }
 
-    /// The position just past the token in `self.current`.
+    /// The position just past the last token consumed by this production.
     ///
-    /// `lexer.line`/`column` describe the character after the token that was last
-    /// read, which is exactly the end of what has been parsed so far.
+    /// The lexer has already read `current` as lookahead, so its position is past
+    /// that token rather than past the node being closed.
     fn end_pos(&self) -> Pos {
-        Pos {
-            line: self.lexer.line,
-            column: self.lexer.column,
-        }
+        self.last_token_end
     }
 
     fn parse_expression(&mut self) -> Result<Expr, CompileError> {
@@ -3179,9 +3174,12 @@ impl Parser {
             Token::LParen => {
                 self.advance();
                 let expr = self.parse_expression()?;
-                if let Token::RParen = self.current {
-                    self.advance();
+                if self.current != Token::RParen {
+                    return Err(self.syntax_error_at_current(
+                        "Expected ')' to close parenthesized expression",
+                    ));
                 }
+                self.advance();
                 // The inner expression's kind, with the span of the whole
                 // parenthesised form. The inner node keeps its own span, so a
                 // diagnostic about the contents still points inside the
@@ -3189,12 +3187,10 @@ impl Parser {
                 expr.kind
             }
             _ => {
-                return Err(CompileError::syntax_error(
-                    &format!("Unexpected token '{:?}' in expression", self.current),
-                    self.file.clone(),
-                    self.lexer.line,
-                    self.lexer.column,
-                ));
+                return Err(self.syntax_error_at_current(&format!(
+                    "Unexpected token '{:?}' in expression",
+                    self.current
+                )));
             }
         };
 
