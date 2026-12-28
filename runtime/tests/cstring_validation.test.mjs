@@ -210,3 +210,23 @@ test('web3_balance ptr==0 sentinel remains unaffected (no string read)', () => {
   assert.equal(r.status, 0, r.stderr + r.stdout);
   assert.doesNotMatch(r.stderr + r.stdout, /Invalid string pointer/);
 });
+
+test('memory growth uses fresh buffer view (valid string after grow)', () => {
+  const r = runWat(`(module
+  (import "env" "println_text" (func $println_text (param i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 0) "before\\00")
+  (func (export "main")
+    i32.const 0
+    call $println_text
+    (drop (memory.grow (i32.const 1)))
+    (i32.store8 (i32.const 70000) (i32.const 111))
+    (i32.store8 (i32.const 70001) (i32.const 107))
+    (i32.store8 (i32.const 70002) (i32.const 0))
+    i32.const 70000
+    call $println_text)
+)`, 'cstring-grow.wat');
+  assert.equal(r.status, 0, r.stderr + r.stdout);
+  assert.match(r.stdout, /before\nok\n/);
+  assert.doesNotMatch(r.stderr + r.stdout, /Invalid string pointer/);
+});
