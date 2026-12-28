@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Install ASTRIXA 0.2.0-dev. Standalone release assets are not available until verified binaries are published.">
+  <meta name="description" content="Install ASTRIXA v0.2.0. Standalone release assets for all supported platforms.">
   <meta name="theme-color" content="#0a0f18">
   <title>Downloads &amp; installation — ASTRIXA</title>
   <link rel="icon" href="assets/mark.svg" type="image/svg+xml"><link rel="stylesheet" href="styles.css"><script src="site.js" defer></script>
@@ -16,18 +16,18 @@
     <nav class="site-nav" id="primary-nav" aria-label="Main navigation"><a href="index.html">Overview</a><a href="language.html">Language</a><a href="examples.html">Examples</a><a href="getting-started.html">Get started</a><a aria-current="page" href="download.html">Downloads</a><a class="nav-cta" href="playground/">Try the playground</a></nav>
   </div></header>
   <main id="main">
-    <section class="page-hero"><div class="wrap"><span class="eyebrow">Version 0.2.0-dev</span><h1>Install ASTRIXA.</h1><p class="lead">The standalone installer experience is being prepared for macOS, Linux, and Windows. We publish platform downloads only after the actual archives have been built and verified.</p></div></section>
+    <section class="page-hero"><div class="wrap"><span class="eyebrow">Version v0.2.0</span><h1>Install ASTRIXA.</h1><p class="lead">Platform standalone installers for macOS, Linux, and Windows. Download verified archives directly from the release.</p></div></section>
     <section class="content"><div class="wrap content-grid">
       <article class="prose">
-        <div class="callout"><strong>Standalone binaries are not published yet.</strong><p>ASTRIXA 0.2.0-dev currently has no verified release archives. Do not expect an installer or platform download to work until a release lists those assets. Check the release page for files that are actually available.</p><a class="external" href="https://github.com/Podamekalajagadeesh/astrixa-lang/releases">Check published releases and assets</a></div>
+        <div class="callout"><strong>v0.2.0 standalone installers are available.</strong><p>Download verified platform archives directly from the release. Each archive is accompanied by SHA-256 checksums and a release manifest for verification.</p><a class="external" href="https://github.com/Podamekalajagadeesh/astrixa-lang/releases/tag/v0.2.0">View v0.2.0 release on GitHub</a></div>
         <h2 id="install">Choose your platform</h2>
         <p>When the first verified binary release is available, the installers below will download the matching archive, verify its SHA-256 checksum, then install into a user-owned directory. The Windows installer also cross-checks the release manifest. Rust and a repository checkout will not be required.</p>
         <div class="grid-3">
-          <section class="feature-card"><h3>macOS</h3><p>ARM64 (Apple silicon) and x86_64 (Intel).</p><p><strong>Not yet published.</strong> The macOS installer and archives will appear on the release page after platform verification.</p></section>
-          <section class="feature-card"><h3>Linux</h3><p>ARM64 and x86_64.</p><p><strong>Not yet published.</strong> The Linux installer and archives will appear on the release page after platform verification.</p></section>
-          <section class="feature-card"><h3>Windows</h3><p>x86_64 PowerShell installer.</p><p><strong>Not yet published.</strong> The Windows installer and archive will appear on the release page after platform verification.</p></section>
+          <section class="feature-card"><h3>macOS</h3><p>ARM64 (Apple silicon) and x86_64 (Intel).</p><ul><li><a href="https://github.com/Podamekalajagadeesh/astrixa-lang/releases/download/v0.2.0/astrixa-0.2.0-macos-aarch64.tar.gz">astrixa-0.2.0-macos-aarch64.tar.gz</a></li><li><a href="https://github.com/Podamekalajagadeesh/astrixa-lang/releases/download/v0.2.0/astrixa-0.2.0-macos-x86_64.tar.gz">astrixa-0.2.0-macos-x86_64.tar.gz</a></li></ul></section>
+          <section class="feature-card"><h3>Linux</h3><p>ARM64 and x86_64.</p><ul><li><a href="https://github.com/Podamekalajagadeesh/astrixa-lang/releases/download/v0.2.0/astrixa-0.2.0-linux-aarch64.tar.gz">astrixa-0.2.0-linux-aarch64.tar.gz</a></li><li><a href="https://github.com/Podamekalajagadeesh/astrixa-lang/releases/download/v0.2.0/astrixa-0.2.0-linux-x86_64.tar.gz">astrixa-0.2.0-linux-x86_64.tar.gz</a></li></ul></section>
+          <section class="feature-card"><h3>Windows</h3><p>x86_64 PowerShell installer.</p><ul><li><a href="https://github.com/Podamekalajagadeesh/astrixa-lang/releases/download/v0.2.0/astrixa-0.2.0-windows-x86_64.zip">astrixa-0.2.0-windows-x86_64.zip</a></li></ul></section>
         </div>
-        <p>After an installer is attached to a published release, download it from that release and run <code>bash install.sh</code> on macOS/Linux or <code>.\install.ps1</code> in PowerShell. These commands are not usable for 0.2.0-dev until the release assets exist.</p>
+        <p>After an installer is attached to a published release, download it from that release and run <code>bash install.sh</code> on macOS/Linux or <code>.\install.ps1</code> in PowerShell. These installer scripts verify the archive checksum and install into a user-owned directory.</p>
         <h2 id="prerequisites">Prerequisites and PATH</h2>
         <p>The standalone CLI does not require Rust, Cargo, or Git. Node.js 16 or newer is required only for <code>astrixa run</code>; installation, <code>astrixa --version</code>, and project builds do not need Node.js. Installers use user-owned directories by default and print PATH guidance without changing your shell profile.</p>
         <h2 id="troubleshooting">Troubleshooting</h2>
@@ -44,7 +44,7 @@
 cd astrixa-lang</code></pre><button class="copy-button" type="button" data-copy="git clone https://github.com/Podamekalajagadeesh/astrixa-lang.git&#10;cd astrixa-lang">Copy</button><span class="copy-status" aria-live="polite"></span></div></div>
           <div class="step"><h3>Build the project CLI</h3><div class="copy-row"><pre><code>cargo build --release --locked --manifest-path astrixa-cli/Cargo.toml</code></pre><button class="copy-button" type="button" data-copy="cargo build --release --locked --manifest-path astrixa-cli/Cargo.toml">Copy</button><span class="copy-status" aria-live="polite"></span></div></div>
           <div class="step"><h3>Check the version</h3><pre><code>./astrixa-cli/target/release/astrixa --version
-# astrixa 0.2.0-dev</code></pre></div>
+# astrixa 0.2.0</code></pre></div>
         </div>
         <h3 id="source-installer">Use the source installer</h3>
         <p>The repository installer can build the local checkout and install into a user-owned bin directory. It protects existing executables unless you explicitly authorize replacement.</p>
@@ -58,7 +58,7 @@ bash scripts/install.sh</code></pre>
     </div></section>
   </main>
   <footer class="site-footer"><div class="wrap footer-inner">
-    <div><a class="brand" href="index.html"><img src="assets/mark.svg" alt=""><span class="brand-word">ASTRIXA<small>0.2.0-dev · EXPERIMENTAL</small></span></a><p>Standalone distribution is in progress; source installation remains available for the preview.</p></div>
+    <div><a class="brand" href="index.html"><img src="assets/mark.svg" alt=""><span class="brand-word">ASTRIXA<small>v0.2.0 · EXPERIMENTAL</small></span></a><p>Standalone distribution is available; source installation remains available for the preview.</p></div>
     <div><h2>Explore</h2><div class="footer-links"><a href="getting-started.html">Getting started</a><a href="language.html">Language overview</a><a href="changelog.html">Changelog</a></div></div>
     <div><h2>Project</h2><div class="footer-links"><a href="https://github.com/Podamekalajagadeesh/astrixa-lang">GitHub</a><a href="https://github.com/Podamekalajagadeesh/astrixa-lang/discussions">Discussions</a><a href="https://github.com/Podamekalajagadeesh/astrixa-lang/issues">Issues</a></div></div>
   </div><div class="wrap footer-bottom"><span>© 2026 ASTRIXA contributors</span><span>Experimental · not production-ready</span></div></footer>
